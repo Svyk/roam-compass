@@ -10,8 +10,18 @@ export function createCompassExtensionTools({ api, roam = defaultRoamApi(), vers
   return {
     name: "Compass",
     version,
-    description: "Inspect structured directional graph neighborhoods (parents, children, friends, challengers, facets) around a page or block.",
+    description: "Inspect structured directional graph neighborhoods (parents, children, friends, challengers, siblings) around a page or block.",
     group: "Navigation",
+    guide: "Compass maps the graph neighborhood of one page or block, one step out, and is read-only. Call compass_get_neighborhood with uid, or with an exact page_title. It returns center, nodes, overflow and missing. Each node has a role and a zone: parents north (by default Parent, Is a, Type, Project attributes, linked references, namespace parent, a block's page), children south (Child, Has part, Contains, [[links]] in the center's outline, namespace children), friends west (Friend, Related, See also, pages that link both ways, the previous day), challengers east (Challenger, Opposes, Contradicts, the next day), and siblings. evidence says why a node is there (typed attribute, structural, link, mention). overflow counts nodes cut per zone. To change a relation, write the attribute block on the page; this tool never writes.",
+    keywords: ["compass", "neighborhood", "neighbors", "connected", "connections", "related", "related pages", "nearby", "graph", "links", "backlinks", "linked references", "parents", "children", "friends", "challengers", "siblings", "context", "cluster"],
+    examples: [
+      "show me the neighbors of this page",
+      "what's connected to this page",
+      "what pages are related to Stoicism",
+      "what are the parents and children of this block",
+      "which pages contradict this idea",
+      "map the context around my Project Alpha page",
+    ],
     tools: [
       {
         name: "compass_get_neighborhood",

@@ -37,3 +37,23 @@ test("Compass extension tool resolves uid or page_title and returns neighborhood
   remove();
   assert.equal(win.RoamExtensionTools[EXTENSION_TOOLS_KEY], undefined);
 });
+
+test("Compass extension tools carry Tool Hub description, guide, keywords and examples", () => {
+  const reg = createCompassExtensionTools({ api: {}, roam: {} });
+  assert.ok(reg.description.length > 0 && reg.description.length <= 220);
+  assert.ok(reg.guide.length > 0 && reg.guide.length <= 900, `guide is ${reg.guide.length} chars`);
+  assert.match(reg.guide, /compass_get_neighborhood/);
+  assert.match(reg.guide, /read-only/);
+  for (const list of [reg.keywords, reg.examples]) {
+    assert.ok(Array.isArray(list) && list.length > 0);
+    assert.equal(new Set(list).size, list.length, "no duplicates");
+  }
+  assert.ok(reg.keywords.length <= 24);
+  for (const keyword of reg.keywords) assert.ok(keyword === keyword.toLowerCase() && keyword.length <= 48, keyword);
+  for (const word of ["compass", "neighborhood", "neighbors", "connected", "related", "graph", "links"]) {
+    assert.ok(reg.keywords.includes(word), word);
+  }
+  assert.ok(reg.examples.length <= 12);
+  for (const example of reg.examples) assert.ok(example.length <= 120, example);
+  assert.ok(reg.examples.includes("show me the neighbors of this page"));
+});
