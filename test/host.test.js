@@ -14,6 +14,7 @@ import {
   normalizeOutline,
   OUTLINE_PULL,
   topicRefUid,
+  WATCH_DETAIL_BACKLINK_CAP,
 } from "../src/host.js";
 import { createLifecycle } from "../src/lifecycle.js";
 import { buildNeighborhood } from "../src/model/neighborhood.js";
@@ -278,6 +279,41 @@ test("watch registers both patterns and unwatch removes them", async () => {
     delete globalThis.roamAlphaAPI;
   }
   assert.deepEqual(calls.map(([name]) => name), ["watch", "watch", "unwatch", "unwatch", "watch", "watch", "unwatch", "unwatch"]);
+});
+
+test("watch on a hub page leaves the children and parent of each backlink out of the pull", async () => {
+  const backlinks = (count) => Array.from({ length: count }, (_, i) => ({ ":block/uid": `b${i}`, ":block/string": `see [[Hub]] ${i}` }));
+  const detail = "{:block/_refs [:block/uid :block/string {:block/children";
+  const watched = async (count) => {
+    const calls = fakeRoam({
+      pulls(pattern) {
+        if (pattern === CENTER_PULL) return { ":block/uid": "hub", ":node/title": "Hub", ":block/_refs": backlinks(count) };
+        return null;
+      },
+    });
+    const lifecycle = createLifecycle();
+    try {
+      const host = createHost({ lifecycle });
+      host.snapshot("hub", {});
+      host.watch("hub", () => {});
+      host.watch("other", () => {});
+    } finally {
+      await lifecycle.dispose();
+      delete globalThis.roamAlphaAPI;
+    }
+    return calls.filter(([name]) => name === "watch").map(([, pattern]) => pattern);
+  };
+
+  const small = await watched(WATCH_DETAIL_BACKLINK_CAP);
+  assert.equal(small.length, 4);
+  assert.ok(small[0].includes(detail), "at the cap the center watch still follows backlink children");
+
+  const hub = await watched(WATCH_DETAIL_BACKLINK_CAP + 1);
+  assert.equal(hub.length, 4);
+  assert.ok(!hub[0].includes(detail), "past the cap the center watch keeps to the backlinks");
+  assert.ok(hub[0].includes("{:block/_refs [:block/uid :block/string]}"));
+  assert.equal(hub[1], small[1], "the outline watch does not change");
+  assert.ok(hub[2].includes(detail), "a page that was not just read as a hub gets the full watch");
 });
 
 test("topicRefUid keeps block refs and drops the excalidraw syntax page", () => {

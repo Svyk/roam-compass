@@ -2342,6 +2342,8 @@ var WATCHES = [
   "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string {:block/children [:block/uid :block/string]} {:block/_children [:block/uid :block/string]}]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]",
   "[:block/uid :block/string {:block/children ...}]"
 ];
+var WATCH_DETAIL_BACKLINK_CAP = 200;
+var WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]";
 var PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
 var BACKLINKS_PULL = "[:block/uid :node/title :block/string {:block/_refs [:block/uid :block/string]}]";
 var REF_CANDIDATE_PULL = "[:block/uid {:block/_children [:block/uid :block/string]} {:block/children [:block/uid]}]";
@@ -3348,6 +3350,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   let sidecar = null;
   let alive = true;
   let queue = Promise.resolve();
+  let backlinksSeen = { uid: null, count: 0 };
   function currentApi() {
     return injectedApi ?? roamApi();
   }
@@ -3376,7 +3379,9 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     if (!uid || !api?.addPullWatch || !api?.removePullWatch) return;
     const entity2 = entityString(uid);
     const callback = () => onChange();
-    for (const pattern of WATCHES) {
+    const hub = backlinksSeen.uid === uid && backlinksSeen.count > WATCH_DETAIL_BACKLINK_CAP;
+    const patterns = hub ? [WATCH_CENTER_LIGHT, ...WATCHES.slice(1)] : WATCHES;
+    for (const pattern of patterns) {
       try {
         api.addPullWatch(pattern, entity2, callback);
         watches.push({ pattern, entity: entity2, callback });
@@ -3392,6 +3397,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       return { center: { uid, kind: "page", title: uid }, missing: true };
     }
     const center = normalizeCenter(pulled, uid);
+    backlinksSeen = { uid, count: asList(pulled[":block/_refs"]).length };
     const outlineRaw = pull(api, OUTLINE_PULL, uid);
     const proxyNames = proxyAttributeNames(api);
     const harcOut = normalizeOut(pulled[":harc/_e"]);
