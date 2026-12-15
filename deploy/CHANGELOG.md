@@ -4,6 +4,14 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+
+- **Relation words panel** (More → Relation words, or Compass command palette): manage sides, paired words, display labels, descriptions, colors, and new words in one table, with on-demand **Scan graph** usage discovery (cancellable, cached for the session, single-use words sorted last) and lock marks on read-only attributes.
+- **Not a relation**: attributes marked Not a relation never place neighbors and show their values (including page titles) as badges on the center card.
+- **Assign side… from the map**: neighbors linked through unassigned attributes offer an inline chip row in their node menu and in "Why is this here?" (one row per unassigned word).
+- **Compass: Relation word…** block context menu entry opens the Relation words panel on the block's page, focused on that block's attribute.
+- **Compass: Insert relation word** Roam command opens a zero-idle-cost picker anchored to the focused block (`Enter` writes `Word:: ` in place on an empty block or as a child block on a non-empty block; `Shift+Enter` focuses the page's existing attribute or creates it in `roam/meta::` / at the end of the page).
+
 ### Changed
 
 - Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.

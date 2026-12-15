@@ -1,5 +1,6 @@
 import { MODEL_DEFAULTS } from "./model/neighborhood.js";
 import { VIEWS } from "./model/views.js";
+import { DEFAULT_WORDS_JSON, parseExtras } from "./model/words.js";
 
 export const SETTING_IDS = Object.freeze({
   north: "compass-north",
@@ -43,6 +44,7 @@ export const SETTING_IDS = Object.freeze({
   mindmapGenerations: "compass-mindmap-generations",
   wanderSeconds: "compass-wander-seconds",
   guideSeen: "compass-guide-seen",
+  words: "compass-words",
 });
 
 export const DEFAULTS = Object.freeze({
@@ -87,6 +89,7 @@ export const DEFAULTS = Object.freeze({
   "compass-mindmap-generations": "2",
   "compass-wander-seconds": "6",
   "compass-guide-seen": false,
+  "compass-words": DEFAULT_WORDS_JSON,
 });
 
 const SWITCHES = new Set([
@@ -220,6 +223,7 @@ function readKey(extensionAPI, id) {
 export function readCompassSettings(extensionAPI) {
   if (!extensionAPI?.settings?.get) throw new TypeError("extensionAPI.settings is required");
   const read = (id) => readKey(extensionAPI, id);
+  const words = parseExtras(read(SETTING_IDS.words));
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -229,6 +233,7 @@ export function readCompassSettings(extensionAPI) {
       previous: read(SETTING_IDS.previous),
       next: read(SETTING_IDS.next),
       hidden: read(SETTING_IDS.hidden),
+      words,
       links: flag(read(SETTING_IDS.links), true),
       siblings: flag(read(SETTING_IDS.siblings), true),
       badges: flag(read(SETTING_IDS.badges), true),
@@ -264,6 +269,7 @@ export function readCompassSettings(extensionAPI) {
     mindmapGenerations: readClampedInt(read(SETTING_IDS.mindmapGenerations), 1, 5, 2),
     wanderSeconds: readClampedInt(read(SETTING_IDS.wanderSeconds), 3, 15, 6),
     guideSeen: flag(read(SETTING_IDS.guideSeen), false),
+    words,
   };
 }
 

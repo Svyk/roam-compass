@@ -289,14 +289,15 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
       "Compass: Mind Map",
       "Compass: Facets",
       "Compass: Wander",
+      "Compass: Insert relation word",
     ],
   );
-  assert.equal(api.calls.filter(([name]) => name === "command:remove").length, 6);
+  assert.equal(api.calls.filter(([name]) => name === "command:remove").length, 7);
   assert.deepEqual(
     api.calls.filter(([name]) => name === "menu:add").map(([, label]) => label),
-    ["Compass: Focus block"],
+    ["Compass: Focus block", "Compass: Relation word…"],
   );
-  assert.equal(api.calls.filter(([name]) => name === "menu:remove").length, 1);
+  assert.equal(api.calls.filter(([name]) => name === "menu:remove").length, 2);
   assert.equal(api.panel.tabTitle, "Compass");
   assert.ok(lines.includes("[compass] Loaded vtest"));
   assert.ok(lines.includes("[compass] Unloaded"));
@@ -313,10 +314,10 @@ test("a second load disposes the previous runtime before registering again", asy
     const cleanup = await extension.onload({ extensionAPI: secondApi, extension: { version: "two" } });
 
     assert.equal(versionHost().__ROAM_COMPASS_VERSION, "two");
-    assert.equal(firstApi.calls.filter(([name]) => name === "command:remove").length, 6);
-    assert.equal(secondApi.calls.filter(([name]) => name === "command:add").length, 6);
-    assert.equal(menuCalls.filter(([name]) => name === "menu:add").length, 2);
-    assert.equal(menuCalls.filter(([name]) => name === "menu:remove").length, 1);
+    assert.equal(firstApi.calls.filter(([name]) => name === "command:remove").length, 7);
+    assert.equal(secondApi.calls.filter(([name]) => name === "command:add").length, 7);
+    assert.equal(menuCalls.filter(([name]) => name === "menu:add").length, 4);
+    assert.equal(menuCalls.filter(([name]) => name === "menu:remove").length, 2);
     await cleanup();
     assert.equal(versionHost().__ROAM_COMPASS_VERSION, undefined);
   } finally {
@@ -714,6 +715,7 @@ test("open hides Find a page and Show on board uses the shipped plan", async () 
       "Compass: Mind Map",
       "Compass: Facets",
       "Compass: Wander",
+      "Compass: Insert relation word",
     ]);
   } finally {
     await new Promise((resolve) => setTimeout(resolve, 0));

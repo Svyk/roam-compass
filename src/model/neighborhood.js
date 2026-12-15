@@ -1,5 +1,6 @@
 import { buildOntology, captionFor } from "./ontology.js";
 import { drawingTitle, labelParts, parseAttribute, regionOwner, safeSlice, scanRefs, splitNames, tailShape } from "./text.js";
+import { notRelationSet, wordLabelMap } from "./words.js";
 
 // One center, six relationship roles, four directions. Siblings sit in their own band.
 export const ROLES = ["parent", "child", "friend", "challenger", "previous", "next"];
@@ -74,10 +75,32 @@ export function modelSettings(raw = {}) {
     for (const role of ROLES) rawLists[role] = raw?.[role] ?? MODEL_DEFAULTS[role];
     ({ lists, pairs } = buildOntology(rawLists));
   }
+  const notRelations = notRelationSet(raw?.words);
+  if (raw?.notRelations instanceof Set) {
+    for (const item of raw.notRelations) {
+      const key = String(item ?? "").trim().toLowerCase();
+      if (key) notRelations.add(key);
+    }
+  } else if (Array.isArray(raw?.notRelations) || typeof raw?.notRelations === "string") {
+    for (const item of splitNames(raw.notRelations)) {
+      const key = item.trim().toLowerCase();
+      if (key) notRelations.add(key);
+    }
+  }
+  const wordLabels = wordLabelMap(raw?.words);
+  if (raw?.wordLabels instanceof Map) {
+    for (const [k, v] of raw.wordLabels) {
+      const key = String(k ?? "").trim().toLowerCase();
+      const val = typeof v === "string" ? v.trim() : "";
+      if (key && val) wordLabels.set(key, val);
+    }
+  }
   return {
     lists,
     pairs,
     hidden: splitNames(raw?.hidden ?? MODEL_DEFAULTS.hidden),
+    notRelations,
+    wordLabels,
     links: flag(raw?.links, true),
     siblings: flag(raw?.siblings, true),
     badges: flag(raw?.badges, true),
@@ -90,11 +113,26 @@ function sameName(a, b) {
   return a.toLowerCase() === b.toLowerCase();
 }
 
+export function isNotRelation(attribute, settings) {
+  const key = String(attribute ?? "").trim().toLowerCase();
+  if (!key) return false;
+  return settings?.notRelations instanceof Set && settings.notRelations.has(key);
+}
+
+function displayCaption(attribute, direction, settings) {
+  const caption = captionFor(attribute, direction, settings.pairs);
+  const custom = settings?.wordLabels instanceof Map
+    ? settings.wordLabels.get(caption.trim().toLowerCase())
+    : "";
+  return custom || caption;
+}
+
 // Where an attribute points from its entity. Unlisted attributes read as children,
 // the way a plain forward link does.
 export function roleOf(attribute, settings) {
   const name = String(attribute ?? "").trim();
   if (!name) return null;
+  if (isNotRelation(name, settings)) return null;
   if (settings.hidden.some((item) => sameName(item, name))) return null;
   for (const role of ROLES) {
     if (settings.lists[role].some((item) => sameName(item, name))) return { role, explicit: true };
@@ -476,7 +514,43 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   const typedSources = new Set();
   const typedValueBlocks = new Set();
 
+  const pushBadge = (attribute, value, sourceUid) => {
+    if (!settings.badges || badges.length >= BADGE_CAP) return;
+    const customLabel = settings.wordLabels instanceof Map
+      ? settings.wordLabels.get(String(attribute ?? "").trim().toLowerCase())
+      : "";
+    if (isNode(value)) {
+      const built = labelOf(value, resolveRegion, refMap);
+      const text = built.text || value.title || value.uid;
+      const badge = { attribute, text };
+      if (customLabel) badge.label = customLabel;
+      if (built.parts) badge.parts = built.parts;
+      badges.push(badge);
+      return;
+    }
+    if (value?.text != null) {
+      const rawBadge = String(value.text);
+      const built = labelParts(rawBadge, 90, { refs: refMap, selfUid: sourceUid });
+      const badge = { attribute, text: built.text || rawBadge };
+      if (customLabel) badge.label = customLabel;
+      if (hasRichParts(built.parts)) badge.parts = built.parts;
+      badges.push(badge);
+    }
+  };
+
   for (const harc of source.out ?? []) {
+    if (isNotRelation(harc.attribute, settings)) {
+      if (harc.source?.uid) typedSources.add(harc.source.uid);
+      if (harc.source && tailShape(parseAttribute(harc.source.string)?.tail).kind === "bare") {
+        for (const child of harc.source.children ?? []) {
+          if (!parseAttribute(child.string)) typedValueBlocks.add(child.uid);
+        }
+      }
+      for (const value of harc.values ?? []) {
+        pushBadge(harc.attribute, value, harc.source?.uid);
+      }
+      continue;
+    }
     const mapping = roleOf(harc.attribute, settings);
     if (!mapping) continue;
     const readOnly = isReadOnlyAttribute(harc.attribute);
@@ -488,13 +562,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     }
     for (const value of harc.values ?? []) {
       if (!isNode(value)) {
-        if (value?.text != null && settings.badges && badges.length < BADGE_CAP) {
-          const rawBadge = String(value.text);
-          const built = labelParts(rawBadge, 90, { refs: refMap, selfUid: harc.source?.uid });
-          const badge = { attribute: harc.attribute, text: built.text || rawBadge };
-          if (hasRichParts(built.parts)) badge.parts = built.parts;
-          badges.push(badge);
-        }
+        pushBadge(harc.attribute, value, harc.source?.uid);
         continue;
       }
       add(value, {
@@ -502,7 +570,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         role: mapping.role,
         explicit: mapping.explicit,
         attribute: harc.attribute,
-        caption: captionFor(harc.attribute, "out", settings.pairs),
+        caption: displayCaption(harc.attribute, "out", settings),
         labels: labelsText(harc.labels),
         sourceUid: harc.source?.uid ?? null,
         sourceString: harc.source?.string ?? null,
@@ -523,7 +591,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       role: inverseRole(mapping.role),
       explicit: mapping.explicit,
       attribute: harc.attribute,
-      caption: captionFor(harc.attribute, "in", settings.pairs),
+      caption: displayCaption(harc.attribute, "in", settings),
       labels: labelsText(harc.labels),
       sourceUid: harc.source?.uid ?? null,
       sourceString: harc.source?.string ?? null,

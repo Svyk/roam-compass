@@ -4,6 +4,7 @@ export const MORE_COMMAND_IDS = Object.freeze([
   "linked",
   "cross",
   "with-links",
+  "words",
   "send",
   "send-to-board",
   "draw-map",

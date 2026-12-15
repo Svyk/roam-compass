@@ -1,6 +1,6 @@
 import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity } from "./model/attrs.js";
 import { CROSS_QUERY, ZONE_ATTR, planAttributeWrite } from "./model/batch7.js";
-import { typedParentUids } from "./model/neighborhood.js";
+import { isReadOnlyAttribute, typedParentUids } from "./model/neighborhood.js";
 import { planMove } from "./model/rewrite.js";
 import { drawingTitle, parseAttribute, plainText, tailShape, tokenMatches } from "./model/text.js";
 
@@ -85,6 +85,14 @@ export const PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:har
 const PAGE_ATTRIBUTES_CAP = 200;
 const BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
 const BLOCK_STRINGS_CAP = 50;
+const BLOCK_INFO_PULL = "[:block/uid :node/title :block/string {:block/page [:block/uid :node/title]}]";
+const PAGE_META_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
+export const ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
+ :where [?b :block/refs ?p]
+        [?p :node/title ?title]
+        [?b :block/string ?s]
+        [(str ?title "::") ?prefix]
+        [(clojure.string/starts-with? ?s ?prefix)]]`;
 const FORBIDDEN_WRITE_TOKENS = [":harc/", ":entity/attrs", ":attr/proxy"];
 
 const MENTION_CAP = 500;
@@ -1346,14 +1354,227 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     }
   }
 
-  function focusedBlock() {
+  function focusedBlockLocation() {
     try {
-      const uid = currentApi()?.ui?.getFocusedBlock?.()?.["block-uid"];
-      return typeof uid === "string" && uid ? uid : null;
+      const focused = currentApi()?.ui?.getFocusedBlock?.();
+      const uid = focused?.["block-uid"];
+      if (typeof uid !== "string" || !uid) return null;
+      const windowId = typeof focused?.["window-id"] === "string" && focused["window-id"]
+        ? focused["window-id"]
+        : null;
+      return { blockUid: uid, windowId };
     } catch (error) {
       console.error("[compass] focus", error);
       return null;
     }
+  }
+
+  function focusedBlock() {
+    return focusedBlockLocation()?.blockUid ?? null;
+  }
+
+  async function setBlockFocus(uid, { windowId = null, cursor = null } = {}) {
+    if (typeof uid !== "string" || !uid) return false;
+    const setter = currentApi()?.ui?.setBlockFocusAndSelection;
+    if (typeof setter !== "function") return false;
+    const location = { "block-uid": uid };
+    if (typeof windowId === "string" && windowId) location["window-id"] = windowId;
+    const payload = { location };
+    if (Number.isFinite(cursor)) {
+      const pos = Math.max(0, Math.floor(cursor));
+      payload.selection = { start: pos, end: pos };
+    }
+    try {
+      await setter(payload);
+      return true;
+    } catch (error) {
+      console.error("[compass] focus block", error);
+      return false;
+    }
+  }
+
+  function blockInfo(uid) {
+    if (typeof uid !== "string" || !uid) return null;
+    const api = currentApi()?.data;
+    if (typeof api?.pull !== "function") return null;
+    const pulled = pull(api, BLOCK_INFO_PULL, uid);
+    if (!pulled) return null;
+    const resolvedUid = typeof pulled[":block/uid"] === "string" && pulled[":block/uid"] ? pulled[":block/uid"] : uid;
+    if (typeof pulled[":node/title"] === "string") {
+      return {
+        uid: resolvedUid,
+        kind: "page",
+        string: "",
+        pageUid: resolvedUid,
+        pageTitle: pulled[":node/title"],
+      };
+    }
+    if (typeof pulled[":block/string"] === "string") {
+      const page = pulled[":block/page"];
+      const pageUid = typeof page?.[":block/uid"] === "string" && page[":block/uid"] ? page[":block/uid"] : null;
+      const pageTitle = typeof page?.[":node/title"] === "string" ? page[":node/title"] : null;
+      return {
+        uid: resolvedUid,
+        kind: "block",
+        string: pulled[":block/string"],
+        pageUid,
+        pageTitle,
+      };
+    }
+    return null;
+  }
+
+  function attributeUsage({ signal } = {}) {
+    const abortError = () => {
+      const error = new Error("Attribute scan cancelled");
+      error.name = "AbortError";
+      return error;
+    };
+    if (signal?.aborted) return Promise.reject(abortError());
+    const api = currentApi()?.data;
+    const hasAsyncQ = typeof api?.async?.q === "function";
+    const hasSyncQ = typeof api?.q === "function";
+    if (!hasAsyncQ && !hasSyncQ) return Promise.resolve([]);
+
+    const normalizeRows = (rows) => {
+      if (!Array.isArray(rows)) return [];
+      const out = [];
+      for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        const name = typeof row[0] === "string" ? row[0].trim() : "";
+        const uses = Number(row[1]);
+        if (!name || !Number.isFinite(uses) || uses <= 0) continue;
+        out.push({ name, uses: Math.floor(uses) });
+      }
+      return out;
+    };
+
+    if (hasAsyncQ) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(abortError());
+        };
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        Promise.resolve()
+          .then(() => api.async.q(ATTRIBUTE_USAGE_QUERY))
+          .then(
+            (rows) => {
+              signal?.removeEventListener?.("abort", onAbort);
+              if (settled) return;
+              settled = true;
+              resolve(normalizeRows(rows));
+            },
+            (error) => {
+              signal?.removeEventListener?.("abort", onAbort);
+              if (settled) return;
+              settled = true;
+              console.error("[compass] attribute usage", error);
+              resolve([]);
+            },
+          );
+      });
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timerId = null;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId != null) globalThis.clearTimeout(timerId);
+        reject(abortError());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      timerId = globalThis.setTimeout(() => {
+        timerId = null;
+        signal?.removeEventListener?.("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        try {
+          resolve(normalizeRows(api.q(ATTRIBUTE_USAGE_QUERY)));
+        } catch (error) {
+          console.error("[compass] attribute usage", error);
+          resolve([]);
+        }
+      }, 0);
+    });
+  }
+
+  function insertRelationWord({ mode = "block", word, blockUid, windowId = null } = {}) {
+    const cleanWord = typeof word === "string" ? word.trim() : "";
+    if (!cleanWord || cleanWord.includes("::") || /[[\]\n\r]/.test(cleanWord)) {
+      return Promise.resolve({ ok: false, reason: "attribute" });
+    }
+    if (isReadOnlyAttribute(cleanWord)) {
+      return Promise.resolve({ ok: false, reason: "read-only" });
+    }
+    const prefix = `${cleanWord}:: `;
+    if (hasForbiddenToken(prefix)) {
+      return Promise.resolve({ ok: false, reason: "forbidden" });
+    }
+    if (typeof blockUid !== "string" || !blockUid) {
+      return Promise.resolve({ ok: false, reason: "missing" });
+    }
+
+    const task = () => withLock(`compass:${currentGraphName()}:${blockUid}`, async () => {
+      const api = data();
+      const info = blockInfo(blockUid);
+      if (!info) return { ok: false, reason: "missing" };
+
+      if (mode === "page") {
+        const pageUid = info.pageUid || info.uid;
+        const existing = attributeBlock(pageUid, cleanWord);
+        if (existing) {
+          await setBlockFocus(existing.uid, { windowId, cursor: existing.string.length });
+          return { ok: true, action: "focused-existing", uid: existing.uid, string: existing.string };
+        }
+        const pulled = pull(api, PAGE_META_PULL, pageUid);
+        let parentUid = pageUid;
+        if (pulled) {
+          const direct = [...asList(pulled[":block/children"])]
+            .sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+          const metaBlock = direct.find(
+            (child) => typeof child?.[":block/uid"] === "string"
+              && typeof child?.[":block/string"] === "string"
+              && parseAttribute(child[":block/string"])?.name === "roam/meta",
+          );
+          if (metaBlock) parentUid = metaBlock[":block/uid"];
+        }
+        const newUid = currentApi()?.util?.generateUID?.();
+        if (typeof newUid !== "string" || !newUid) return { ok: false, reason: "no-uid" };
+        await applyOp(api, { op: "create", uid: newUid, parentUid, order: "last", string: prefix });
+        const verify = pull(api, GUARD_PULL, newUid);
+        if (!verify || verify[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+        await setBlockFocus(newUid, { windowId, cursor: prefix.length });
+        return { ok: true, action: "created-page", uid: newUid, parentUid, string: prefix };
+      }
+
+      if (info.kind === "block" && info.string.trim() === "") {
+        await applyOp(api, { op: "update", uid: blockUid, string: prefix });
+        const verify = pull(api, GUARD_PULL, blockUid);
+        if (!verify || verify[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+        await setBlockFocus(blockUid, { windowId, cursor: prefix.length });
+        return { ok: true, action: "updated", uid: blockUid, string: prefix };
+      }
+
+      const newUid = currentApi()?.util?.generateUID?.();
+      if (typeof newUid !== "string" || !newUid) return { ok: false, reason: "no-uid" };
+      await applyOp(api, { op: "create", uid: newUid, parentUid: blockUid, order: "last", string: prefix });
+      const verify = pull(api, GUARD_PULL, newUid);
+      if (!verify || verify[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+      await setBlockFocus(newUid, { windowId, cursor: prefix.length });
+      return { ok: true, action: "created-child", uid: newUid, parentUid: blockUid, string: prefix };
+    });
+
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] insert relation word", error);
+      return { ok: false, reason: "failed" };
+    });
+    queue = run.then(() => undefined, () => undefined);
+    return run;
   }
 
   async function openInSidebar(uid, kind) {
@@ -2029,6 +2250,11 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     openPageUid,
     mainUid: currentMainUid,
     focusedBlock,
+    focusedBlockLocation,
+    setBlockFocus,
+    blockInfo,
+    attributeUsage,
+    insertRelationWord,
     openInSidebar,
     openInMain,
     syncSidecar,

@@ -54,6 +54,16 @@ roam/meta::
 - Attributes nested under a block that holds only one reference (such as `[[Project Apollo]]` on a daily note) belong to the referenced page or block.
 - `BT_attr*` (Better Tasks), `Aliases::` and `roam/*` show up but are never rewritten.
 
+### Relation words
+
+Open **Relation words** from **More** or the Compass command palette (`Alt+.`) to manage which attributes sit on which side, pair words, set display labels and descriptions, or mark an attribute **Not a relation**.
+
+- **Sides and Not a relation.** Each row has eight chips: Parents, Children, Friends, Challengers, Previous, Next, Hidden, and Not a relation. One click saves and updates the map behind the panel. Marking a word **Not a relation** keeps it from placing neighbors; its values show as badges on the center card instead (with page titles for page values).
+- **Usage scan.** Click **Scan graph** to count attribute usage across the graph and discover unassigned words. Scans only run on click, can be cancelled, and cache their result for the session; single-use words sort last.
+- **Assign from the map.** Any neighbor reached through an unassigned attribute gets **Assign side…** in its node menu and in "Why is this here?", opening an inline chip row per unassigned word.
+- **From Roam's editor.** Right-click any block and choose **Compass: Relation word…** to open the panel at that block's attribute. Run **Compass: Insert relation word** from Roam's command palette to insert `Word:: ` into an empty block, as a child block under a non-empty block (`Enter`), or onto the page inside `roam/meta::` when present (`Shift+Enter`).
+- Read-only attributes (`BT_attr*`, `Aliases`, `roam/*`) appear with a lock mark so you can set their side and display label, and are never offered for writing.
+
 ### Paired fields
 
 Write `Name|Partner` in a role list to give each end of a relation its own word. With `Guide|Explains` in the Parents list, `Guide:: [[Handbook]]` is labelled "Guide" from the page and "Explains" from Handbook. Nothing is written to the other page. `Parent|Child` and `Previous|Next` are paired by default.
@@ -185,7 +195,7 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 
 ## Settings
 
-- **Relations.** Parents, Children, Friends, Challengers, Previous and Next are comma-separated attribute names, matched without case. In Parents, Children, Previous and Next, `Name|Partner` pairs two fields. Hidden lists attributes to leave out.
+- **Relations.** Manage sides, paired words, labels, descriptions and Not a relation in the **Relation words** panel (More → Relation words). The comma-separated role lists and Hidden in Depot settings still work and stay in sync.
 - **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses and Facets use it.
 - **View.** Canvas view, Mind Map direction and generations.
 - **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.

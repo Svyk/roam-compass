@@ -14,6 +14,7 @@ import { createEdit } from "./edit.js";
 import { createBoards } from "./boards.js";
 import { createDrawings } from "./drawings.js";
 import { createDrop } from "./drop.js";
+import { createWords } from "./words.js";
 import { createMore } from "./more.js";
 
 export const FEATURES = Object.freeze([
@@ -33,5 +34,6 @@ export const FEATURES = Object.freeze([
   createBoards,
   createDrawings,
   createDrop,
+  createWords,
   createMore,
 ]);

@@ -21,6 +21,7 @@ import * as addPopupModule from "./scenarios/add-popup.js";
 import * as guideModule from "./scenarios/guide.js";
 import * as dropModule from "./scenarios/drop.js";
 import * as hoverModule from "./scenarios/hover.js";
+import * as wordsModule from "./scenarios/words.js";
 
 const SCENARIO_SOURCES = [
   ["test/harness/scenarios/base.js", baseModule],
@@ -44,6 +45,7 @@ const SCENARIO_SOURCES = [
   ["test/harness/scenarios/guide.js", guideModule],
   ["test/harness/scenarios/drop.js", dropModule],
   ["test/harness/scenarios/hover.js", hoverModule],
+  ["test/harness/scenarios/words.js", wordsModule],
 ];
 
 function extractScenarios(mod) {
