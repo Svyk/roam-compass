@@ -1081,6 +1081,20 @@ function regionOwner(input) {
   const head = /^\{\{\s*\[\[plexus-region\]\]([^}]*)\}\}/.exec(String(input ?? "").trimStart());
   return head ? /(?:^|[\s:])d=([\w-]+)/.exec(head[1])?.[1] ?? null : null;
 }
+var TASK_TODO_RE = /^\s*\{\{\s*(?:\[\[TODO\]\]|TODO)\s*\}\}\s*/;
+var TASK_DONE_RE = /^\s*\{\{\s*(?:\[\[DONE\]\]|DONE)\s*\}\}\s*/;
+function taskState(input) {
+  if (typeof input !== "string" || !input) return null;
+  if (TASK_TODO_RE.test(input)) return "todo";
+  if (TASK_DONE_RE.test(input)) return "done";
+  return null;
+}
+function stripTaskMacro(input) {
+  if (typeof input !== "string" || !input) return "";
+  if (TASK_TODO_RE.test(input)) return input.replace(TASK_TODO_RE, "");
+  if (TASK_DONE_RE.test(input)) return input.replace(TASK_DONE_RE, "");
+  return input;
+}
 function splitNames(value) {
   const parts = Array.isArray(value) ? value : String(value ?? "").split(",");
   const names = [];
@@ -1339,6 +1353,630 @@ function deriveEntityAssertions(root, { proxyNames = null } = {}) {
   };
   walk2(root);
   return out;
+}
+
+// src/model/periodic.js
+var MONTHS = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
+var SHORT_MONTHS = [
+  "Jan",
+  "Feb",
+  "Mar",
+  "Apr",
+  "May",
+  "Jun",
+  "Jul",
+  "Aug",
+  "Sep",
+  "Oct",
+  "Nov",
+  "Dec"
+];
+var MS_PER_DAY = 864e5;
+var DEFAULT_WEEK_FORMAT = "YYYY-[W]WW";
+var DEFAULT_MONTH_FORMAT = "MMMM YYYY";
+var TOKEN_PATTERN = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
+var DAILY_UID_RE = /^(\d{2})-(\d{2})-(\d{4})$/;
+var YEAR_TITLE_RE = /^(\d{4})$/;
+function pad2(value) {
+  return String(value).padStart(2, "0");
+}
+function pad4(value) {
+  const sign = value < 0 ? "-" : "";
+  return `${sign}${String(Math.abs(value)).padStart(4, "0")}`;
+}
+function ordinalDay(day) {
+  const mod100 = day % 100;
+  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
+  const mod10 = day % 10;
+  if (mod10 === 1) return `${day}st`;
+  if (mod10 === 2) return `${day}nd`;
+  if (mod10 === 3) return `${day}rd`;
+  return `${day}th`;
+}
+function weekParts(year, month, day, weekStart = "monday") {
+  const utc = Date.UTC(year, month, day);
+  const dow = new Date(utc).getUTCDay();
+  if (weekStart === "sunday") {
+    const sundayUtc = utc - dow * MS_PER_DAY;
+    const saturdayUtc = sundayUtc + 6 * MS_PER_DAY;
+    const weekYear2 = new Date(saturdayUtc).getUTCFullYear();
+    const jan1Utc2 = Date.UTC(weekYear2, 0, 1);
+    const jan1Dow = new Date(jan1Utc2).getUTCDay();
+    const week1SundayUtc = jan1Utc2 - jan1Dow * MS_PER_DAY;
+    const week2 = Math.round((sundayUtc - week1SundayUtc) / (7 * MS_PER_DAY)) + 1;
+    return { week: week2, weekYear: weekYear2 };
+  }
+  const isoDow = dow === 0 ? 7 : dow;
+  const thursdayUtc = utc + (4 - isoDow) * MS_PER_DAY;
+  const weekYear = new Date(thursdayUtc).getUTCFullYear();
+  const jan1Utc = Date.UTC(weekYear, 0, 1);
+  const week = Math.floor((thursdayUtc - jan1Utc) / MS_PER_DAY / 7) + 1;
+  return { week, weekYear };
+}
+function toValidDate(input) {
+  if (typeof input === "string") {
+    const match = DAILY_UID_RE.exec(input);
+    if (match) {
+      const m = Number(match[1]);
+      const day = Number(match[2]);
+      const y = Number(match[3]);
+      const d2 = new Date(y, m - 1, day);
+      if (d2.getFullYear() === y && d2.getMonth() === m - 1 && d2.getDate() === day) return d2;
+      return null;
+    }
+  }
+  const d = input instanceof Date ? input : new Date(input ?? Date.now());
+  return Number.isNaN(d.getTime()) ? null : d;
+}
+function normalizeWeekStart(settings) {
+  const rawStart = settings?.weekStart ?? settings?.["compass-week-start"];
+  return rawStart === "sunday" ? "sunday" : "monday";
+}
+function uidFromUtc(utcMs) {
+  const d = new Date(utcMs);
+  return `${pad2(d.getUTCMonth() + 1)}-${pad2(d.getUTCDate())}-${pad4(d.getUTCFullYear())}`;
+}
+function weeksInYear(weekYear, weekStart = "monday") {
+  if (!Number.isInteger(weekYear)) return 0;
+  if (weekStart === "sunday") {
+    const jan1Utc = Date.UTC(weekYear, 0, 1);
+    const week1SundayUtc = jan1Utc - new Date(jan1Utc).getUTCDay() * MS_PER_DAY;
+    const week53SaturdayUtc = week1SundayUtc + (52 * 7 + 6) * MS_PER_DAY;
+    return new Date(week53SaturdayUtc).getUTCFullYear() === weekYear ? 53 : 52;
+  }
+  return weekParts(weekYear, 11, 28, "monday").week;
+}
+function weekStartUtc(weekYear, week, weekStart = "monday") {
+  if (!Number.isInteger(weekYear) || !Number.isInteger(week)) return null;
+  const maxWeeks = weeksInYear(weekYear, weekStart);
+  if (week < 1 || week > maxWeeks) return null;
+  if (weekStart === "sunday") {
+    const jan1Utc = Date.UTC(weekYear, 0, 1);
+    const week1SundayUtc = jan1Utc - new Date(jan1Utc).getUTCDay() * MS_PER_DAY;
+    return week1SundayUtc + (week - 1) * 7 * MS_PER_DAY;
+  }
+  const jan4Utc = Date.UTC(weekYear, 0, 4);
+  const jan4Dow = new Date(jan4Utc).getUTCDay() || 7;
+  const week1MondayUtc = jan4Utc - (jan4Dow - 1) * MS_PER_DAY;
+  return week1MondayUtc + (week - 1) * 7 * MS_PER_DAY;
+}
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function compilePattern(pattern) {
+  const tokens = [];
+  let source = "^";
+  let lastIndex = 0;
+  TOKEN_PATTERN.lastIndex = 0;
+  let match;
+  while ((match = TOKEN_PATTERN.exec(pattern)) !== null) {
+    if (match.index > lastIndex) {
+      source += escapeRegex(pattern.slice(lastIndex, match.index));
+    }
+    const [raw, literal] = match;
+    if (literal !== void 0) {
+      source += escapeRegex(literal);
+    } else {
+      tokens.push(raw);
+      switch (raw) {
+        case "YYYY":
+        case "GGGG":
+        case "gggg":
+          source += "(\\d{4})";
+          break;
+        case "YY":
+          source += "(\\d{2})";
+          break;
+        case "MMMM":
+          source += `(${MONTHS.join("|")})`;
+          break;
+        case "MMM":
+          source += `(${SHORT_MONTHS.join("|")})`;
+          break;
+        case "MM":
+          source += "(0[1-9]|1[0-2])";
+          break;
+        case "M":
+          source += "(1[0-2]|[1-9])";
+          break;
+        case "DD":
+          source += "(0[1-9]|[12]\\d|3[01])";
+          break;
+        case "Do":
+          source += "((?:3[01]|[12]\\d|[1-9])(?:st|nd|rd|th))";
+          break;
+        case "D":
+          source += "(3[01]|[12]\\d|[1-9])";
+          break;
+        case "WW":
+          source += "(0[1-9]|[1-4]\\d|5[0-3])";
+          break;
+        case "W":
+          source += "(5[0-3]|[1-4]\\d|[1-9])";
+          break;
+        default:
+          source += escapeRegex(raw);
+          tokens.pop();
+          break;
+      }
+    }
+    lastIndex = TOKEN_PATTERN.lastIndex;
+  }
+  if (lastIndex < pattern.length) {
+    source += escapeRegex(pattern.slice(lastIndex));
+  }
+  source += "$";
+  return { regex: new RegExp(source), tokens };
+}
+function extractFields(title, pattern) {
+  const { regex, tokens } = compilePattern(pattern);
+  const match = regex.exec(title);
+  if (!match) return null;
+  const fields = {
+    year: null,
+    weekYear: null,
+    month: null,
+    day: null,
+    week: null
+  };
+  const assign = (key, value) => {
+    if (fields[key] != null && fields[key] !== value) return false;
+    fields[key] = value;
+    return true;
+  };
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    const value = match[i + 1];
+    switch (token) {
+      case "YYYY":
+        if (!assign("year", Number(value))) return null;
+        break;
+      case "YY":
+        if (!assign("year", 2e3 + Number(value))) return null;
+        break;
+      case "GGGG":
+      case "gggg":
+        if (!assign("weekYear", Number(value))) return null;
+        break;
+      case "MMMM": {
+        const idx = MONTHS.indexOf(value);
+        if (idx < 0 || !assign("month", idx + 1)) return null;
+        break;
+      }
+      case "MMM": {
+        const idx = SHORT_MONTHS.indexOf(value);
+        if (idx < 0 || !assign("month", idx + 1)) return null;
+        break;
+      }
+      case "MM":
+      case "M":
+        if (!assign("month", Number(value))) return null;
+        break;
+      case "DD":
+      case "D":
+        if (!assign("day", Number(value))) return null;
+        break;
+      case "Do": {
+        const num2 = parseInt(value, 10);
+        if (ordinalDay(num2) !== value || !assign("day", num2)) return null;
+        break;
+      }
+      case "WW":
+      case "W":
+        if (!assign("week", Number(value))) return null;
+        break;
+      default:
+        break;
+    }
+  }
+  return fields;
+}
+function parsePeriodTitle(title, settings = {}) {
+  if (typeof title !== "string" || !title) return null;
+  const weekStart = normalizeWeekStart(settings);
+  const weekPattern = settingText(settings?.weekFormat ?? settings?.["compass-week-format"], DEFAULT_WEEK_FORMAT);
+  const monthPattern = settingText(settings?.monthFormat ?? settings?.["compass-month-format"], DEFAULT_MONTH_FORMAT);
+  const weekFields = extractFields(title, weekPattern);
+  if (weekFields) {
+    if (weekFields.week != null) {
+      const yr = weekFields.weekYear ?? weekFields.year;
+      if (yr != null && weekFields.week >= 1 && weekFields.week <= weeksInYear(yr, weekStart)) {
+        return { kind: "week", year: yr, week: weekFields.week, weekStart };
+      }
+    } else if (weekFields.year != null && weekFields.month != null && weekFields.day != null) {
+      const d = new Date(weekFields.year, weekFields.month - 1, weekFields.day);
+      if (d.getFullYear() === weekFields.year && d.getMonth() === weekFields.month - 1 && d.getDate() === weekFields.day) {
+        const { week, weekYear } = weekParts(weekFields.year, weekFields.month - 1, weekFields.day, weekStart);
+        return { kind: "week", year: weekYear, week, weekStart };
+      }
+    }
+  }
+  const monthFields = extractFields(title, monthPattern);
+  if (monthFields) {
+    const yr = monthFields.year ?? monthFields.weekYear;
+    if (yr != null && monthFields.month != null && monthFields.month >= 1 && monthFields.month <= 12) {
+      if (monthFields.day != null) {
+        const maxDay = new Date(Date.UTC(yr, monthFields.month, 0)).getUTCDate();
+        if (monthFields.day < 1 || monthFields.day > maxDay) return null;
+      }
+      return { kind: "month", year: yr, month: monthFields.month };
+    }
+  }
+  const yearMatch = YEAR_TITLE_RE.exec(title);
+  if (yearMatch) {
+    return { kind: "year", year: Number(yearMatch[1]) };
+  }
+  return null;
+}
+function periodsOfDay(date, settings = {}) {
+  const d = toValidDate(date);
+  if (!d) return null;
+  return {
+    week: periodTitle("week", d, settings),
+    month: periodTitle("month", d, settings),
+    year: pad4(d.getFullYear())
+  };
+}
+function daysOfPeriod(period, settings = {}) {
+  if (!period || typeof period !== "object") return [];
+  if (period.kind === "week") {
+    const weekStart = period.weekStart === "sunday" || period.weekStart === "monday" ? period.weekStart : normalizeWeekStart(settings);
+    const start = weekStartUtc(period.year, period.week, weekStart);
+    if (start == null) return [];
+    const uids = [];
+    for (let i = 0; i < 7; i += 1) {
+      uids.push(uidFromUtc(start + i * MS_PER_DAY));
+    }
+    return uids;
+  }
+  if (period.kind === "month") {
+    const { year, month } = period;
+    if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return [];
+    const count2 = new Date(Date.UTC(year, month, 0)).getUTCDate();
+    const uids = [];
+    for (let day = 1; day <= count2; day += 1) {
+      uids.push(`${pad2(month)}-${pad2(day)}-${pad4(year)}`);
+    }
+    return uids;
+  }
+  return [];
+}
+function weeksOfMonth(yearOrPeriod, monthOrSettings, maybeSettings) {
+  let year;
+  let month;
+  let settings;
+  if (yearOrPeriod && typeof yearOrPeriod === "object") {
+    year = yearOrPeriod.year;
+    month = yearOrPeriod.month;
+    settings = monthOrSettings ?? {};
+  } else {
+    year = yearOrPeriod;
+    month = monthOrSettings;
+    settings = maybeSettings ?? {};
+  }
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return [];
+  const weekStart = normalizeWeekStart(settings);
+  const count2 = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (let day = 1; day <= count2; day += 1) {
+    const { week, weekYear } = weekParts(year, month - 1, day, weekStart);
+    const key = `${weekYear}-${week}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const startUtc = weekStartUtc(weekYear, week, weekStart);
+    const anchorUtc = startUtc + (weekStart === "sunday" ? 6 : 3) * MS_PER_DAY;
+    const anchor = new Date(anchorUtc);
+    const anchorLocal = new Date(anchor.getUTCFullYear(), anchor.getUTCMonth(), anchor.getUTCDate());
+    out.push({
+      year: weekYear,
+      week,
+      weekStart,
+      title: periodTitle("week", anchorLocal, settings)
+    });
+  }
+  return out;
+}
+function monthsOfYear(year, settings = {}) {
+  if (!Number.isInteger(year)) return [];
+  const out = [];
+  for (let month = 1; month <= 12; month += 1) {
+    out.push({
+      year,
+      month,
+      title: periodTitle("month", new Date(year, month - 1, 1), settings)
+    });
+  }
+  return out;
+}
+function formatPeriod(date, pattern, { weekStart = "monday" } = {}) {
+  const d = toValidDate(date);
+  if (!d || typeof pattern !== "string" || !pattern) return "";
+  const year = d.getFullYear();
+  const monthIndex = d.getMonth();
+  const month = monthIndex + 1;
+  const day = d.getDate();
+  const normalizedStart = weekStart === "sunday" ? "sunday" : "monday";
+  const { week, weekYear } = weekParts(year, monthIndex, day, normalizedStart);
+  return pattern.replace(TOKEN_PATTERN, (token, literal) => {
+    if (literal !== void 0) return literal;
+    switch (token) {
+      case "YYYY":
+        return pad4(year);
+      case "YY":
+        return pad2(Math.abs(year) % 100);
+      case "MMMM":
+        return MONTHS[monthIndex];
+      case "MMM":
+        return SHORT_MONTHS[monthIndex];
+      case "MM":
+        return pad2(month);
+      case "M":
+        return String(month);
+      case "DD":
+        return pad2(day);
+      case "Do":
+        return ordinalDay(day);
+      case "D":
+        return String(day);
+      case "WW":
+        return pad2(week);
+      case "W":
+        return String(week);
+      case "GGGG":
+      case "gggg":
+        return pad4(weekYear);
+      default:
+        return token;
+    }
+  });
+}
+function settingText(value, fallback) {
+  if (typeof value !== "string") return fallback;
+  const trimmed = value.trim();
+  return trimmed || fallback;
+}
+function periodTitle(kind, date, settings = {}) {
+  const rawStart = settings?.weekStart ?? settings?.["compass-week-start"];
+  const weekStart = rawStart === "sunday" ? "sunday" : "monday";
+  if (kind === "week") {
+    const pattern = settingText(settings?.weekFormat ?? settings?.["compass-week-format"], DEFAULT_WEEK_FORMAT);
+    return formatPeriod(date, pattern, { weekStart });
+  }
+  if (kind === "month") {
+    const pattern = settingText(settings?.monthFormat ?? settings?.["compass-month-format"], DEFAULT_MONTH_FORMAT);
+    return formatPeriod(date, pattern, { weekStart });
+  }
+  return "";
+}
+function readFlag(value, fallback) {
+  if (value == null || value === "") return fallback;
+  if (value === true || value === "on" || value === "true" || value === 1) return true;
+  if (value === false || value === "off" || value === "false" || value === 0) return false;
+  return Boolean(value);
+}
+function periodicPins({ settings = {}, now, daily } = {}) {
+  const date = toValidDate(now) ?? /* @__PURE__ */ new Date();
+  const showToday = readFlag(settings?.pinToday ?? settings?.["compass-pin-today"], true);
+  const showWeek = readFlag(settings?.pinWeek ?? settings?.["compass-pin-week"], false);
+  const showMonth = readFlag(settings?.pinMonth ?? settings?.["compass-pin-month"], false);
+  const out = [];
+  if (showToday) {
+    const fallbackUid = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}-${pad4(date.getFullYear())}`;
+    const uid = typeof daily?.uid === "string" && daily.uid ? daily.uid : fallbackUid;
+    const title = typeof daily?.title === "string" && daily.title ? daily.title : formatPeriod(date, "MMMM Do, YYYY");
+    out.push({ id: "today", label: "Today", title, uid });
+  }
+  if (showWeek) {
+    out.push({
+      id: "week",
+      label: "This week",
+      title: periodTitle("week", date, settings),
+      uid: null
+    });
+  }
+  if (showMonth) {
+    out.push({
+      id: "month",
+      label: "This month",
+      title: periodTitle("month", date, settings),
+      uid: null
+    });
+  }
+  return out;
+}
+function movePin(pins, uid, delta) {
+  if (!Array.isArray(pins) || !pins.length || typeof uid !== "string" || !uid || !Number.isFinite(delta)) {
+    return pins;
+  }
+  const from = pins.findIndex((pin) => pin?.uid === uid);
+  if (from < 0) return pins;
+  const to = Math.max(0, Math.min(pins.length - 1, from + Math.trunc(delta)));
+  if (to === from) return pins;
+  const next = [...pins];
+  const [moved] = next.splice(from, 1);
+  next.splice(to, 0, moved);
+  return next;
+}
+function reorderPins(pins, uid, beforeUid) {
+  if (!Array.isArray(pins) || !pins.length || typeof uid !== "string" || !uid) {
+    return pins;
+  }
+  const from = pins.findIndex((pin) => pin?.uid === uid);
+  if (from < 0) return pins;
+  if (beforeUid == null) {
+    if (from === pins.length - 1) return pins;
+    const next2 = [...pins];
+    const [moved2] = next2.splice(from, 1);
+    next2.push(moved2);
+    return next2;
+  }
+  if (typeof beforeUid !== "string" || !beforeUid || beforeUid === uid) return pins;
+  const beforeIndex = pins.findIndex((pin) => pin?.uid === beforeUid);
+  if (beforeIndex < 0 || from + 1 === beforeIndex) return pins;
+  const next = [...pins];
+  const [moved] = next.splice(from, 1);
+  const insertAt = from < beforeIndex ? beforeIndex - 1 : beforeIndex;
+  next.splice(insertAt, 0, moved);
+  return next;
+}
+
+// src/model/calendar.js
+var MS_PER_DAY2 = 864e5;
+var DAILY_UID_RE2 = /^(\d{2})-(\d{2})-(\d{4})$/;
+function pad22(value) {
+  return String(value).padStart(2, "0");
+}
+function pad42(value) {
+  const sign = value < 0 ? "-" : "";
+  return `${sign}${String(Math.abs(value)).padStart(4, "0")}`;
+}
+function parseDayUid(uid) {
+  if (typeof uid !== "string") return null;
+  const match = DAILY_UID_RE2.exec(uid);
+  if (!match) return null;
+  const month = Number(match[1]);
+  const day = Number(match[2]);
+  const year = Number(match[3]);
+  if (month < 1 || month > 12 || day < 1 || day > 31) return null;
+  const d = new Date(year, month - 1, day);
+  if (d.getFullYear() !== year || d.getMonth() !== month - 1 || d.getDate() !== day) return null;
+  return d;
+}
+function formatDayUid(date) {
+  const d = date instanceof Date ? date : new Date(date);
+  if (Number.isNaN(d.getTime())) return "";
+  return `${pad22(d.getMonth() + 1)}-${pad22(d.getDate())}-${pad42(d.getFullYear())}`;
+}
+function toDayParts(input) {
+  if (typeof input === "string") {
+    const parsed = parseDayUid(input);
+    if (!parsed) return null;
+    return { year: parsed.getFullYear(), month: parsed.getMonth() + 1, day: parsed.getDate() };
+  }
+  if (input instanceof Date && !Number.isNaN(input.getTime())) {
+    return { year: input.getFullYear(), month: input.getMonth() + 1, day: input.getDate() };
+  }
+  return null;
+}
+function shiftDayUid(uid, deltaDays) {
+  const parts = toDayParts(uid);
+  if (!parts || !Number.isFinite(deltaDays)) return null;
+  const utc = Date.UTC(parts.year, parts.month - 1, parts.day) + Math.trunc(deltaDays) * MS_PER_DAY2;
+  const d = new Date(utc);
+  return `${pad22(d.getUTCMonth() + 1)}-${pad22(d.getUTCDate())}-${pad42(d.getUTCFullYear())}`;
+}
+function yearAgoUid(uid) {
+  const parts = toDayParts(uid);
+  if (!parts) return null;
+  const targetYear = parts.year - 1;
+  const maxDay = new Date(Date.UTC(targetYear, parts.month, 0)).getUTCDate();
+  if (parts.day > maxDay) return null;
+  return `${pad22(parts.month)}-${pad22(parts.day)}-${pad42(targetYear)}`;
+}
+function monthGrid(year, month, { weekStart = "monday" } = {}) {
+  if (!Number.isInteger(year) || !Number.isInteger(month) || month < 1 || month > 12) return [];
+  const normalizedStart = weekStart === "sunday" ? "sunday" : "monday";
+  const firstUtc = Date.UTC(year, month - 1, 1);
+  const lastDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  const lastUtc = Date.UTC(year, month - 1, lastDay);
+  const firstDow = new Date(firstUtc).getUTCDay();
+  const lead = normalizedStart === "sunday" ? firstDow : firstDow === 0 ? 6 : firstDow - 1;
+  const startUtc = firstUtc - lead * MS_PER_DAY2;
+  const lastDow = new Date(lastUtc).getUTCDay();
+  const trail = normalizedStart === "sunday" ? 6 - lastDow : lastDow === 0 ? 0 : 7 - lastDow;
+  const endUtc = lastUtc + trail * MS_PER_DAY2;
+  const weeks = [];
+  for (let rowUtc = startUtc; rowUtc <= endUtc; rowUtc += 7 * MS_PER_DAY2) {
+    const days = [];
+    for (let i = 0; i < 7; i += 1) {
+      const cellUtc = rowUtc + i * MS_PER_DAY2;
+      const u = new Date(cellUtc);
+      const y = u.getUTCFullYear();
+      const m = u.getUTCMonth() + 1;
+      const d = u.getUTCDate();
+      days.push({
+        date: new Date(y, m - 1, d),
+        uid: `${pad22(m)}-${pad22(d)}-${pad42(y)}`,
+        inMonth: y === year && m === month,
+        year: y,
+        month: m,
+        day: d
+      });
+    }
+    const anchor = days[normalizedStart === "sunday" ? 6 : 3];
+    const { week, weekYear } = weekParts(anchor.year, anchor.month - 1, anchor.day, normalizedStart);
+    weeks.push({ week, weekYear, days });
+  }
+  return weeks;
+}
+function dayLabel(fromDate, toDate) {
+  const from = toDayParts(fromDate);
+  const to = toDayParts(toDate);
+  if (!from || !to) return "";
+  const fromUtc = Date.UTC(from.year, from.month - 1, from.day);
+  const toUtc = Date.UTC(to.year, to.month - 1, to.day);
+  const diff = Math.round((toUtc - fromUtc) / MS_PER_DAY2);
+  if (diff === 0) return "";
+  if (diff === -1) return "Yesterday";
+  if (diff === 1) return "Tomorrow";
+  if (to.year === from.year - 1 && to.month === from.month && to.day === from.day) {
+    return "A year ago";
+  }
+  if (diff < -1) return `${Math.abs(diff)} days earlier`;
+  return `${diff} days later`;
+}
+function directionStep(direction) {
+  if (direction === -1 || direction === "previous" || direction === "prev" || direction === "earlier") return -1;
+  if (direction === 1 || direction === "next" || direction === "later") return 1;
+  return 0;
+}
+function nearestWithContent(dateUid, direction, has, { maxDays = 372 } = {}) {
+  const step2 = directionStep(direction);
+  if (!step2 || typeof has !== "function") return null;
+  const parts = toDayParts(dateUid);
+  if (!parts) return null;
+  const limit = Number.isFinite(maxDays) ? Math.max(0, Math.trunc(maxDays)) : 372;
+  const baseUtc = Date.UTC(parts.year, parts.month - 1, parts.day);
+  for (let offset = 1; offset <= limit; offset += 1) {
+    const u = new Date(baseUtc + step2 * offset * MS_PER_DAY2);
+    const candidate = `${pad22(u.getUTCMonth() + 1)}-${pad22(u.getUTCDate())}-${pad42(u.getUTCFullYear())}`;
+    if (has(candidate)) return candidate;
+  }
+  return null;
 }
 
 // src/model/ontology.js
@@ -2071,6 +2709,12 @@ function modelSettings(raw = {}) {
     links: flag(raw?.links, true),
     siblings: flag(raw?.siblings, true),
     badges: flag(raw?.badges, true),
+    skipEmptyDays: flag(raw?.skipEmptyDays, true),
+    onThisDay: flag(raw?.onThisDay, true),
+    doneTasks: flag(raw?.doneTasks, false),
+    weekFormat: typeof raw?.weekFormat === "string" && raw.weekFormat.trim() ? raw.weekFormat.trim() : "YYYY-[W]WW",
+    monthFormat: typeof raw?.monthFormat === "string" && raw.monthFormat.trim() ? raw.monthFormat.trim() : "MMMM YYYY",
+    weekStart: raw?.weekStart === "sunday" ? "sunday" : "monday",
     maxPerZone: count(raw?.maxPerZone, 12),
     sort: sortMode(raw?.sort)
   };
@@ -2160,7 +2804,8 @@ function blockLabel(uid, string, max, resolveRegion, refs) {
   }
   const drawn = drawingTitle(string, max);
   if (drawn !== null) return { text: drawn, parts: null };
-  const built = labelParts(string ?? "", max, { refs, selfUid: uid });
+  const raw = taskState(string) ? stripTaskMacro(string) : string ?? "";
+  const built = labelParts(raw, max, { refs, selfUid: uid });
   return {
     text: built.text,
     parts: hasRichParts(built.parts) ? built.parts : null
@@ -2281,7 +2926,7 @@ function compareTitle(a, b) {
   if (at !== bt) return at < bt ? -1 : 1;
   return a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0;
 }
-function compareNodes(a, b, sort) {
+function compareNodes(a, b, sort, periodOrders = null) {
   if (sort === "name") {
     const an = (a.alias || a.title).toLowerCase();
     const bn = (b.alias || b.title).toLowerCase();
@@ -2297,6 +2942,11 @@ function compareNodes(a, b, sort) {
     return compareTitle(a, b);
   }
   if (a.strength !== b.strength) return b.strength - a.strength;
+  if (periodOrders) {
+    const ao = periodOrders.get(a.uid);
+    const bo = periodOrders.get(b.uid);
+    if (Number.isFinite(ao) && Number.isFinite(bo) && ao !== bo) return ao - bo;
+  }
   return compareTitle(a, b);
 }
 function pickRole(evidence) {
@@ -2371,7 +3021,8 @@ function shapedExtra(raw, zone, role, style) {
     evidence: [{ kind: style, role }],
     label: typeof raw.label === "string" ? raw.label : style === "board" ? "On board" : "",
     writable: null,
-    via: null
+    via: null,
+    task: null
   };
 }
 function appendExtras(kept, raws, zone, role, style, cap, centerUid) {
@@ -2517,8 +3168,72 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     for (const page of namespace.children ?? []) {
       add(page, { kind: "structural", role: "child", note: "namespace", sourceUid: null });
     }
-    if (source.days?.previous) add(source.days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
-    if (source.days?.next) add(source.days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+    const days = source.days;
+    if (days && typeof days === "object") {
+      const kind = days.kind ?? (Array.isArray(days.months) ? "year" : Array.isArray(days.weeks) || days.year && !days.week && !days.month && !("previous" in days) && !("previousWithContent" in days) ? "month" : Array.isArray(days.days) ? "week" : "day");
+      if (kind === "day") {
+        if (settings.skipEmptyDays) {
+          if ("previousWithContent" in days) {
+            if (days.previousWithContent) {
+              const target = days.previousWithContent;
+              add(target, {
+                kind: "structural",
+                role: "previous",
+                note: "nearest-prev-day",
+                label: dayLabel(centerUid, target.date ?? target.uid),
+                sourceUid: null
+              });
+            }
+          } else if (days.previous) {
+            add(days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
+          }
+          if ("nextWithContent" in days) {
+            if (days.nextWithContent) {
+              const target = days.nextWithContent;
+              add(target, {
+                kind: "structural",
+                role: "next",
+                note: "nearest-next-day",
+                label: dayLabel(centerUid, target.date ?? target.uid),
+                sourceUid: null
+              });
+            }
+          } else if (days.next) {
+            add(days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+          }
+        } else {
+          if (days.previous) add(days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
+          if (days.next) add(days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+        }
+        if (days.week) {
+          add(days.week, { kind: "structural", role: "parent", note: "week-of-day", label: "Week", periodOrder: 0, sourceUid: null });
+        }
+        if (days.month) {
+          add(days.month, { kind: "structural", role: "parent", note: "month-of-day", label: "Month", periodOrder: 1, sourceUid: null });
+        }
+        if (settings.onThisDay && days.yearAgo) {
+          add(days.yearAgo, { kind: "structural", role: "friend", note: "year-ago", label: "A year ago", sourceUid: null });
+        }
+      } else if (kind === "week") {
+        for (const [idx, page] of (days.days ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "day-in-week", periodOrder: idx, sourceUid: null });
+        }
+      } else if (kind === "month") {
+        if (days.year) {
+          add(days.year, { kind: "structural", role: "parent", note: "year-of-month", label: "Year", sourceUid: null });
+        }
+        for (const [idx, page] of (days.weeks ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "week-in-month", periodOrder: idx, sourceUid: null });
+        }
+        for (const [idx, page] of (days.days ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "day-in-month", periodOrder: 1e3 + idx, sourceUid: null });
+        }
+      } else if (kind === "year") {
+        for (const [idx, page] of (days.months ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "month-in-year", periodOrder: idx, sourceUid: null });
+        }
+      }
+    }
   }
   const mentionBlocks = [];
   if (settings.links) {
@@ -2538,14 +3253,25 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     }
   }
   const nodes = [];
+  const periodOrders = /* @__PURE__ */ new Map();
   for (const [uid, items] of evidence) {
     const entity = entities.get(uid);
+    const kind = kindOf(entity);
+    const task = kind === "block" ? taskState(entity?.string) : null;
+    if (!settings.doneTasks && task === "done") continue;
     const picked = pickRole(items);
     const typed = picked.strongest.filter((item) => item.kind === "typed");
     const built = labelOf(entity, resolveRegion, refMap);
+    const label = typed.length > 0 ? [...new Set(typed.map((item) => [item.caption ?? item.attribute, ...item.labels].join(" · ")))].join(" | ") : [...new Set(picked.strongest.map((item) => item.label).filter(Boolean))].join(" | ");
+    for (const item of picked.strongest) {
+      if (Number.isFinite(item.periodOrder)) {
+        const prev = periodOrders.get(uid);
+        if (prev == null || item.periodOrder < prev) periodOrders.set(uid, item.periodOrder);
+      }
+    }
     const node = {
       uid,
-      kind: kindOf(entity),
+      kind,
       title: built.text || uid,
       string: typeof entity?.string === "string" ? entity.string : "",
       alias: aliasOf(entity, source.aliases),
@@ -2556,9 +3282,10 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       strength: picked.strength,
       style: picked.strongest[0].kind,
       evidence: items,
-      label: [...new Set(typed.map((item) => [item.caption ?? item.attribute, ...item.labels].join(" · ")))].join(" | "),
+      label,
       writable: typed.length === 1 && typed[0].writable ? typed[0] : null,
-      via: null
+      via: null,
+      task
     };
     if (built.parts) node.parts = built.parts;
     nodes.push(node);
@@ -2569,6 +3296,9 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     const siblings = /* @__PURE__ */ new Map();
     const addSibling = (entity, via, item) => {
       if (!isNode(entity) || entity.uid === centerUid || placed.has(entity.uid) || !north.has(via)) return;
+      const kind = kindOf(entity);
+      const task = kind === "block" ? taskState(entity?.string) : null;
+      if (!settings.doneTasks && task === "done") return;
       const existing = siblings.get(entity.uid);
       if (existing) {
         existing.evidence.push(item);
@@ -2577,7 +3307,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       const built = labelOf(entity, resolveRegion, refMap);
       const sibling = {
         uid: entity.uid,
-        kind: kindOf(entity),
+        kind,
         title: built.text || entity.uid,
         string: typeof entity.string === "string" ? entity.string : "",
         alias: aliasOf(entity, source.aliases),
@@ -2590,7 +3320,8 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         evidence: [item],
         label: "",
         writable: null,
-        via
+        via,
+        task
       };
       if (built.parts) sibling.parts = built.parts;
       siblings.set(entity.uid, sibling);
@@ -2626,7 +3357,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   const overflow = {};
   const kept = [];
   for (const zone of ZONES) {
-    const members = nodes.filter((node) => node.zone === zone).sort((a, b) => compareNodes(a, b, settings.sort));
+    const members = nodes.filter((node) => node.zone === zone).sort((a, b) => compareNodes(a, b, settings.sort, periodOrders));
     const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, 200) : settings.maxPerZone;
     kept.push(...members.slice(0, limit));
     if (members.length > settings.maxPerZone) {
@@ -2643,7 +3374,8 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     kind: center.kind === "block" ? "block" : "page",
     title: centerBuilt.text || centerUid,
     badges,
-    plexus: center.kind === "block" ? plexusKind(center) : null
+    plexus: center.kind === "block" ? plexusKind(center) : null,
+    task: center.kind === "block" ? taskState(center.string) : null
   };
   if (centerBuilt.parts) centerOut.parts = centerBuilt.parts;
   return {
@@ -2970,6 +3702,10 @@ var PREFIX_QUERY = `[:find ?uid ?title ?edit ?create
   [?page :create/time ?create]]`;
 var ALIAS_QUERY = `[:find ?uid ?s :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c] [?c :block/string ?s] [(clojure.string/includes? ?s "Name::")]]`;
 var CHILD_COUNT_QUERY = "[:find ?uid (count ?c) :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c]]";
+var MENTION_COUNT_QUERY = "[:find ?uid (count ?b) :in $ [?uid ...] :where [?p :block/uid ?uid] [?b :block/refs ?p]]";
+var PAGE_META_PULL = "[:block/uid :node/title :edit/time :create/time]";
+var NEAREST_WINDOW_DAYS = 31;
+var NEAREST_MAX_WINDOWS = 12;
 var DRAWING_ON_PAGE_QUERY = "[:find ?uid ?s :in $ ?title :where [?p :node/title ?title] [?p :block/children ?b] [?b :block/uid ?uid] [?b :block/string ?s]]";
 var ATTR_BLOCK_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order]}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 var SOURCE_BLOCK_PULL = "[:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid]}]}]";
@@ -2982,7 +3718,7 @@ var PAGE_ATTRIBUTES_CAP = 200;
 var BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
 var BLOCK_STRINGS_CAP = 50;
 var BLOCK_INFO_PULL = "[:block/uid :node/title :block/string {:block/page [:block/uid :node/title]}]";
-var PAGE_META_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
+var PAGE_META_CHILDREN_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
 var ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
  :where [?b :block/refs ?p]
         [?p :node/title ?title]
@@ -3236,14 +3972,199 @@ function namespaceOf(data, center) {
     siblings: parent?.title ? prefixPages(data, `${prefix}/`).filter((page) => page.uid !== center.uid) : []
   };
 }
-function daysOf(data, uid) {
+function queryChildCounts(api, uids) {
+  const clean = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const uid of uids ?? []) {
+    if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+    seen.add(uid);
+    clean.push(uid);
+  }
+  if (!clean.length || typeof api?.q !== "function") return {};
+  const counts = Object.fromEntries(clean.map((uid) => [uid, 0]));
+  let rows = [];
+  try {
+    rows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
+  } catch (error) {
+    console.error("[compass] child counts", error);
+    return {};
+  }
+  if (!Array.isArray(rows)) return counts;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const [uid, count2] = row;
+    if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(counts, uid)) {
+      counts[uid] = Number(count2) || 0;
+    }
+  }
+  return counts;
+}
+function pullPagesByUid(api, uids) {
+  const clean = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const uid of uids ?? []) {
+    if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+    seen.add(uid);
+    clean.push(uid);
+  }
+  const map = /* @__PURE__ */ new Map();
+  if (!clean.length) return map;
+  const rawMap = pullMany(api, PAGE_META_PULL, clean);
+  for (const uid of clean) {
+    const found = entityOf(rawMap.get(uid));
+    map.set(uid, found?.title ? found : null);
+  }
+  return map;
+}
+function pullPagesByTitle(api, titles) {
+  const clean = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const title of titles ?? []) {
+    if (typeof title !== "string" || !title || seen.has(title)) continue;
+    seen.add(title);
+    clean.push(title);
+  }
+  const map = /* @__PURE__ */ new Map();
+  if (!clean.length) return map;
+  if (typeof api?.pull_many === "function") {
+    try {
+      const results = api.pull_many(PAGE_META_PULL, clean.map((title) => [":node/title", title])) ?? [];
+      for (let i = 0; i < clean.length; i += 1) {
+        const found = entityOf(results[i]);
+        map.set(clean[i], found?.title ? found : null);
+      }
+      return map;
+    } catch (error) {
+      console.error("[compass] pull_many titles failed", error);
+      return map;
+    }
+  }
+  for (const title of clean) {
+    const found = pageByTitle(api, title);
+    map.set(title, found?.title ? found : null);
+  }
+  return map;
+}
+function shiftedRange(uid, step2, fromOffset, toOffset) {
+  const out = [];
+  for (let offset = fromOffset; offset <= toOffset; offset += 1) {
+    const target = shiftDayUid(uid, step2 * offset);
+    if (target) out.push(target);
+  }
+  return out;
+}
+function daysOf(api, center, settings) {
+  const uid = typeof center === "string" ? center : center?.uid;
+  const title = typeof center === "string" ? "" : center?.title ?? "";
   const around = adjacentDayUids(uid);
-  if (!around) return null;
-  const page = (dayUid) => {
-    const found = entityOf(pull(data, "[:block/uid :node/title :edit/time :create/time]", dayUid));
-    return found?.title ? found : null;
-  };
-  return { previous: page(around.previous), next: page(around.next) };
+  if (around) {
+    const yAgo = yearAgoUid(uid);
+    const periods = periodsOfDay(uid, settings);
+    let prevUid = null;
+    let nextUid = null;
+    let yearAgoHasContent = false;
+    if (typeof api?.q === "function") {
+      const w1 = [
+        ...shiftedRange(uid, -1, 1, NEAREST_WINDOW_DAYS),
+        ...shiftedRange(uid, 1, 1, NEAREST_WINDOW_DAYS),
+        ...yAgo ? [yAgo] : []
+      ];
+      const c1 = queryChildCounts(api, w1);
+      prevUid = nearestWithContent(uid, "previous", (u) => (c1[u] ?? 0) > 0, { maxDays: NEAREST_WINDOW_DAYS });
+      nextUid = nearestWithContent(uid, "next", (u) => (c1[u] ?? 0) > 0, { maxDays: NEAREST_WINDOW_DAYS });
+      yearAgoHasContent = Boolean(yAgo && (c1[yAgo] ?? 0) > 0);
+      const maxDays = NEAREST_WINDOW_DAYS * NEAREST_MAX_WINDOWS;
+      const midEnd = 180;
+      if (prevUid == null || nextUid == null) {
+        const w2 = [
+          ...prevUid == null ? shiftedRange(uid, -1, NEAREST_WINDOW_DAYS + 1, midEnd) : [],
+          ...nextUid == null ? shiftedRange(uid, 1, NEAREST_WINDOW_DAYS + 1, midEnd) : []
+        ];
+        const c2 = queryChildCounts(api, w2);
+        if (prevUid == null) {
+          const start = shiftDayUid(uid, -NEAREST_WINDOW_DAYS);
+          prevUid = nearestWithContent(start, "previous", (u) => (c2[u] ?? 0) > 0, { maxDays: midEnd - NEAREST_WINDOW_DAYS });
+        }
+        if (nextUid == null) {
+          const start = shiftDayUid(uid, NEAREST_WINDOW_DAYS);
+          nextUid = nearestWithContent(start, "next", (u) => (c2[u] ?? 0) > 0, { maxDays: midEnd - NEAREST_WINDOW_DAYS });
+        }
+      }
+      if (prevUid == null || nextUid == null) {
+        const w3 = [
+          ...prevUid == null ? shiftedRange(uid, -1, midEnd + 1, maxDays) : [],
+          ...nextUid == null ? shiftedRange(uid, 1, midEnd + 1, maxDays) : []
+        ];
+        const c3 = queryChildCounts(api, w3);
+        if (prevUid == null) {
+          const start = shiftDayUid(uid, -midEnd);
+          prevUid = nearestWithContent(start, "previous", (u) => (c3[u] ?? 0) > 0, { maxDays: maxDays - midEnd });
+        }
+        if (nextUid == null) {
+          const start = shiftDayUid(uid, midEnd);
+          nextUid = nearestWithContent(start, "next", (u) => (c3[u] ?? 0) > 0, { maxDays: maxDays - midEnd });
+        }
+      }
+    }
+    const dayPageMap = pullPagesByUid(api, [
+      around.previous,
+      around.next,
+      prevUid,
+      nextUid,
+      yearAgoHasContent ? yAgo : null
+    ]);
+    const periodTitles = periods ? [periods.week, periods.month, periods.year] : [];
+    const periodMap = pullPagesByTitle(api, periodTitles);
+    const prevContentEntity = prevUid ? dayPageMap.get(prevUid) : null;
+    const nextContentEntity = nextUid ? dayPageMap.get(nextUid) : null;
+    return {
+      kind: "day",
+      previous: dayPageMap.get(around.previous) ?? null,
+      next: dayPageMap.get(around.next) ?? null,
+      previousWithContent: prevContentEntity ? { ...prevContentEntity, date: parseDayUid(prevUid) } : null,
+      nextWithContent: nextContentEntity ? { ...nextContentEntity, date: parseDayUid(nextUid) } : null,
+      week: periods?.week ? periodMap.get(periods.week) ?? null : null,
+      month: periods?.month ? periodMap.get(periods.month) ?? null : null,
+      year: periods?.year ? periodMap.get(periods.year) ?? null : null,
+      yearAgo: yearAgoHasContent ? dayPageMap.get(yAgo) ?? null : null
+    };
+  }
+  const period = parsePeriodTitle(title, settings);
+  if (!period) return null;
+  if (period.kind === "week") {
+    const dayUids = daysOfPeriod(period, settings);
+    const counts = queryChildCounts(api, dayUids);
+    const withContent = dayUids.filter((u) => (counts[u] ?? 0) > 0);
+    const pageMap = withContent.length ? pullPagesByUid(api, withContent) : /* @__PURE__ */ new Map();
+    return {
+      kind: "week",
+      days: withContent.map((u) => pageMap.get(u)).filter(Boolean)
+    };
+  }
+  if (period.kind === "month") {
+    const yearTitle = String(period.year).padStart(4, "0");
+    const weekTitles = weeksOfMonth(period, settings).map((w) => w.title).filter(Boolean);
+    const titleMap = pullPagesByTitle(api, [yearTitle, ...weekTitles]);
+    const dayUids = daysOfPeriod(period, settings);
+    const counts = queryChildCounts(api, dayUids);
+    const withContent = dayUids.filter((u) => (counts[u] ?? 0) > 0);
+    const pageMap = withContent.length ? pullPagesByUid(api, withContent) : /* @__PURE__ */ new Map();
+    return {
+      kind: "month",
+      year: titleMap.get(yearTitle) ?? null,
+      weeks: weekTitles.map((t) => titleMap.get(t)).filter(Boolean),
+      days: withContent.map((u) => pageMap.get(u)).filter(Boolean)
+    };
+  }
+  if (period.kind === "year") {
+    const monthTitles = monthsOfYear(period.year, settings).map((m) => m.title).filter(Boolean);
+    const titleMap = pullPagesByTitle(api, monthTitles);
+    return {
+      kind: "year",
+      months: monthTitles.map((t) => titleMap.get(t)).filter(Boolean)
+    };
+  }
+  return null;
 }
 function pageUidsOf(snap) {
   const uids = [];
@@ -3271,6 +4192,15 @@ function pageUidsOf(snap) {
   if (snap.days) {
     add(snap.days.previous);
     add(snap.days.next);
+    add(snap.days.previousWithContent);
+    add(snap.days.nextWithContent);
+    add(snap.days.week);
+    add(snap.days.month);
+    add(snap.days.year);
+    add(snap.days.yearAgo);
+    for (const page of snap.days.days ?? []) add(page);
+    for (const page of snap.days.weeks ?? []) add(page);
+    for (const page of snap.days.months ?? []) add(page);
   }
   const walk2 = (blocks) => {
     for (const block of blocks ?? []) {
@@ -4026,7 +4956,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       in: mergeBySourceUid(harcIn, derivedIn),
       mentions: normalizeMentions(pulled[":block/_refs"]),
       namespace: center.kind === "page" ? namespaceOf(api, center) : null,
-      days: center.kind === "page" ? daysOf(api, uid) : null,
+      days: center.kind === "page" ? daysOf(api, center, modelSettings2) : null,
       peers: []
     };
     snap.peers = peersFor(api, typedParentUids(snap, modelSettings2), proxyNames);
@@ -4229,7 +5159,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
           await setBlockFocus(existing.uid, { windowId, cursor: existing.string.length });
           return { ok: true, action: "focused-existing", uid: existing.uid, string: existing.string };
         }
-        const pulled = pull(api, PAGE_META_PULL, pageUid);
+        const pulled = pull(api, PAGE_META_CHILDREN_PULL, pageUid);
         let parentUid = pageUid;
         if (pulled) {
           const direct = [...asList(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
@@ -4355,23 +5285,73 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   }
   function childCounts(uids) {
     const api = currentApi()?.data;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length || typeof api?.q !== "function") return {};
-    const counts = Object.fromEntries(list.map((uid) => [uid, 0]));
-    let rows = [];
+    return queryChildCounts(api, uids);
+  }
+  function dayStates(uids) {
+    const api = currentApi()?.data;
+    const clean = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const uid of Array.isArray(uids) ? uids : []) {
+      if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+      seen.add(uid);
+      clean.push(uid);
+    }
+    if (!clean.length || typeof api?.q !== "function") return {};
+    const states = Object.fromEntries(clean.map((uid) => [uid, { content: 0, mentions: 0 }]));
     try {
-      rows = api.q(CHILD_COUNT_QUERY, list) ?? [];
+      const contentRows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
+      if (Array.isArray(contentRows)) {
+        for (const row of contentRows) {
+          if (!Array.isArray(row)) continue;
+          const [uid, count2] = row;
+          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
+            states[uid].content = Number(count2) || 0;
+          }
+        }
+      }
     } catch (error) {
-      console.error("[compass] child counts", error);
-      return {};
+      console.error("[compass] day states content", error);
     }
-    if (!Array.isArray(rows)) return counts;
-    for (const row of rows) {
-      if (!Array.isArray(row)) continue;
-      const [uid, count2] = row;
-      if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(counts, uid)) counts[uid] = Number(count2) || 0;
+    try {
+      const mentionRows = api.q(MENTION_COUNT_QUERY, clean) ?? [];
+      if (Array.isArray(mentionRows)) {
+        for (const row of mentionRows) {
+          if (!Array.isArray(row)) continue;
+          const [uid, count2] = row;
+          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
+            states[uid].mentions = Number(count2) || 0;
+          }
+        }
+      }
+    } catch (error) {
+      console.error("[compass] day states mentions", error);
     }
-    return counts;
+    return states;
+  }
+  function nearestDay(uid, direction) {
+    const api = currentApi()?.data;
+    if (!parseDayUid(uid) || typeof api?.q !== "function") return null;
+    const step2 = direction === 1 || direction === "next" || direction === "later" ? 1 : direction === -1 || direction === "previous" || direction === "prev" || direction === "earlier" ? -1 : 0;
+    if (!step2) return null;
+    for (let windowIndex = 0; windowIndex < NEAREST_MAX_WINDOWS; windowIndex += 1) {
+      const startUid = windowIndex === 0 ? uid : shiftDayUid(uid, step2 * windowIndex * NEAREST_WINDOW_DAYS);
+      if (!startUid) return null;
+      const candidates = shiftedRange(startUid, step2, 1, NEAREST_WINDOW_DAYS);
+      const counts = queryChildCounts(api, candidates);
+      const foundUid = nearestWithContent(
+        startUid,
+        direction,
+        (candidate) => (counts[candidate] ?? 0) > 0,
+        { maxDays: NEAREST_WINDOW_DAYS }
+      );
+      if (foundUid) {
+        const found = entityOf(pull(api, PAGE_META_PULL, foundUid));
+        const date = parseDayUid(foundUid);
+        if (found?.title) return { ...found, date };
+        return { uid: foundUid, title: foundUid, date };
+      }
+    }
+    return null;
   }
   function crossRows(uids) {
     const api = currentApi()?.data;
@@ -4895,6 +5875,8 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     closeSidecar,
     move,
     childCounts,
+    dayStates,
+    nearestDay,
     crossRows,
     findDrawingBlock,
     writeAttribute,
@@ -5819,13 +6801,13 @@ var DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
 var MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
 var SHORT_MONTHS_RE = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 var DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
-var DAILY_UID_RE = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
+var DAILY_UID_RE3 = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
 var DEFAULT_WEEK_RE = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
 var DEFAULT_MONTH_RE = new RegExp(`^${MONTHS_RE} \\d{4}$`);
-var YEAR_TITLE_RE = /^(?:19|20)\d{2}$/;
+var YEAR_TITLE_RE2 = /^(?:19|20)\d{2}$/;
 var PATTERN_TOKENS = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
 var patternCache = /* @__PURE__ */ new Map();
-function escapeRegex(text) {
+function escapeRegex2(text) {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 function patternToRegex(pattern) {
@@ -5838,10 +6820,10 @@ function patternToRegex(pattern) {
   PATTERN_TOKENS.lastIndex = 0;
   let match;
   while ((match = PATTERN_TOKENS.exec(trimmed)) !== null) {
-    if (match.index > last) out += escapeRegex(trimmed.slice(last, match.index));
+    if (match.index > last) out += escapeRegex2(trimmed.slice(last, match.index));
     const [token, literal] = match;
     if (literal !== void 0) {
-      out += escapeRegex(literal);
+      out += escapeRegex2(literal);
     } else if (token === "YYYY" || token === "GGGG" || token === "gggg") {
       out += "\\d{4}";
     } else if (token === "YY") {
@@ -5867,7 +6849,7 @@ function patternToRegex(pattern) {
     }
     last = match.index + token.length;
   }
-  if (last < trimmed.length) out += escapeRegex(trimmed.slice(last));
+  if (last < trimmed.length) out += escapeRegex2(trimmed.slice(last));
   out += "$";
   let re = null;
   try {
@@ -5884,7 +6866,7 @@ function periodicKind(node, settings = {}) {
   if (node.kind && node.kind !== "page") return null;
   const title = typeof node.title === "string" ? node.title.trim() : "";
   const uid = typeof node.uid === "string" ? node.uid.trim() : "";
-  if (DAILY_TITLE_RE.test(title) || DAILY_UID_RE.test(uid)) return "day";
+  if (DAILY_TITLE_RE.test(title) || DAILY_UID_RE3.test(uid)) return "day";
   if (title) {
     const weekPattern = settings?.weekFormat ?? settings?.["compass-week-format"];
     const weekRe = weekPattern ? patternToRegex(weekPattern) : null;
@@ -5892,7 +6874,7 @@ function periodicKind(node, settings = {}) {
     const monthPattern = settings?.monthFormat ?? settings?.["compass-month-format"];
     const monthRe = monthPattern ? patternToRegex(monthPattern) : null;
     if (monthRe && monthRe.test(title) || DEFAULT_MONTH_RE.test(title)) return "month";
-    if (YEAR_TITLE_RE.test(title)) return "year";
+    if (YEAR_TITLE_RE2.test(title)) return "year";
   }
   return null;
 }
@@ -6076,6 +7058,10 @@ var SETTING_IDS = Object.freeze({
   weekFormat: "compass-week-format",
   monthFormat: "compass-month-format",
   weekStart: "compass-week-start",
+  calendar: "compass-calendar",
+  skipEmptyDays: "compass-skip-empty-days",
+  onThisDay: "compass-on-this-day",
+  doneTasks: "compass-done-tasks",
   mindmapDirection: "compass-mindmap-direction",
   mindmapGenerations: "compass-mindmap-generations",
   wanderSeconds: "compass-wander-seconds",
@@ -6123,6 +7109,10 @@ var DEFAULTS = Object.freeze({
   "compass-week-format": "YYYY-[W]WW",
   "compass-month-format": "MMMM YYYY",
   "compass-week-start": "monday",
+  "compass-calendar": true,
+  "compass-skip-empty-days": true,
+  "compass-on-this-day": true,
+  "compass-done-tasks": false,
   "compass-mindmap-direction": "right",
   "compass-mindmap-generations": "2",
   "compass-wander-seconds": "6",
@@ -6152,7 +7142,11 @@ var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.pinToday,
   SETTING_IDS.pinWeek,
   SETTING_IDS.pinMonth,
-  SETTING_IDS.labels
+  SETTING_IDS.labels,
+  SETTING_IDS.calendar,
+  SETTING_IDS.skipEmptyDays,
+  SETTING_IDS.onThisDay,
+  SETTING_IDS.doneTasks
 ]);
 var SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.sort]: Object.freeze(["connections", "name", "edited", "created"]),
@@ -6195,7 +7189,11 @@ var ROWS = [
   [SETTING_IDS.pinMonth, "Pin This month", "Keep this month's page in the pin row."],
   [SETTING_IDS.weekFormat, "Week page title", "Title pattern for the weekly page. YYYY, MM, DD, WW, GGGG and [text] are understood."],
   [SETTING_IDS.monthFormat, "Month page title", "Title pattern for the monthly page."],
-  [SETTING_IDS.weekStart, "Week starts on", "Used by the This week pin."],
+  [SETTING_IDS.weekStart, "Week starts on", "Used by the This week pin and the calendar."],
+  [SETTING_IDS.calendar, "Calendar", "Show the calendar button at the start of the pin row."],
+  [SETTING_IDS.skipEmptyDays, "Skip empty days", "On a daily note, link west and east to the nearest earlier and later days with notes."],
+  [SETTING_IDS.onThisDay, "On this day", "On a daily note, show the same date one year earlier as a friend when it has notes."],
+  [SETTING_IDS.doneTasks, "Done tasks", "Show completed task blocks on the map."],
   [SETTING_IDS.mindmapDirection, "Mind Map direction", "Where the child tree grows."],
   [SETTING_IDS.mindmapGenerations, "Mind Map generations", "How many generations open at first, 1 to 5."],
   [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
@@ -6258,6 +7256,12 @@ function readCompassSettings(extensionAPI) {
   if (!extensionAPI?.settings?.get) throw new TypeError("extensionAPI.settings is required");
   const read = (id) => readKey(extensionAPI, id);
   const words = parseExtras(read(SETTING_IDS.words));
+  const weekFormat = readText(read(SETTING_IDS.weekFormat), DEFAULTS[SETTING_IDS.weekFormat]);
+  const monthFormat = readText(read(SETTING_IDS.monthFormat), DEFAULTS[SETTING_IDS.monthFormat]);
+  const weekStart = readChoice(read(SETTING_IDS.weekStart), SELECT_ITEMS[SETTING_IDS.weekStart], "monday");
+  const skipEmptyDays = flag2(read(SETTING_IDS.skipEmptyDays), true);
+  const onThisDay = flag2(read(SETTING_IDS.onThisDay), true);
+  const doneTasks = flag2(read(SETTING_IDS.doneTasks), false);
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -6271,6 +7275,12 @@ function readCompassSettings(extensionAPI) {
       links: flag2(read(SETTING_IDS.links), true),
       siblings: flag2(read(SETTING_IDS.siblings), true),
       badges: flag2(read(SETTING_IDS.badges), true),
+      skipEmptyDays,
+      onThisDay,
+      doneTasks,
+      weekFormat,
+      monthFormat,
+      weekStart,
       maxPerZone: read(SETTING_IDS.maxZone),
       sort: readChoice(read(SETTING_IDS.sort), SELECT_ITEMS[SETTING_IDS.sort], "connections")
     },
@@ -6296,9 +7306,13 @@ function readCompassSettings(extensionAPI) {
     pinToday: flag2(read(SETTING_IDS.pinToday), true),
     pinWeek: flag2(read(SETTING_IDS.pinWeek), false),
     pinMonth: flag2(read(SETTING_IDS.pinMonth), false),
-    weekFormat: readText(read(SETTING_IDS.weekFormat), DEFAULTS[SETTING_IDS.weekFormat]),
-    monthFormat: readText(read(SETTING_IDS.monthFormat), DEFAULTS[SETTING_IDS.monthFormat]),
-    weekStart: readChoice(read(SETTING_IDS.weekStart), SELECT_ITEMS[SETTING_IDS.weekStart], "monday"),
+    weekFormat,
+    monthFormat,
+    weekStart,
+    calendar: flag2(read(SETTING_IDS.calendar), true),
+    skipEmptyDays,
+    onThisDay,
+    doneTasks,
     mindmapDirection: readChoice(read(SETTING_IDS.mindmapDirection), SELECT_ITEMS[SETTING_IDS.mindmapDirection], "right"),
     mindmapGenerations: readClampedInt(read(SETTING_IDS.mindmapGenerations), 1, 5, 2),
     wanderSeconds: readClampedInt(read(SETTING_IDS.wanderSeconds), 3, 15, 6),
@@ -6948,211 +7962,6 @@ function createTrail2(ctx) {
   };
 }
 
-// src/model/periodic.js
-var MONTHS = [
-  "January",
-  "February",
-  "March",
-  "April",
-  "May",
-  "June",
-  "July",
-  "August",
-  "September",
-  "October",
-  "November",
-  "December"
-];
-var SHORT_MONTHS = [
-  "Jan",
-  "Feb",
-  "Mar",
-  "Apr",
-  "May",
-  "Jun",
-  "Jul",
-  "Aug",
-  "Sep",
-  "Oct",
-  "Nov",
-  "Dec"
-];
-var MS_PER_DAY = 864e5;
-var DEFAULT_WEEK_FORMAT = "YYYY-[W]WW";
-var DEFAULT_MONTH_FORMAT = "MMMM YYYY";
-var TOKEN_PATTERN = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
-function pad2(value) {
-  return String(value).padStart(2, "0");
-}
-function pad4(value) {
-  const sign = value < 0 ? "-" : "";
-  return `${sign}${String(Math.abs(value)).padStart(4, "0")}`;
-}
-function ordinalDay(day) {
-  const mod100 = day % 100;
-  if (mod100 >= 11 && mod100 <= 13) return `${day}th`;
-  const mod10 = day % 10;
-  if (mod10 === 1) return `${day}st`;
-  if (mod10 === 2) return `${day}nd`;
-  if (mod10 === 3) return `${day}rd`;
-  return `${day}th`;
-}
-function weekParts(year, month, day, weekStart) {
-  const utc = Date.UTC(year, month, day);
-  const dow = new Date(utc).getUTCDay();
-  if (weekStart === "sunday") {
-    const sundayUtc = utc - dow * MS_PER_DAY;
-    const saturdayUtc = sundayUtc + 6 * MS_PER_DAY;
-    const weekYear2 = new Date(saturdayUtc).getUTCFullYear();
-    const jan1Utc2 = Date.UTC(weekYear2, 0, 1);
-    const jan1Dow = new Date(jan1Utc2).getUTCDay();
-    const week1SundayUtc = jan1Utc2 - jan1Dow * MS_PER_DAY;
-    const week2 = Math.round((sundayUtc - week1SundayUtc) / (7 * MS_PER_DAY)) + 1;
-    return { week: week2, weekYear: weekYear2 };
-  }
-  const isoDow = dow === 0 ? 7 : dow;
-  const thursdayUtc = utc + (4 - isoDow) * MS_PER_DAY;
-  const weekYear = new Date(thursdayUtc).getUTCFullYear();
-  const jan1Utc = Date.UTC(weekYear, 0, 1);
-  const week = Math.floor((thursdayUtc - jan1Utc) / MS_PER_DAY / 7) + 1;
-  return { week, weekYear };
-}
-function toValidDate(input) {
-  const d = input instanceof Date ? input : new Date(input ?? Date.now());
-  return Number.isNaN(d.getTime()) ? null : d;
-}
-function formatPeriod(date, pattern, { weekStart = "monday" } = {}) {
-  const d = toValidDate(date);
-  if (!d || typeof pattern !== "string" || !pattern) return "";
-  const year = d.getFullYear();
-  const monthIndex = d.getMonth();
-  const month = monthIndex + 1;
-  const day = d.getDate();
-  const normalizedStart = weekStart === "sunday" ? "sunday" : "monday";
-  const { week, weekYear } = weekParts(year, monthIndex, day, normalizedStart);
-  return pattern.replace(TOKEN_PATTERN, (token, literal) => {
-    if (literal !== void 0) return literal;
-    switch (token) {
-      case "YYYY":
-        return pad4(year);
-      case "YY":
-        return pad2(Math.abs(year) % 100);
-      case "MMMM":
-        return MONTHS[monthIndex];
-      case "MMM":
-        return SHORT_MONTHS[monthIndex];
-      case "MM":
-        return pad2(month);
-      case "M":
-        return String(month);
-      case "DD":
-        return pad2(day);
-      case "Do":
-        return ordinalDay(day);
-      case "D":
-        return String(day);
-      case "WW":
-        return pad2(week);
-      case "W":
-        return String(week);
-      case "GGGG":
-      case "gggg":
-        return pad4(weekYear);
-      default:
-        return token;
-    }
-  });
-}
-function settingText(value, fallback) {
-  if (typeof value !== "string") return fallback;
-  const trimmed = value.trim();
-  return trimmed || fallback;
-}
-function periodTitle(kind, date, settings = {}) {
-  const rawStart = settings?.weekStart ?? settings?.["compass-week-start"];
-  const weekStart = rawStart === "sunday" ? "sunday" : "monday";
-  if (kind === "week") {
-    const pattern = settingText(settings?.weekFormat ?? settings?.["compass-week-format"], DEFAULT_WEEK_FORMAT);
-    return formatPeriod(date, pattern, { weekStart });
-  }
-  if (kind === "month") {
-    const pattern = settingText(settings?.monthFormat ?? settings?.["compass-month-format"], DEFAULT_MONTH_FORMAT);
-    return formatPeriod(date, pattern, { weekStart });
-  }
-  return "";
-}
-function readFlag(value, fallback) {
-  if (value == null || value === "") return fallback;
-  if (value === true || value === "on" || value === "true" || value === 1) return true;
-  if (value === false || value === "off" || value === "false" || value === 0) return false;
-  return Boolean(value);
-}
-function periodicPins({ settings = {}, now, daily } = {}) {
-  const date = toValidDate(now) ?? /* @__PURE__ */ new Date();
-  const showToday = readFlag(settings?.pinToday ?? settings?.["compass-pin-today"], true);
-  const showWeek = readFlag(settings?.pinWeek ?? settings?.["compass-pin-week"], false);
-  const showMonth = readFlag(settings?.pinMonth ?? settings?.["compass-pin-month"], false);
-  const out = [];
-  if (showToday) {
-    const fallbackUid = `${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}-${pad4(date.getFullYear())}`;
-    const uid = typeof daily?.uid === "string" && daily.uid ? daily.uid : fallbackUid;
-    const title = typeof daily?.title === "string" && daily.title ? daily.title : formatPeriod(date, "MMMM Do, YYYY");
-    out.push({ id: "today", label: "Today", title, uid });
-  }
-  if (showWeek) {
-    out.push({
-      id: "week",
-      label: "This week",
-      title: periodTitle("week", date, settings),
-      uid: null
-    });
-  }
-  if (showMonth) {
-    out.push({
-      id: "month",
-      label: "This month",
-      title: periodTitle("month", date, settings),
-      uid: null
-    });
-  }
-  return out;
-}
-function movePin(pins, uid, delta) {
-  if (!Array.isArray(pins) || !pins.length || typeof uid !== "string" || !uid || !Number.isFinite(delta)) {
-    return pins;
-  }
-  const from = pins.findIndex((pin) => pin?.uid === uid);
-  if (from < 0) return pins;
-  const to = Math.max(0, Math.min(pins.length - 1, from + Math.trunc(delta)));
-  if (to === from) return pins;
-  const next = [...pins];
-  const [moved] = next.splice(from, 1);
-  next.splice(to, 0, moved);
-  return next;
-}
-function reorderPins(pins, uid, beforeUid) {
-  if (!Array.isArray(pins) || !pins.length || typeof uid !== "string" || !uid) {
-    return pins;
-  }
-  const from = pins.findIndex((pin) => pin?.uid === uid);
-  if (from < 0) return pins;
-  if (beforeUid == null) {
-    if (from === pins.length - 1) return pins;
-    const next2 = [...pins];
-    const [moved2] = next2.splice(from, 1);
-    next2.push(moved2);
-    return next2;
-  }
-  if (typeof beforeUid !== "string" || !beforeUid || beforeUid === uid) return pins;
-  const beforeIndex = pins.findIndex((pin) => pin?.uid === beforeUid);
-  if (beforeIndex < 0 || from + 1 === beforeIndex) return pins;
-  const next = [...pins];
-  const [moved] = next.splice(from, 1);
-  const insertAt = from < beforeIndex ? beforeIndex - 1 : beforeIndex;
-  next.splice(insertAt, 0, moved);
-  return next;
-}
-
 // src/view/features/pins.js
 function isAltShortcut2(event, letter, code) {
   if (!event?.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
@@ -7272,10 +8081,11 @@ function createPins(ctx) {
   function cancelConfirm({ restoreFocus = false } = {}) {
     if (!confirming) return;
     const id = confirming.id;
+    const restoreSelector = confirming.restoreFocusSelector;
     confirming = null;
     decoratePinRow();
     if (restoreFocus && ctx?.dom?.pinRow) {
-      const restored = ctx.dom.pinRow.querySelector(`.compass-pin-periodic-btn[data-periodic-id="${id}"]`);
+      const restored = (restoreSelector ? ctx.dom.pinRow.querySelector(restoreSelector) : null) ?? ctx.dom.pinRow.querySelector(`.compass-pin-periodic-btn[data-periodic-id="${id}"]`);
       restored?.focus?.({ preventScroll: true });
     }
   }
@@ -7341,8 +8151,38 @@ function createPins(ctx) {
     if (confirming && !renderedConfirm) {
       nodes.unshift(buildConfirmChip(confirming));
     }
-    if (nodes.length) pinRow.prepend(...nodes);
+    if (nodes.length) {
+      const calBtn = pinRow.querySelector(".compass-calendar-btn");
+      if (calBtn && calBtn.parentNode === pinRow) calBtn.after(...nodes);
+      else pinRow.prepend(...nodes);
+    }
     pinRow.hidden = pinRow.childElementCount === 0;
+  }
+  function openTarget({ id = "calendar", title, uid = null, explicitUid = void 0, restoreFocusSelector = null } = {}) {
+    if (!title && !uid) return;
+    const existingUid = uid || (explicitUid ? ctx?.host?.entity?.(explicitUid)?.uid : null) || (title ? ctx?.host?.pageByTitle?.(title)?.uid : null);
+    if (existingUid) {
+      if (confirming) {
+        confirming = null;
+        decoratePinRow();
+      }
+      ctx?.focusUid?.(existingUid);
+      return;
+    }
+    if (!title) return;
+    confirming = {
+      id,
+      title,
+      explicitUid,
+      restoreFocusSelector
+    };
+    confirmJustOpened = true;
+    Promise.resolve().then(() => {
+      confirmJustOpened = false;
+    });
+    decoratePinRow();
+    const createBtn = ctx?.dom?.pinRow?.querySelector(".compass-pin-confirm-create");
+    createBtn?.focus?.({ preventScroll: true });
   }
   function activatePeriodic(id) {
     const dest = lookupDestination(id, /* @__PURE__ */ new Date());
@@ -7694,6 +8534,7 @@ function createPins(ctx) {
       return resolvePeriodic(/* @__PURE__ */ new Date());
     },
     openPicker,
+    openTarget,
     onOpen() {
       armMidnightTimer();
     },
@@ -7760,6 +8601,504 @@ function createPins(ctx) {
         out.push({ id: "pin-month", title: "Go to This month", hint: "", run: () => activatePeriodic("month") });
       }
       return out;
+    }
+  };
+}
+
+// src/view/features/calendar.js
+var MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
+var WEEKDAYS_MONDAY = ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"];
+var WEEKDAYS_SUNDAY = ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"];
+function isAltShortcut3(event, letter, code) {
+  if (!event?.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return false;
+  if (event.code === code) return true;
+  return typeof event.key === "string" && event.key.toLowerCase() === letter;
+}
+function clampDayInMonth(year, month, day) {
+  const maxDay = new Date(Date.UTC(year, month, 0)).getUTCDate();
+  return Math.max(1, Math.min(maxDay, day));
+}
+function createCalendar(ctx) {
+  const hasDom = Boolean(
+    ctx?.dom?.root && ctx?.dom?.pinRow && typeof ctx?.el === "function" && typeof ctx?.button === "function" && ctx?.lifecycle?.node && ctx?.lifecycle?.event
+  );
+  let popover = null;
+  let triggerBtn = null;
+  let viewYear = null;
+  let viewMonth = null;
+  let activeUid = null;
+  let dayStateMap = {};
+  let justOpened = false;
+  function currentWeekStart() {
+    return ctx?.state?.settings?.weekStart === "sunday" ? "sunday" : "monday";
+  }
+  function isCalendarEnabled() {
+    return ctx?.state?.settings?.calendar !== false;
+  }
+  function isOpen() {
+    return Boolean(popover && !popover.hidden);
+  }
+  function syncExpanded() {
+    const btn = ctx?.dom?.pinRow?.querySelector?.(".compass-calendar-btn") ?? triggerBtn;
+    if (btn) btn.setAttribute("aria-expanded", isOpen() ? "true" : "false");
+  }
+  function focusCalendarButton() {
+    const btn = ctx?.dom?.pinRow?.querySelector?.(".compass-calendar-btn") ?? triggerBtn;
+    if (btn?.isConnected) btn.focus({ preventScroll: true });
+    else ctx?.dom?.stage?.focus?.({ preventScroll: true });
+  }
+  function close({ restoreFocus = false } = {}) {
+    if (!popover || popover.hidden) return;
+    popover.hidden = true;
+    popover.replaceChildren();
+    syncExpanded();
+    if (restoreFocus) focusCalendarButton();
+  }
+  function activateDay(uid) {
+    const date = parseDayUid(uid);
+    if (!date) return;
+    close({ restoreFocus: false });
+    const entity = ctx?.host?.entity?.(uid);
+    if (entity) {
+      ctx?.focusUid?.(entity.uid || uid);
+      return;
+    }
+    const daily = ctx?.host?.dailyPage?.(date) ?? null;
+    const title = typeof daily?.title === "string" && daily.title && daily.title !== uid ? daily.title : formatPeriod(date, "MMMM Do, YYYY");
+    const pins = ctx?.features?.get?.("pins");
+    if (typeof pins?.openTarget === "function") {
+      pins.openTarget({
+        id: "calendar",
+        title,
+        explicitUid: uid,
+        restoreFocusSelector: ".compass-calendar-btn"
+      });
+    } else {
+      ctx?.focusUid?.(uid);
+    }
+  }
+  function activatePeriod(title, id) {
+    if (typeof title !== "string" || !title.trim()) return;
+    close({ restoreFocus: false });
+    const found = ctx?.host?.pageByTitle?.(title);
+    if (found?.uid) {
+      ctx?.focusUid?.(found.uid);
+      return;
+    }
+    const pins = ctx?.features?.get?.("pins");
+    if (typeof pins?.openTarget === "function") {
+      pins.openTarget({
+        id,
+        title,
+        restoreFocusSelector: ".compass-calendar-btn"
+      });
+    }
+  }
+  function updateRovingFocus() {
+    if (!popover) return;
+    for (const btn of popover.querySelectorAll(".compass-cal-day")) {
+      btn.tabIndex = btn.dataset.uid === activeUid ? 0 : -1;
+    }
+    const target = popover.querySelector(`.compass-cal-day[data-uid="${activeUid}"]`);
+    target?.focus?.({ preventScroll: true });
+  }
+  function loadMonth(year, month) {
+    if (!popover || !hasDom) return;
+    viewYear = year;
+    viewMonth = month;
+    const settings = ctx?.state?.settings ?? {};
+    const weekStart = currentWeekStart();
+    const weeks = monthGrid(year, month, { weekStart });
+    const uids = [];
+    for (const row of weeks) {
+      for (const cell of row.days) uids.push(cell.uid);
+    }
+    dayStateMap = typeof ctx?.host?.dayStates === "function" ? ctx.host.dayStates(uids) ?? {} : {};
+    const todayUid = formatDayUid(/* @__PURE__ */ new Date());
+    const centeredUid = ctx?.state?.current ?? "";
+    const monthDate = new Date(year, month - 1, 1);
+    const monthPageTitle = periodTitle("month", monthDate, settings);
+    popover.replaceChildren();
+    const head = ctx.el("div", "compass-cal-head");
+    const nav = ctx.el("div", "compass-cal-nav");
+    const prevBtn = ctx.button("compass-cal-prev", "‹", "Previous month");
+    const monthBtn = ctx.button("compass-cal-month", `${MONTH_NAMES[month - 1]} ${year}`);
+    monthBtn.dataset.monthTitle = monthPageTitle;
+    monthBtn.title = monthPageTitle ? `Open ${monthPageTitle}` : `${MONTH_NAMES[month - 1]} ${year}`;
+    const nextBtn = ctx.button("compass-cal-next", "›", "Next month");
+    nav.append(prevBtn, monthBtn, nextBtn);
+    const todayBtn = ctx.button("compass-cal-today", "Today");
+    head.append(nav, todayBtn);
+    const weekdaysRow = ctx.el("div", "compass-cal-weekdays");
+    weekdaysRow.append(ctx.el("span", "compass-cal-wk-head", "Wk"));
+    const labels = weekStart === "sunday" ? WEEKDAYS_SUNDAY : WEEKDAYS_MONDAY;
+    for (const name of labels) {
+      weekdaysRow.append(ctx.el("span", "compass-cal-wd", name));
+    }
+    const grid2 = ctx.el("div", "compass-cal-grid");
+    grid2.setAttribute("role", "grid");
+    for (const row of weeks) {
+      const rowEl = ctx.el("div", "compass-cal-row");
+      rowEl.setAttribute("role", "row");
+      const anchor = row.days[weekStart === "sunday" ? 6 : 3];
+      const weekPageTitle = periodTitle("week", anchor.date, settings);
+      const weekBtn = ctx.button("compass-cal-week", String(row.week));
+      weekBtn.dataset.weekTitle = weekPageTitle;
+      weekBtn.title = weekPageTitle;
+      weekBtn.setAttribute("aria-label", `Week ${row.week}, ${weekPageTitle}`);
+      weekBtn.tabIndex = -1;
+      rowEl.append(weekBtn);
+      for (const cell of row.days) {
+        const st = dayStateMap[cell.uid] ?? { content: 0, mentions: 0 };
+        const stateKind = st.content > 0 ? "content" : st.mentions > 0 ? "mentions" : "empty";
+        const dayBtn = ctx.button("compass-cal-day");
+        dayBtn.dataset.uid = cell.uid;
+        dayBtn.dataset.inMonth = cell.inMonth ? "true" : "false";
+        dayBtn.dataset.state = stateKind;
+        if (cell.uid === todayUid) {
+          dayBtn.dataset.today = "true";
+          dayBtn.setAttribute("aria-current", "date");
+        }
+        if (cell.uid === centeredUid) {
+          dayBtn.dataset.centered = "true";
+        }
+        dayBtn.tabIndex = cell.uid === activeUid ? 0 : -1;
+        const spokenDate = formatPeriod(cell.date, "MMMM Do, YYYY");
+        const stateHint = stateKind === "content" ? ", has notes" : stateKind === "mentions" ? ", referenced" : "";
+        dayBtn.setAttribute("aria-label", `${spokenDate}${stateHint}`);
+        dayBtn.title = spokenDate;
+        const num2 = ctx.el("span", "compass-cal-day-num", String(cell.day));
+        const dot = ctx.el("span", "compass-cal-dot");
+        dot.setAttribute("aria-hidden", "true");
+        dayBtn.append(num2, dot);
+        rowEl.append(dayBtn);
+      }
+      grid2.append(rowEl);
+    }
+    popover.append(head, weekdaysRow, grid2);
+  }
+  function focusDay(uid) {
+    const parsed = parseDayUid(uid);
+    if (!parsed) return;
+    activeUid = uid;
+    const nextYear = parsed.getFullYear();
+    const nextMonth = parsed.getMonth() + 1;
+    if (nextYear !== viewYear || nextMonth !== viewMonth) {
+      loadMonth(nextYear, nextMonth);
+    }
+    updateRovingFocus();
+  }
+  function stepMonth(delta) {
+    if (!Number.isFinite(delta) || !delta) return;
+    const base = parseDayUid(activeUid) ?? /* @__PURE__ */ new Date();
+    const y = viewYear ?? base.getFullYear();
+    const m = viewMonth ?? base.getMonth() + 1;
+    const shifted = new Date(y, m - 1 + Math.trunc(delta), 1);
+    const nextYear = shifted.getFullYear();
+    const nextMonth = shifted.getMonth() + 1;
+    const clampedDay = clampDayInMonth(nextYear, nextMonth, base.getDate());
+    activeUid = formatDayUid(new Date(nextYear, nextMonth - 1, clampedDay));
+    loadMonth(nextYear, nextMonth);
+    updateRovingFocus();
+  }
+  function goToToday() {
+    const today = /* @__PURE__ */ new Date();
+    focusDay(formatDayUid(today));
+  }
+  function resolveInitialDate(initial) {
+    if (initial instanceof Date && !Number.isNaN(initial.getTime())) return initial;
+    if (typeof initial === "string") {
+      const parsed = parseDayUid(initial);
+      if (parsed) return parsed;
+    }
+    const centeredDay = parseDayUid(ctx?.state?.current);
+    if (centeredDay) return centeredDay;
+    const centerTitle = ctx?.state?.hood?.center?.title;
+    const period = parsePeriodTitle(centerTitle, ctx?.state?.settings ?? {});
+    if (period?.kind === "month") return new Date(period.year, period.month - 1, 1);
+    return /* @__PURE__ */ new Date();
+  }
+  function open(initial = null) {
+    if (!popover || !hasDom) return;
+    ctx?.hideFloating?.();
+    ctx?.features?.get?.("trail")?.close?.();
+    const date = resolveInitialDate(initial);
+    activeUid = formatDayUid(date);
+    loadMonth(date.getFullYear(), date.getMonth() + 1);
+    const anchorEl = ctx.dom.pinRow.querySelector(".compass-calendar-btn") ?? (!ctx.dom.pinRow.hidden ? ctx.dom.pinRow : ctx.dom.bar);
+    const rect = anchorEl.getBoundingClientRect();
+    ctx.placeFloating(popover, rect.left, rect.bottom);
+    syncExpanded();
+    justOpened = true;
+    Promise.resolve().then(() => {
+      justOpened = false;
+    });
+    updateRovingFocus();
+  }
+  function mountTrigger(pinRow = ctx?.dom?.pinRow) {
+    if (!pinRow || !hasDom) return;
+    for (const old of pinRow.querySelectorAll(".compass-calendar-btn")) old.remove();
+    triggerBtn = null;
+    if (!isCalendarEnabled()) {
+      close({ restoreFocus: false });
+      pinRow.hidden = pinRow.childElementCount === 0;
+      return;
+    }
+    const btn = ctx.button("compass-calendar-btn", "", "Calendar");
+    btn.title = "Calendar (Alt+C)";
+    btn.setAttribute("aria-label", "Calendar");
+    btn.setAttribute("aria-haspopup", "dialog");
+    btn.setAttribute("aria-expanded", isOpen() ? "true" : "false");
+    const icon = ctx.el("span", "bp3-icon bp3-icon-calendar");
+    icon.setAttribute("aria-hidden", "true");
+    btn.append(icon);
+    triggerBtn = btn;
+    pinRow.prepend(btn);
+    pinRow.hidden = false;
+  }
+  if (hasDom) {
+    popover = ctx.el("div", "compass-calendar-pop");
+    popover.hidden = true;
+    popover.setAttribute("role", "dialog");
+    popover.setAttribute("aria-label", "Calendar");
+    ctx.lifecycle.node(popover, ctx.dom.root);
+    ctx.lifecycle.event(ctx.dom.pinRow, "click", (event) => {
+      const btn = event.target.closest?.(".compass-calendar-btn");
+      if (!btn) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (isOpen()) close({ restoreFocus: true });
+      else open();
+    }, true);
+    ctx.lifecycle.event(popover, "click", (event) => {
+      const prev = event.target.closest?.(".compass-cal-prev");
+      if (prev) {
+        event.preventDefault();
+        event.stopPropagation();
+        stepMonth(-1);
+        return;
+      }
+      const next = event.target.closest?.(".compass-cal-next");
+      if (next) {
+        event.preventDefault();
+        event.stopPropagation();
+        stepMonth(1);
+        return;
+      }
+      const today = event.target.closest?.(".compass-cal-today");
+      if (today) {
+        event.preventDefault();
+        event.stopPropagation();
+        goToToday();
+        return;
+      }
+      const month = event.target.closest?.(".compass-cal-month");
+      if (month?.dataset?.monthTitle) {
+        event.preventDefault();
+        event.stopPropagation();
+        activatePeriod(month.dataset.monthTitle, "calendar-month");
+        return;
+      }
+      const week = event.target.closest?.(".compass-cal-week");
+      if (week?.dataset?.weekTitle) {
+        event.preventDefault();
+        event.stopPropagation();
+        activatePeriod(week.dataset.weekTitle, "calendar-week");
+        return;
+      }
+      const day = event.target.closest?.(".compass-cal-day");
+      if (day?.dataset?.uid) {
+        event.preventDefault();
+        event.stopPropagation();
+        activateDay(day.dataset.uid);
+      }
+    });
+    ctx.lifecycle.event(popover, "keydown", (event) => {
+      if (event.key === "ArrowLeft") {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextUid = shiftDayUid(activeUid, -1);
+        if (nextUid) focusDay(nextUid);
+        return;
+      }
+      if (event.key === "ArrowRight") {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextUid = shiftDayUid(activeUid, 1);
+        if (nextUid) focusDay(nextUid);
+        return;
+      }
+      if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextUid = shiftDayUid(activeUid, -7);
+        if (nextUid) focusDay(nextUid);
+        return;
+      }
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        const nextUid = shiftDayUid(activeUid, 7);
+        if (nextUid) focusDay(nextUid);
+        return;
+      }
+      if (event.key === "PageUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepMonth(-1);
+        return;
+      }
+      if (event.key === "PageDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        stepMonth(1);
+        return;
+      }
+      if (event.key === "Home") {
+        event.preventDefault();
+        event.stopPropagation();
+        goToToday();
+        return;
+      }
+      if (event.key === "Enter") {
+        const day = event.target.closest?.(".compass-cal-day");
+        if (day?.dataset?.uid) {
+          event.preventDefault();
+          event.stopPropagation();
+          activateDay(day.dataset.uid);
+          return;
+        }
+        const week = event.target.closest?.(".compass-cal-week");
+        if (week?.dataset?.weekTitle) {
+          event.preventDefault();
+          event.stopPropagation();
+          activatePeriod(week.dataset.weekTitle, "calendar-week");
+          return;
+        }
+        const month = event.target.closest?.(".compass-cal-month");
+        if (month?.dataset?.monthTitle) {
+          event.preventDefault();
+          event.stopPropagation();
+          activatePeriod(month.dataset.monthTitle, "calendar-month");
+          return;
+        }
+        return;
+      }
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close({ restoreFocus: true });
+      }
+    });
+    const onOutside = (event) => {
+      if (!isOpen() || justOpened) return;
+      const target = event.target;
+      if (popover.contains(target) || target?.closest?.(".compass-calendar-btn")) return;
+      close({ restoreFocus: false });
+    };
+    const doc = globalThis.document ?? ctx.dom.root;
+    ctx.lifecycle.event(doc, "pointerdown", onOutside);
+    ctx.lifecycle.event(doc, "click", onOutside);
+    ctx.lifecycle.event(ctx.dom.root, "focusin", (event) => {
+      if (!isOpen() || justOpened) return;
+      const target = event.target;
+      if (popover.contains(target) || target?.closest?.(".compass-calendar-btn")) return;
+      close({ restoreFocus: false });
+    });
+  }
+  function nodeMenu(uid, node) {
+    const add = ctx?.features?.get?.("add");
+    if (typeof add?.open !== "function") return [];
+    if (!parseDayUid(uid)) return [];
+    if (node) {
+      if (node.kind !== "page") return [];
+    } else if (ctx?.state?.hood?.center?.kind && ctx.state.hood.center.kind !== "page") {
+      return [];
+    }
+    const title = node?.title ?? (uid === ctx?.state?.hood?.center?.uid ? ctx.state.hood.center.title : null) ?? ctx?.titleOf?.(uid) ?? uid;
+    const owner = { uid, kind: "page", title };
+    let prevTarget = null;
+    let nextTarget = null;
+    if (uid === ctx?.state?.current && ctx?.state?.snapshot?.days) {
+      prevTarget = ctx.state.snapshot.days.previousWithContent ?? null;
+      nextTarget = ctx.state.snapshot.days.nextWithContent ?? null;
+    } else {
+      prevTarget = ctx?.host?.nearestDay?.(uid, "previous") ?? null;
+      nextTarget = ctx?.host?.nearestDay?.(uid, "next") ?? null;
+    }
+    const items = [];
+    if (prevTarget?.uid) {
+      const target = { uid: prevTarget.uid, kind: "page", title: prevTarget.title || prevTarget.uid };
+      items.push({
+        title: "Link to previous day with notes…",
+        run: () => add.open({ owner, target, side: "west" })
+      });
+    }
+    if (nextTarget?.uid) {
+      const target = { uid: nextTarget.uid, kind: "page", title: nextTarget.title || nextTarget.uid };
+      items.push({
+        title: "Link to next day with notes…",
+        run: () => add.open({ owner, target, side: "east" })
+      });
+    }
+    return items;
+  }
+  return {
+    name: "calendar",
+    open,
+    close,
+    isOpen,
+    stepMonth,
+    goToToday,
+    afterPins({ pinRow } = {}) {
+      mountTrigger(pinRow);
+    },
+    onSettings() {
+      mountTrigger();
+    },
+    onClose() {
+      close({ restoreFocus: false });
+    },
+    onNavigate({ changed } = {}) {
+      if (changed) close({ restoreFocus: false });
+    },
+    onEscape() {
+      if (isOpen()) {
+        close({ restoreFocus: true });
+        return true;
+      }
+      return false;
+    },
+    onKey(event) {
+      if (isAltShortcut3(event, "c", "KeyC")) {
+        if (isOpen()) close({ restoreFocus: true });
+        else open();
+        return true;
+      }
+      if (isOpen()) {
+        if (event.key === "Tab") return false;
+        return true;
+      }
+      return false;
+    },
+    nodeMenu,
+    commands() {
+      return [
+        { id: "calendar-open", title: "Open calendar", hint: "Alt+C", run: () => open() }
+      ];
     }
   };
 }
@@ -12881,6 +14220,7 @@ var SHORTCUTS = Object.freeze([
   Object.freeze({ keys: "Ctrl/Cmd+Arrow keys", action: "Add a related page on that side", group: "Actions" }),
   Object.freeze({ keys: "Alt+P", action: "Pin or unpin the selected node", group: "Actions" }),
   Object.freeze({ keys: "Alt+B", action: "Open pins", group: "Actions" }),
+  Object.freeze({ keys: "Alt+C", action: "Open calendar", group: "Actions" }),
   Object.freeze({ keys: "Alt+H", action: "Open Footprints", group: "Actions" }),
   Object.freeze({ keys: "Alt+M", action: "Open the selected node menu", group: "Actions" }),
   Object.freeze({ keys: "Alt+/ or Ctrl/Cmd+F", action: "Focus the search box", group: "Actions" }),
@@ -19063,6 +20403,7 @@ function createMore(ctx) {
 var FEATURES = Object.freeze([
   createTrail2,
   createPins,
+  createCalendar,
   createViews,
   createMindMap,
   createFacets,
@@ -19688,6 +21029,16 @@ function describe(item, titleOf) {
   if (item.kind === "structural") {
     if (item.note === "namespace") return "Namespace";
     if (item.note === "day") return "Adjacent daily note";
+    if (item.note === "nearest-prev-day") return "Nearest earlier day with notes";
+    if (item.note === "nearest-next-day") return "Nearest later day with notes";
+    if (item.note === "year-ago") return "Same date one year earlier";
+    if (item.note === "week-of-day") return "Week containing this day";
+    if (item.note === "month-of-day") return "Month containing this day";
+    if (item.note === "year-of-month") return "Year containing this month";
+    if (item.note === "day-in-week") return "Daily note in this week";
+    if (item.note === "week-in-month") return "Week in this month";
+    if (item.note === "day-in-month") return "Daily note in this month";
+    if (item.note === "month-in-year") return "Month in this year";
     if (item.note === "page") return "The page this block is on";
     if (item.note === "drawing on page") return "A drawing on this page";
     return "The block this block sits under";
@@ -20578,10 +21929,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.replaceChildren();
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
     const info = typeInfo(hood.center, factMap);
+    const isTask = hood.center.task === "todo" || hood.center.task === "done";
+    const chipIcon = isTask ? hood.center.task === "done" ? "tick" : "square" : info.icon;
     const head = el("div", "compass-center-head");
     const chip = el("span", "compass-type-chip");
     applyHue(chip, info.hue);
-    chip.append(iconSpan(info.icon, "compass-type-icon"), el("span", "compass-type-name", centerTypeName(hood.center, info)));
+    chip.append(
+      iconSpan(chipIcon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
+      el("span", "compass-type-name", centerTypeName(hood.center, info))
+    );
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
     head.append(chip, title);
     element.append(head);
@@ -21351,6 +22707,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.dataset.zone = isCenter ? "center" : box.zone;
       element.dataset.style = isCenter ? "center" : node.style;
       element.dataset.kind = isCenter ? hood.center.kind : node.kind;
+      const task = isCenter ? hood.center.task : node.task;
+      if (task === "todo" || task === "done") element.dataset.task = task;
+      else delete element.dataset.task;
       if (isCenter) {
         applyHue(element, null);
         renderCenterContent(element, box, factMap);
@@ -21361,7 +22720,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const visible = hasAlias ? node.alias : node.title;
         const info = typeInfo(node, factMap);
         applyHue(element, info.hue);
-        const iconEl = iconSpan(info.icon, "compass-node-icon");
+        const isTask = node.task === "todo" || node.task === "done";
+        const iconName = isTask ? node.task === "done" ? "tick" : "square" : info.icon;
+        const iconEl = iconSpan(iconName, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
         const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
         element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {

@@ -2,11 +2,16 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  daysOfPeriod,
   formatPeriod,
+  monthsOfYear,
   movePin,
+  parsePeriodTitle,
   periodTitle,
   periodicPins,
+  periodsOfDay,
   reorderPins,
+  weeksOfMonth,
 } from "../src/model/periodic.js";
 import { createPins } from "../src/view/features/pins.js";
 
@@ -261,5 +266,151 @@ test("pins feature resolves periodic exists flags, filters commands by enabled s
   assert.equal(scheduled[0].ms >= 1_000, true);
   feature.onClose();
   assert.deepEqual(cancelled, [1]);
+});
+
+test("parsePeriodTitle recognizes week, month, and four-digit year pages and rejects invalid ones", () => {
+  // Default patterns (YYYY-[W]WW and MMMM YYYY, monday start)
+  assert.deepEqual(parsePeriodTitle("2026-W12"), { kind: "week", year: 2026, week: 12, weekStart: "monday" });
+  assert.deepEqual(parsePeriodTitle("2026-W53"), { kind: "week", year: 2026, week: 53, weekStart: "monday" });
+  // 2025 has only 52 ISO weeks -> W53 must be rejected
+  assert.equal(parsePeriodTitle("2025-W53"), null);
+  assert.equal(parsePeriodTitle("2026-W00"), null);
+  assert.equal(parsePeriodTitle("2026-W54"), null);
+  assert.deepEqual(parsePeriodTitle("March 2026"), { kind: "month", year: 2026, month: 3 });
+  assert.deepEqual(parsePeriodTitle("2026"), { kind: "year", year: 2026 });
+  assert.equal(parsePeriodTitle("2026 "), null);
+  assert.equal(parsePeriodTitle("202"), null);
+  assert.equal(parsePeriodTitle("20265"), null);
+  assert.equal(parsePeriodTitle("Project Alpha"), null);
+
+  // Sunday week start: 2022 has 53 weeks, 2023 has 52 weeks
+  assert.deepEqual(
+    parsePeriodTitle("2022-W53", { weekStart: "sunday" }),
+    { kind: "week", year: 2022, week: 53, weekStart: "sunday" },
+  );
+  assert.equal(parsePeriodTitle("2023-W53", { weekStart: "sunday" }), null);
+
+  // Settings-key form (compass-week-format / compass-month-format / compass-week-start)
+  assert.deepEqual(
+    parsePeriodTitle("Week 1, 2025", { "compass-week-format": "[Week] W, GGGG", "compass-week-start": "monday" }),
+    { kind: "week", year: 2025, week: 1, weekStart: "monday" },
+  );
+  assert.deepEqual(
+    parsePeriodTitle("2024-02", { "compass-month-format": "YYYY-MM" }),
+    { kind: "month", year: 2024, month: 2 },
+  );
+});
+
+test("formatPeriod and parsePeriodTitle round-trip for every supported pattern across boundaries", () => {
+  const weekPatterns = [
+    "GGGG-[W]WW",
+    "gggg-[W]W",
+    "[Week] W, GGGG",
+    "[W]WW/GGGG",
+    "YYYY-MM-DD",
+  ];
+  const boundaryDates = [
+    new Date(2024, 1, 29), // leap day
+    new Date(2024, 11, 30), // ISO 2025-W01
+    new Date(2026, 0, 1),
+    new Date(2026, 11, 31), // ISO 2026-W53, Sunday 2027-W01
+    new Date(2027, 0, 1), // ISO 2026-W53, Sunday 2027-W01
+    new Date(2027, 0, 4), // ISO 2027-W01
+    new Date(2022, 11, 31), // Sunday 2022-W53
+  ];
+  for (const weekStart of ["monday", "sunday"]) {
+    for (const pattern of weekPatterns) {
+      for (const date of boundaryDates) {
+        const title = formatPeriod(date, pattern, { weekStart });
+        const parsed = parsePeriodTitle(title, { weekFormat: pattern, weekStart });
+        assert.ok(parsed && parsed.kind === "week", `round-trip failed for ${pattern} (${weekStart}) on ${title}`);
+        const uids = daysOfPeriod(parsed, { weekStart });
+        assert.equal(uids.length, 7);
+        const dayUid = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}-${date.getFullYear()}`;
+        assert.ok(uids.includes(dayUid), `${dayUid} must be inside daysOfPeriod for ${title} (${pattern}, ${weekStart})`);
+      }
+    }
+  }
+
+  // YYYY-[W]WW round-trips for dates where calendar year matches week year
+  for (const date of [new Date(2024, 1, 29), new Date(2026, 2, 18), new Date(2026, 11, 31)]) {
+    const title = formatPeriod(date, "YYYY-[W]WW", { weekStart: "monday" });
+    const parsed = parsePeriodTitle(title, { weekFormat: "YYYY-[W]WW", weekStart: "monday" });
+    assert.ok(parsed && parsed.kind === "week");
+    const dayUid = `${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}-${date.getFullYear()}`;
+    assert.ok(daysOfPeriod(parsed).includes(dayUid));
+  }
+
+  const monthPatterns = [
+    "MMMM YYYY",
+    "MMM YYYY",
+    "YYYY-MM",
+    "YYYY/M",
+    "MMM YY",
+    "[Month of] MMMM, YYYY",
+    "YYYY-MM-DD",
+    "MMMM Do, YYYY",
+  ];
+  for (const pattern of monthPatterns) {
+    for (const date of [new Date(2024, 1, 29), new Date(2026, 0, 1), new Date(2026, 11, 31)]) {
+      const title = formatPeriod(date, pattern);
+      // Skip week match collision if month pattern looks like week pattern by setting distinct weekFormat
+      const parsed = parsePeriodTitle(title, { weekFormat: "GGGG-[W]WW", monthFormat: pattern });
+      assert.deepEqual(
+        parsed,
+        { kind: "month", year: date.getFullYear(), month: date.getMonth() + 1 },
+        `month round-trip failed for ${pattern} -> ${title}`,
+      );
+    }
+  }
+});
+
+test("periodsOfDay, daysOfPeriod, weeksOfMonth, and monthsOfYear handle leap days and year boundaries", () => {
+  assert.deepEqual(periodsOfDay("03-18-2026"), {
+    week: "2026-W12",
+    month: "March 2026",
+    year: "2026",
+  });
+  assert.deepEqual(
+    periodsOfDay(new Date(2027, 0, 1), { weekFormat: "GGGG-[W]WW", monthFormat: "YYYY-MM", weekStart: "monday" }),
+    { week: "2026-W53", month: "2027-01", year: "2027" },
+  );
+  assert.equal(periodsOfDay("02-29-2026"), null);
+
+  // Leap Feb 2024 has 29 days; non-leap Feb 2026 has 28 days
+  const feb2024 = daysOfPeriod({ kind: "month", year: 2024, month: 2 });
+  assert.equal(feb2024.length, 29);
+  assert.equal(feb2024[0], "02-01-2024");
+  assert.equal(feb2024[28], "02-29-2024");
+
+  const feb2026 = daysOfPeriod({ kind: "month", year: 2026, month: 2 });
+  assert.equal(feb2026.length, 28);
+  assert.equal(feb2026[27], "02-28-2026");
+
+  // ISO week 53 of 2026 crosses into Jan 2027 (Mon Dec 28, 2026 .. Sun Jan 3, 2027)
+  const w53 = daysOfPeriod({ kind: "week", year: 2026, week: 53, weekStart: "monday" });
+  assert.deepEqual(w53, [
+    "12-28-2026", "12-29-2026", "12-30-2026", "12-31-2026",
+    "01-01-2027", "01-02-2027", "01-03-2027",
+  ]);
+
+  // Sunday week 1 of 2027 starts Sun Dec 27, 2026 .. Sat Jan 2, 2027
+  const sunW1 = daysOfPeriod({ kind: "week", year: 2027, week: 1, weekStart: "sunday" });
+  assert.deepEqual(sunW1, [
+    "12-27-2026", "12-28-2026", "12-29-2026", "12-30-2026",
+    "12-31-2026", "01-01-2027", "01-02-2027",
+  ]);
+
+  // weeksOfMonth for Jan 2027 under Monday start begins with 2026-W53
+  const jan2027Weeks = weeksOfMonth(2027, 1, { weekFormat: "GGGG-[W]WW", weekStart: "monday" });
+  assert.deepEqual(jan2027Weeks.map((w) => w.title), ["2026-W53", "2027-W01", "2027-W02", "2027-W03", "2027-W04"]);
+
+  const dec2026SunWeeks = weeksOfMonth(2026, 12, { weekFormat: "GGGG-[W]WW", weekStart: "sunday" });
+  assert.equal(dec2026SunWeeks[dec2026SunWeeks.length - 1].title, "2027-W01");
+
+  const months = monthsOfYear(2026);
+  assert.equal(months.length, 12);
+  assert.equal(months[0].title, "January 2026");
+  assert.equal(months[11].title, "December 2026");
 });
 

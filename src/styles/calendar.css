@@ -1,0 +1,211 @@
+/* calendar */
+
+.compass-root {
+  --compass-cal-on-accent: #ffffff;
+  --compass-cal-muted: color-mix(in srgb, var(--compass-ink) 70%, var(--compass-paper));
+  --compass-cal-dot: var(--compass-accent);
+  --compass-cal-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
+}
+
+.compass-root[data-tone="dark"] {
+  --compass-cal-on-accent: #10161a;
+  --compass-cal-muted: color-mix(in srgb, var(--compass-ink) 72%, var(--compass-paper));
+}
+
+.compass-root .compass-calendar-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 28px;
+  height: 24px;
+  padding: 2px 7px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+  font-size: 13px;
+}
+
+.compass-root .compass-calendar-btn[aria-expanded="true"] {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 14%, var(--compass-paper));
+}
+
+.compass-root .compass-calendar-btn .bp3-icon {
+  width: 14px;
+  height: 14px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.compass-root .compass-calendar-pop {
+  position: absolute;
+  z-index: 12;
+  box-sizing: border-box;
+  width: 284px;
+  padding: 12px;
+  border: 1px solid var(--compass-line);
+  border-radius: 8px;
+  background: var(--compass-paper);
+  box-shadow: var(--compass-cal-shadow);
+  font-size: 13px;
+}
+
+.compass-root .compass-calendar-pop[hidden] {
+  display: none;
+}
+
+.compass-root .compass-cal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.compass-root .compass-cal-nav {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  min-width: 0;
+}
+
+.compass-root .compass-cal-prev,
+.compass-root .compass-cal-next {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 4px;
+  font-size: 15px;
+  line-height: 1;
+}
+
+.compass-root .compass-cal-month {
+  padding: 2px 6px;
+  border-color: transparent;
+  border-radius: 4px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+
+.compass-root .compass-cal-today {
+  padding: 2px 8px;
+  border-color: var(--compass-faint);
+  border-radius: 4px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+
+.compass-root .compass-cal-weekdays,
+.compass-root .compass-cal-row {
+  display: grid;
+  grid-template-columns: 28px repeat(7, 1fr);
+  gap: 2px;
+  align-items: center;
+}
+
+.compass-root .compass-cal-weekdays {
+  margin-bottom: 4px;
+  color: var(--compass-cal-muted);
+  font-size: 11px;
+  font-weight: 600;
+  text-align: center;
+}
+
+.compass-root .compass-cal-wk-head {
+  font-size: 10px;
+}
+
+.compass-root .compass-cal-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.compass-root .compass-cal-week {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 30px;
+  padding: 0;
+  border-color: transparent;
+  border-radius: 4px;
+  color: var(--compass-cal-muted);
+  font-size: 11px;
+}
+
+.compass-root .compass-cal-day {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  height: 30px;
+  padding: 2px 0;
+  border-color: transparent;
+  border-radius: 6px;
+  font-size: 12px;
+  line-height: 1;
+}
+
+.compass-root .compass-cal-day[data-in-month="false"] {
+  opacity: 0.45;
+}
+
+.compass-root .compass-cal-day[data-today="true"] {
+  box-shadow: inset 0 0 0 1.5px var(--compass-accent);
+  font-weight: 600;
+}
+
+.compass-root .compass-cal-day[data-centered="true"] {
+  color: var(--compass-cal-on-accent);
+  background: var(--compass-accent);
+  font-weight: 600;
+}
+
+.compass-root .compass-cal-day[data-centered="true"]:hover {
+  background: color-mix(in srgb, var(--compass-accent) 88%, var(--compass-ink));
+}
+
+.compass-root .compass-cal-day:focus-visible {
+  outline: 2px solid var(--compass-accent);
+  outline-offset: -1px;
+}
+
+.compass-root .compass-cal-dot {
+  box-sizing: border-box;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+}
+
+.compass-root .compass-cal-day[data-state="content"] .compass-cal-dot {
+  background: var(--compass-cal-dot);
+}
+
+.compass-root .compass-cal-day[data-state="mentions"] .compass-cal-dot {
+  border: 1.5px solid var(--compass-cal-dot);
+  background: transparent;
+}
+
+.compass-root .compass-cal-day[data-centered="true"][data-state="content"] .compass-cal-dot {
+  background: var(--compass-cal-on-accent);
+}
+
+.compass-root .compass-cal-day[data-centered="true"][data-state="mentions"] .compass-cal-dot {
+  border-color: var(--compass-cal-on-accent);
+}
+
+.compass-root .compass-task-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  margin-right: 5px;
+  font-size: 12px;
+  vertical-align: -1px;
+  opacity: 0.8;
+}

@@ -3,6 +3,7 @@ import { SETTING_IDS } from "../../src/settings.js";
 import * as baseModule from "./scenarios/base.js";
 import * as trailModule from "./scenarios/trail.js";
 import * as pinsModule from "./scenarios/pins.js";
+import * as calendarModule from "./scenarios/calendar.js";
 import * as mindmapModule from "./scenarios/mindmap.js";
 import * as facetsModule from "./scenarios/facets.js";
 import * as lensesModule from "./scenarios/lenses.js";
@@ -28,6 +29,7 @@ const SCENARIO_SOURCES = [
   ["test/harness/scenarios/base.js", baseModule],
   ["test/harness/scenarios/trail.js", trailModule],
   ["test/harness/scenarios/pins.js", pinsModule],
+  ["test/harness/scenarios/calendar.js", calendarModule],
   ["test/harness/scenarios/mindmap.js", mindmapModule],
   ["test/harness/scenarios/facets.js", facetsModule],
   ["test/harness/scenarios/lenses.js", lensesModule],

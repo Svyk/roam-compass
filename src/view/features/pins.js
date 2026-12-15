@@ -133,10 +133,12 @@ export function createPins(ctx) {
   function cancelConfirm({ restoreFocus = false } = {}) {
     if (!confirming) return;
     const id = confirming.id;
+    const restoreSelector = confirming.restoreFocusSelector;
     confirming = null;
     decoratePinRow();
     if (restoreFocus && ctx?.dom?.pinRow) {
-      const restored = ctx.dom.pinRow.querySelector(`.compass-pin-periodic-btn[data-periodic-id="${id}"]`);
+      const restored = (restoreSelector ? ctx.dom.pinRow.querySelector(restoreSelector) : null)
+        ?? ctx.dom.pinRow.querySelector(`.compass-pin-periodic-btn[data-periodic-id="${id}"]`);
       restored?.focus?.({ preventScroll: true });
     }
   }
@@ -210,8 +212,39 @@ export function createPins(ctx) {
       nodes.unshift(buildConfirmChip(confirming));
     }
 
-    if (nodes.length) pinRow.prepend(...nodes);
+    if (nodes.length) {
+      const calBtn = pinRow.querySelector(".compass-calendar-btn");
+      if (calBtn && calBtn.parentNode === pinRow) calBtn.after(...nodes);
+      else pinRow.prepend(...nodes);
+    }
     pinRow.hidden = pinRow.childElementCount === 0;
+  }
+
+  function openTarget({ id = "calendar", title, uid = null, explicitUid = undefined, restoreFocusSelector = null } = {}) {
+    if (!title && !uid) return;
+    const existingUid = uid
+      || (explicitUid ? ctx?.host?.entity?.(explicitUid)?.uid : null)
+      || (title ? ctx?.host?.pageByTitle?.(title)?.uid : null);
+    if (existingUid) {
+      if (confirming) {
+        confirming = null;
+        decoratePinRow();
+      }
+      ctx?.focusUid?.(existingUid);
+      return;
+    }
+    if (!title) return;
+    confirming = {
+      id,
+      title,
+      explicitUid,
+      restoreFocusSelector,
+    };
+    confirmJustOpened = true;
+    Promise.resolve().then(() => { confirmJustOpened = false; });
+    decoratePinRow();
+    const createBtn = ctx?.dom?.pinRow?.querySelector(".compass-pin-confirm-create");
+    createBtn?.focus?.({ preventScroll: true });
   }
 
   function activatePeriodic(id) {
@@ -592,6 +625,7 @@ export function createPins(ctx) {
     },
 
     openPicker,
+    openTarget,
 
     onOpen() {
       armMidnightTimer();

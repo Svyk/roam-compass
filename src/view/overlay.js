@@ -260,6 +260,16 @@ function describe(item, titleOf) {
   if (item.kind === "structural") {
     if (item.note === "namespace") return "Namespace";
     if (item.note === "day") return "Adjacent daily note";
+    if (item.note === "nearest-prev-day") return "Nearest earlier day with notes";
+    if (item.note === "nearest-next-day") return "Nearest later day with notes";
+    if (item.note === "year-ago") return "Same date one year earlier";
+    if (item.note === "week-of-day") return "Week containing this day";
+    if (item.note === "month-of-day") return "Month containing this day";
+    if (item.note === "year-of-month") return "Year containing this month";
+    if (item.note === "day-in-week") return "Daily note in this week";
+    if (item.note === "week-in-month") return "Week in this month";
+    if (item.note === "day-in-month") return "Daily note in this month";
+    if (item.note === "month-in-year") return "Month in this year";
     if (item.note === "page") return "The page this block is on";
     if (item.note === "drawing on page") return "A drawing on this page";
     return "The block this block sits under";
@@ -1220,10 +1230,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.replaceChildren();
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
     const info = typeInfo(hood.center, factMap);
+    const isTask = hood.center.task === "todo" || hood.center.task === "done";
+    const chipIcon = isTask ? (hood.center.task === "done" ? "tick" : "square") : info.icon;
     const head = el("div", "compass-center-head");
     const chip = el("span", "compass-type-chip");
     applyHue(chip, info.hue);
-    chip.append(iconSpan(info.icon, "compass-type-icon"), el("span", "compass-type-name", centerTypeName(hood.center, info)));
+    chip.append(
+      iconSpan(chipIcon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
+      el("span", "compass-type-name", centerTypeName(hood.center, info)),
+    );
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
     head.append(chip, title);
     element.append(head);
@@ -2026,6 +2041,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.dataset.zone = isCenter ? "center" : box.zone;
       element.dataset.style = isCenter ? "center" : node.style;
       element.dataset.kind = isCenter ? hood.center.kind : node.kind;
+      const task = isCenter ? hood.center.task : node.task;
+      if (task === "todo" || task === "done") element.dataset.task = task;
+      else delete element.dataset.task;
       if (isCenter) {
         applyHue(element, null);
         renderCenterContent(element, box, factMap);
@@ -2036,7 +2054,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const visible = hasAlias ? node.alias : node.title;
         const info = typeInfo(node, factMap);
         applyHue(element, info.hue);
-        const iconEl = iconSpan(info.icon, "compass-node-icon");
+        const isTask = node.task === "todo" || node.task === "done";
+        const iconName = isTask ? (node.task === "done" ? "tick" : "square") : info.icon;
+        const iconEl = iconSpan(iconName, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
         const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
         element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {

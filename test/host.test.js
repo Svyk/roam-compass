@@ -122,7 +122,7 @@ test("adjacentDayUids crosses month and leap-day boundaries", () => {
   assert.equal(adjacentDayUids("abc"), null);
 });
 
-function fakeRoam({ pulls, windows = [] }) {
+function fakeRoam({ pulls, q, windows = [] }) {
   const calls = [];
   globalThis.roamAlphaAPI = {
     graph: { name: "test" },
@@ -137,7 +137,7 @@ function fakeRoam({ pulls, windows = [] }) {
     },
     data: {
       pull: (pattern, entity) => pulls(pattern, entity),
-      q: () => [],
+      q: (...args) => (typeof q === "function" ? q(...args) : []),
       addPullWatch: (pattern) => calls.push(["watch", pattern]),
       removePullWatch: (pattern) => calls.push(["unwatch", pattern]),
       block: {
@@ -172,6 +172,10 @@ test("snapshot of a daily note with only nested links still has a neighborhood",
       }
       if (entity.includes("09-27-2026")) return rawPage("09-27-2026", "September 27th, 2026");
       return null;
+    },
+    q(query) {
+      if (String(query).includes("(count ?c)")) return [["09-27-2026", 1]];
+      return [];
     },
   });
   const lifecycle = createLifecycle();

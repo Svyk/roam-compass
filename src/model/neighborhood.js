@@ -1,5 +1,6 @@
+import { dayLabel } from "./calendar.js";
 import { buildOntology, captionFor } from "./ontology.js";
-import { drawingTitle, labelParts, parseAttribute, regionOwner, safeSlice, scanRefs, splitNames, tailShape } from "./text.js";
+import { drawingTitle, labelParts, parseAttribute, regionOwner, safeSlice, scanRefs, splitNames, stripTaskMacro, tailShape, taskState } from "./text.js";
 import { notRelationSet, wordLabelMap } from "./words.js";
 
 // One center, six relationship roles, four directions. Siblings sit in their own band.
@@ -104,6 +105,12 @@ export function modelSettings(raw = {}) {
     links: flag(raw?.links, true),
     siblings: flag(raw?.siblings, true),
     badges: flag(raw?.badges, true),
+    skipEmptyDays: flag(raw?.skipEmptyDays, true),
+    onThisDay: flag(raw?.onThisDay, true),
+    doneTasks: flag(raw?.doneTasks, false),
+    weekFormat: typeof raw?.weekFormat === "string" && raw.weekFormat.trim() ? raw.weekFormat.trim() : "YYYY-[W]WW",
+    monthFormat: typeof raw?.monthFormat === "string" && raw.monthFormat.trim() ? raw.monthFormat.trim() : "MMMM YYYY",
+    weekStart: raw?.weekStart === "sunday" ? "sunday" : "monday",
     maxPerZone: count(raw?.maxPerZone, 12),
     sort: sortMode(raw?.sort),
   };
@@ -210,7 +217,8 @@ function blockLabel(uid, string, max, resolveRegion, refs) {
   }
   const drawn = drawingTitle(string, max);
   if (drawn !== null) return { text: drawn, parts: null };
-  const built = labelParts(string ?? "", max, { refs, selfUid: uid });
+  const raw = taskState(string) ? stripTaskMacro(string) : (string ?? "");
+  const built = labelParts(raw, max, { refs, selfUid: uid });
   return {
     text: built.text,
     parts: hasRichParts(built.parts) ? built.parts : null,
@@ -356,9 +364,9 @@ function compareTitle(a, b) {
   return a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0;
 }
 
-// connections keeps strength, then title, then uid. name uses the alias when it is set.
+// connections keeps strength, then period order when present, then title, then uid. name uses the alias when it is set.
 // A missing time is 0 and sorts after any positive time.
-function compareNodes(a, b, sort) {
+function compareNodes(a, b, sort, periodOrders = null) {
   if (sort === "name") {
     const an = (a.alias || a.title).toLowerCase();
     const bn = (b.alias || b.title).toLowerCase();
@@ -374,6 +382,11 @@ function compareNodes(a, b, sort) {
     return compareTitle(a, b);
   }
   if (a.strength !== b.strength) return b.strength - a.strength;
+  if (periodOrders) {
+    const ao = periodOrders.get(a.uid);
+    const bo = periodOrders.get(b.uid);
+    if (Number.isFinite(ao) && Number.isFinite(bo) && ao !== bo) return ao - bo;
+  }
   return compareTitle(a, b);
 }
 
@@ -459,6 +472,7 @@ function shapedExtra(raw, zone, role, style) {
     label: typeof raw.label === "string" ? raw.label : (style === "board" ? "On board" : ""),
     writable: null,
     via: null,
+    task: null,
   };
 }
 
@@ -614,8 +628,79 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     for (const page of namespace.children ?? []) {
       add(page, { kind: "structural", role: "child", note: "namespace", sourceUid: null });
     }
-    if (source.days?.previous) add(source.days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
-    if (source.days?.next) add(source.days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+    const days = source.days;
+    if (days && typeof days === "object") {
+      const kind = days.kind
+        ?? (Array.isArray(days.months)
+          ? "year"
+          : (Array.isArray(days.weeks) || (days.year && !days.week && !days.month && !("previous" in days) && !("previousWithContent" in days)))
+            ? "month"
+            : Array.isArray(days.days)
+              ? "week"
+              : "day");
+      if (kind === "day") {
+        if (settings.skipEmptyDays) {
+          if ("previousWithContent" in days) {
+            if (days.previousWithContent) {
+              const target = days.previousWithContent;
+              add(target, {
+                kind: "structural",
+                role: "previous",
+                note: "nearest-prev-day",
+                label: dayLabel(centerUid, target.date ?? target.uid),
+                sourceUid: null,
+              });
+            }
+          } else if (days.previous) {
+            add(days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
+          }
+          if ("nextWithContent" in days) {
+            if (days.nextWithContent) {
+              const target = days.nextWithContent;
+              add(target, {
+                kind: "structural",
+                role: "next",
+                note: "nearest-next-day",
+                label: dayLabel(centerUid, target.date ?? target.uid),
+                sourceUid: null,
+              });
+            }
+          } else if (days.next) {
+            add(days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+          }
+        } else {
+          if (days.previous) add(days.previous, { kind: "structural", role: "previous", note: "day", sourceUid: null });
+          if (days.next) add(days.next, { kind: "structural", role: "next", note: "day", sourceUid: null });
+        }
+        if (days.week) {
+          add(days.week, { kind: "structural", role: "parent", note: "week-of-day", label: "Week", periodOrder: 0, sourceUid: null });
+        }
+        if (days.month) {
+          add(days.month, { kind: "structural", role: "parent", note: "month-of-day", label: "Month", periodOrder: 1, sourceUid: null });
+        }
+        if (settings.onThisDay && days.yearAgo) {
+          add(days.yearAgo, { kind: "structural", role: "friend", note: "year-ago", label: "A year ago", sourceUid: null });
+        }
+      } else if (kind === "week") {
+        for (const [idx, page] of (days.days ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "day-in-week", periodOrder: idx, sourceUid: null });
+        }
+      } else if (kind === "month") {
+        if (days.year) {
+          add(days.year, { kind: "structural", role: "parent", note: "year-of-month", label: "Year", sourceUid: null });
+        }
+        for (const [idx, page] of (days.weeks ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "week-in-month", periodOrder: idx, sourceUid: null });
+        }
+        for (const [idx, page] of (days.days ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "day-in-month", periodOrder: 1000 + idx, sourceUid: null });
+        }
+      } else if (kind === "year") {
+        for (const [idx, page] of (days.months ?? []).entries()) {
+          add(page, { kind: "structural", role: "child", note: "month-in-year", periodOrder: idx, sourceUid: null });
+        }
+      }
+    }
   }
 
   const mentionBlocks = [];
@@ -637,14 +722,27 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   }
 
   const nodes = [];
+  const periodOrders = new Map();
   for (const [uid, items] of evidence) {
     const entity = entities.get(uid);
+    const kind = kindOf(entity);
+    const task = kind === "block" ? taskState(entity?.string) : null;
+    if (!settings.doneTasks && task === "done") continue;
     const picked = pickRole(items);
     const typed = picked.strongest.filter((item) => item.kind === "typed");
     const built = labelOf(entity, resolveRegion, refMap);
+    const label = typed.length > 0
+      ? [...new Set(typed.map((item) => [item.caption ?? item.attribute, ...item.labels].join(" · ")))].join(" | ")
+      : [...new Set(picked.strongest.map((item) => item.label).filter(Boolean))].join(" | ");
+    for (const item of picked.strongest) {
+      if (Number.isFinite(item.periodOrder)) {
+        const prev = periodOrders.get(uid);
+        if (prev == null || item.periodOrder < prev) periodOrders.set(uid, item.periodOrder);
+      }
+    }
     const node = {
       uid,
-      kind: kindOf(entity),
+      kind,
       title: built.text || uid,
       string: typeof entity?.string === "string" ? entity.string : "",
       alias: aliasOf(entity, source.aliases),
@@ -655,9 +753,10 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       strength: picked.strength,
       style: picked.strongest[0].kind,
       evidence: items,
-      label: [...new Set(typed.map((item) => [item.caption ?? item.attribute, ...item.labels].join(" · ")))].join(" | "),
+      label,
       writable: typed.length === 1 && typed[0].writable ? typed[0] : null,
       via: null,
+      task,
     };
     if (built.parts) node.parts = built.parts;
     nodes.push(node);
@@ -669,6 +768,9 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     const siblings = new Map();
     const addSibling = (entity, via, item) => {
       if (!isNode(entity) || entity.uid === centerUid || placed.has(entity.uid) || !north.has(via)) return;
+      const kind = kindOf(entity);
+      const task = kind === "block" ? taskState(entity?.string) : null;
+      if (!settings.doneTasks && task === "done") return;
       const existing = siblings.get(entity.uid);
       if (existing) {
         existing.evidence.push(item);
@@ -677,7 +779,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       const built = labelOf(entity, resolveRegion, refMap);
       const sibling = {
         uid: entity.uid,
-        kind: kindOf(entity),
+        kind,
         title: built.text || entity.uid,
         string: typeof entity.string === "string" ? entity.string : "",
         alias: aliasOf(entity, source.aliases),
@@ -691,6 +793,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         label: "",
         writable: null,
         via,
+        task,
       };
       if (built.parts) sibling.parts = built.parts;
       siblings.set(entity.uid, sibling);
@@ -727,7 +830,9 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   const overflow = {};
   const kept = [];
   for (const zone of ZONES) {
-    const members = nodes.filter((node) => node.zone === zone).sort((a, b) => compareNodes(a, b, settings.sort));
+    const members = nodes
+      .filter((node) => node.zone === zone)
+      .sort((a, b) => compareNodes(a, b, settings.sort, periodOrders));
     const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, 200) : settings.maxPerZone;
     kept.push(...members.slice(0, limit));
     if (members.length > settings.maxPerZone) {
@@ -748,6 +853,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     title: centerBuilt.text || centerUid,
     badges,
     plexus: center.kind === "block" ? plexusKind(center) : null,
+    task: center.kind === "block" ? taskState(center.string) : null,
   };
   if (centerBuilt.parts) centerOut.parts = centerBuilt.parts;
 

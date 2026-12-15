@@ -15,6 +15,12 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 - **Assign side… from the map**: neighbors linked through unassigned attributes offer an inline chip row in their node menu and in "Why is this here?" (one row per unassigned word).
 - **Compass: Relation word…** block context menu entry opens the Relation words panel on the block's page, focused on that block's attribute.
 - **Compass: Insert relation word** Roam command opens a zero-idle-cost picker anchored to the focused block (`Enter` writes `Word:: ` in place on an empty block or as a child block on a non-empty block; `Shift+Enter` focuses the page's existing attribute or creates it in `roam/meta::` / at the end of the page).
+- Calendar popover (`Alt+C`) at the start of the pin row (`compass-calendar`) with week numbers, filled dots for days with notes, hollow dots for referenced-only days, today ring, centered highlight, keyboard navigation (arrows, PageUp, PageDown, Home, Enter, Esc), and create-after-confirm for missing day, week, or month pages.
+- Skip empty days (`compass-skip-empty-days`, on by default) jumps west and east on daily notes to the nearest earlier and later days with notes, labelled with relative offsets ("Yesterday", "Tomorrow", "5 days earlier", "12 days later").
+- Computed week, month, and four-digit year page hierarchy: daily notes show existing week and month pages as parents, week pages show days with notes in date order, month pages show their year parent plus weeks and days with notes, and year pages show existing months.
+- On this day (`compass-on-this-day`, on by default) shows the same date one year earlier as a friend labelled "A year ago" when that page has notes.
+- Task block state (`todo` / `done`) with checkbox icons and stripped TODO/DONE macros so date reminders (`Due on::`, `BT_attrDue::`) appear on their due date's map, plus a **Done tasks** (`compass-done-tasks`, off by default) setting to include or hide completed task blocks everywhere.
+- Daily page context menus offer **Link to previous day with notes…** and **Link to next day with notes…** when the Add popover feature is present.
 
 ### Changed
 
