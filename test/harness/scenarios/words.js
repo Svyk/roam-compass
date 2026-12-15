@@ -34,6 +34,32 @@ export const SCENARIOS = {
     h.equal(h.text(".compass-words-scan-status"), "Not scanned", "scan does not run on panel open");
     h.equal(h.harness.host.roamApi.counts.q, qBeforeOpen, "opening panel runs zero Roam queries");
 
+    // Layout checks: compact <= 34px single-line rows, 8 chips on one line, no header overlap on first row, no color button on row.
+    const headRect = h.rect(".compass-words-table thead");
+    const firstRow = h.q("tr.compass-words-row");
+    const firstRowRect = h.rect(firstRow);
+    h.assert(
+      firstRowRect.top >= headRect.bottom - 1,
+      `header does not cover first row (header bottom ${Math.round(headRect.bottom)}, row top ${Math.round(firstRowRect.top)})`,
+    );
+    h.assert(
+      firstRowRect.height <= 34.5,
+      `word row is at most 34 px tall (got ${Math.round(firstRowRect.height)}px)`,
+    );
+    const firstChips = [...firstRow.querySelectorAll(".compass-words-chip")];
+    h.equal(firstChips.length, 8, "each row has 8 side chips");
+    const chipTops = firstChips.map((el) => Math.round(el.getBoundingClientRect().top));
+    h.assert(
+      Math.max(...chipTops) - Math.min(...chipTops) <= 1,
+      `all 8 side chips sit on one line (tops ${JSON.stringify(chipTops)})`,
+    );
+    const wrap = h.q(".compass-words-table-wrap");
+    h.assert(
+      wrap.scrollWidth <= wrap.clientWidth + 1,
+      `table fits without horizontal clipping at desktop width (${wrap.scrollWidth} <= ${wrap.clientWidth})`,
+    );
+    h.equal(h.count(".compass-words-color-btn"), 0, "no radio-like color button in rows");
+
     // Read-only word shows lock mark.
     const btRow = h.q('tr.compass-words-row[data-word="BT_attrProject"]');
     h.assert(Boolean(btRow), "BT_attrProject is listed");
@@ -67,16 +93,45 @@ export const SCENARIOS = {
     h.equal(janeAfter?.dataset?.zone, "west", "Jane moves to west (Friends) after assigning Owner to Friends");
     h.equal(h.status(), "Owner now sits with Friends", "status announces assignment");
 
-    // Switch back to All, set label "Lead" on Owner, verify describe() and map edge label.
+    // Switch back to All, open Owner detail row by clicking the row, set label "Lead" and color "teal".
     h.click('.compass-words-filter[data-filter="all"]');
     await h.wait(50);
-    const ownerLabelInput = h.q('tr.compass-words-row[data-word="Owner"] .compass-words-label-input');
-    h.assert(Boolean(ownerLabelInput), "Owner label input exists");
+
+    // Clicking another row first then Owner proves only one detail row stays open at a time.
+    h.click('tr.compass-words-row[data-word="Friend"] .compass-words-toggle');
+    await h.wait(40);
+    h.equal(h.count("tr.compass-words-detail-row"), 1, "one detail row opens");
+    h.equal(h.q('tr.compass-words-row[data-word="Friend"] .compass-words-toggle')?.getAttribute("aria-expanded"), "true", "Friend toggle has aria-expanded=true");
+
+    h.click('tr.compass-words-row[data-word="Owner"] .compass-words-toggle');
+    await h.wait(40);
+    h.equal(h.count("tr.compass-words-detail-row"), 1, "only one detail row open at a time");
+    h.equal(h.q('tr.compass-words-row[data-word="Friend"] .compass-words-toggle')?.getAttribute("aria-expanded"), "false", "previous detail row collapses");
+    h.equal(h.q('tr.compass-words-row[data-word="Owner"] .compass-words-toggle')?.getAttribute("aria-expanded"), "true", "Owner toggle has aria-expanded=true");
+
+    // Verify Default + 8 shared hues in detail row.
+    const swatchColors = h.qa(".compass-words-detail-row .compass-words-swatch").map((el) => el.dataset.color);
+    h.equal(
+      JSON.stringify(swatchColors),
+      JSON.stringify(["blue", "teal", "green", "amber", "orange", "red", "purple", "grey"]),
+      "detail row offers the 8 shared hues",
+    );
+    h.assert(Boolean(h.q(".compass-words-detail-row .compass-words-color-default")), "detail row offers Default color button");
+
+    const ownerLabelInput = h.q('tr.compass-words-detail-row[data-word="Owner"] .compass-words-label-input');
+    h.assert(Boolean(ownerLabelInput), "Owner label input exists inside detail row");
     setInputAndChange(ownerLabelInput, "Lead");
     await h.wait(120);
+    h.click('tr.compass-words-detail-row[data-word="Owner"] .compass-words-swatch[data-color="teal"]');
+    await h.wait(80);
     h.equal(h.features("words")?.describe("Owner")?.label, "Lead", "describe() reports updated label");
+    h.equal(h.features("words")?.describe("Owner")?.color, "teal", "describe() reports updated color");
     const janeEdgeLabel = h.q('.compass-edge[data-uid="p-jane"] .compass-edge-label')?.textContent?.trim() ?? "";
     h.assert(janeEdgeLabel.includes("Lead"), `edge label reflects custom label (${janeEdgeLabel})`);
+    h.assert(
+      Boolean(h.q('tr.compass-words-row[data-word="Owner"] .compass-words-detail-mark:not(.compass-words-detail-mark-empty)')),
+      "word with details shows quiet detail mark at end of its line",
+    );
 
     // Mark Next as Not a relation -> Launch disappears as neighbor and shows as center badge.
     const launchBefore = findNodeByTitle(h, "Launch");
@@ -98,7 +153,16 @@ export const SCENARIOS = {
     await h.wait(100);
     h.assert(Boolean(h.q('tr.compass-words-row[data-word="Mentor"]')), "newly added word Mentor appears in table");
 
-    // Keyboard: `/` focuses search, Esc closes panel, then reopen for screenshot.
+    // Keyboard: Enter on word toggle opens/closes detail row, `/` focuses search, Esc closes panel.
+    const ownerToggle = h.q('tr.compass-words-row[data-word="Owner"] .compass-words-toggle');
+    ownerToggle?.focus();
+    h.key("Enter");
+    await h.wait(40);
+    h.equal(h.q('tr.compass-words-row[data-word="Owner"] .compass-words-toggle')?.getAttribute("aria-expanded"), "false", "Enter on word toggle collapses detail row");
+    h.key("Enter");
+    await h.wait(40);
+    h.equal(h.q('tr.compass-words-row[data-word="Owner"] .compass-words-toggle')?.getAttribute("aria-expanded"), "true", "Enter on word toggle expands detail row");
+
     const activeChip = h.q('tr.compass-words-row[data-word="Owner"] .compass-words-chip-active');
     activeChip?.focus();
     h.key("/");
@@ -107,8 +171,10 @@ export const SCENARIOS = {
     await h.wait(40);
     h.equal(h.features("words")?.isOpen(), false, "Esc closes Relation words panel");
 
-    // Reopen so light and dark screenshots capture the panel and updated map behind it.
-    h.features("words")?.open({ word: "Owner" });
+    // Reopen at top and expand Owner so light and dark screenshots show compact rows, clean header, and open detail row.
+    h.features("words")?.open();
+    await h.wait(40);
+    h.click('tr.compass-words-row[data-word="Owner"] .compass-words-toggle');
     await h.wait(80);
   },
 

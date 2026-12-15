@@ -1503,14 +1503,14 @@ var INVERSE_SIDE = Object.freeze({
   next: "previous"
 });
 var WORD_COLORS = Object.freeze([
-  "slate",
   "blue",
   "teal",
   "green",
   "amber",
   "orange",
-  "rose",
-  "violet"
+  "red",
+  "purple",
+  "grey"
 ]);
 var COLOR_SET = new Set(WORD_COLORS);
 var SIDE_RANK = new Map([...SIDES, "unassigned"].map((side, index) => [side, index]));
@@ -17469,6 +17469,14 @@ function statusMessageForAssign(word, side) {
   if (side === "hidden") return `${word} is now Hidden`;
   return `${word} now sits with ${SIDE_LABELS[side] ?? side}`;
 }
+function detailsSummary(word) {
+  const parts = [];
+  if (word.partner) parts.push(`Paired: ${word.partner}`);
+  if (word.label) parts.push(`Label: ${word.label}`);
+  if (word.description) parts.push(word.description);
+  if (word.color) parts.push(`Color: ${word.color}`);
+  return parts.join(" · ");
+}
 function readRawWordSettings(ctx) {
   const api = ctx?.extensionAPI?.settings;
   if (typeof api?.get === "function") {
@@ -17511,10 +17519,10 @@ function createWords(ctx) {
   let scanController = null;
   let savingCount = 0;
   let highlightedWord = null;
+  let expandedWordKey = null;
   let extraWords = [];
   let activeTab = "words";
   let addOpen = false;
-  let openColorKey = null;
   let assignOpen = false;
   let assignUid = null;
   let assignWords = [];
@@ -17582,10 +17590,7 @@ function createWords(ctx) {
   for (const [cls, label] of [
     ["compass-words-col-word", "Word"],
     ["compass-words-col-uses", "Uses"],
-    ["compass-words-col-side", "Side"],
-    ["compass-words-col-partner", "Paired word"],
-    ["compass-words-col-label", "Label"],
-    ["compass-words-col-desc", "Description"]
+    ["compass-words-col-side", "Side"]
   ]) {
     const th = ctx.el("th", cls, label);
     th.scope = "col";
@@ -17709,8 +17714,106 @@ function createWords(ctx) {
     const raw = readRawWordSettings(ctx);
     const patch = setColor(raw, name, color);
     await persistPatch(patch);
-    openColorKey = null;
     if (panelOpen) renderTable();
+  }
+  function toggleDetailRow(wordKey, { restoreToggleFocus = false } = {}) {
+    expandedWordKey = expandedWordKey === wordKey ? null : wordKey;
+    renderTable();
+    if (restoreToggleFocus) {
+      const row = [...tbody.querySelectorAll("tr.compass-words-row")].find((tr) => tr.dataset.wordKey === wordKey);
+      row?.querySelector(".compass-words-toggle")?.focus?.({ preventScroll: true });
+    }
+  }
+  function buildDetailRow(word, wordKey) {
+    const detailTr = ctx.el("tr", "compass-words-detail-row");
+    detailTr.dataset.word = word.name;
+    detailTr.dataset.wordKey = wordKey;
+    const td = ctx.el("td", "compass-words-detail-cell");
+    td.colSpan = 3;
+    const detail = ctx.el("div", "compass-words-detail");
+    const grid2 = ctx.el("div", "compass-words-detail-grid");
+    const partnerField = ctx.el("label", "compass-words-field");
+    partnerField.append(ctx.el("span", "compass-words-field-label", "Paired word"));
+    const partnerInput = ctx.el("input", "compass-words-input compass-words-partner-input");
+    partnerInput.type = "text";
+    partnerInput.value = word.partner;
+    partnerInput.placeholder = "Inverse word";
+    partnerInput.disabled = !ROLE_SIDES.includes(word.side);
+    partnerInput.setAttribute("aria-label", `Paired word for ${word.name}`);
+    partnerInput.addEventListener("change", ctx.guard(() => updatePartner(word.name, partnerInput.value)));
+    partnerInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updatePartner(word.name, partnerInput.value))();
+      }
+    });
+    partnerField.append(partnerInput);
+    const labelField = ctx.el("label", "compass-words-field");
+    labelField.append(ctx.el("span", "compass-words-field-label", "Label"));
+    const labelInput = ctx.el("input", "compass-words-input compass-words-label-input");
+    labelInput.type = "text";
+    labelInput.value = word.label;
+    labelInput.placeholder = "Display name";
+    labelInput.setAttribute("aria-label", `Label for ${word.name}`);
+    labelInput.addEventListener("change", ctx.guard(() => updateLabel(word.name, labelInput.value)));
+    labelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updateLabel(word.name, labelInput.value))();
+      }
+    });
+    labelField.append(labelInput);
+    const descField = ctx.el("label", "compass-words-field compass-words-field-desc");
+    descField.append(ctx.el("span", "compass-words-field-label", "Description"));
+    const descInput = ctx.el("input", "compass-words-input compass-words-desc-input");
+    descInput.type = "text";
+    descInput.maxLength = DESCRIPTION_MAX;
+    descInput.value = word.description;
+    descInput.placeholder = "Short description";
+    descInput.setAttribute("aria-label", `Description for ${word.name}`);
+    descInput.addEventListener("change", ctx.guard(() => updateDescription(word.name, descInput.value)));
+    descInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updateDescription(word.name, descInput.value))();
+      }
+    });
+    descField.append(descInput);
+    const colorField = ctx.el("div", "compass-words-field compass-words-field-color");
+    colorField.append(ctx.el("span", "compass-words-field-label", "Color"));
+    const swatches = ctx.el("div", "compass-words-color-swatches");
+    swatches.setAttribute("role", "group");
+    swatches.setAttribute("aria-label", `Color for ${word.name}`);
+    const defaultBtn = ctx.button(
+      `compass-words-color-default${word.color === "" ? " compass-words-color-active" : ""}`,
+      "Default",
+      `Default color for ${word.name}`
+    );
+    defaultBtn.dataset.color = "";
+    defaultBtn.setAttribute("aria-pressed", word.color === "" ? "true" : "false");
+    defaultBtn.addEventListener("click", ctx.guard(() => updateColor(word.name, "")));
+    swatches.append(defaultBtn);
+    for (const hue of WORD_COLORS) {
+      const swatch = ctx.button(
+        `compass-words-swatch${word.color === hue ? " compass-words-swatch-active" : ""}`,
+        "",
+        `Set ${word.name} color to ${hue}`
+      );
+      swatch.dataset.color = hue;
+      swatch.title = hue;
+      swatch.setAttribute("aria-pressed", word.color === hue ? "true" : "false");
+      swatch.addEventListener("click", ctx.guard(() => updateColor(word.name, hue)));
+      swatches.append(swatch);
+    }
+    colorField.append(swatches);
+    grid2.append(partnerField, labelField, descField, colorField);
+    detail.append(grid2);
+    td.append(detail);
+    detailTr.append(td);
+    return detailTr;
   }
   function renderTable() {
     if (!panelOpen) return;
@@ -17726,62 +17829,48 @@ function createWords(ctx) {
       const word = rows[rowIndex];
       const wordKey = keyOf3(word.name);
       const readOnly = isReadOnlyAttribute(word.name);
+      const isExpanded = expandedWordKey === wordKey;
+      const hasDetails = Boolean(word.partner || word.label || word.description || word.color);
       const tr = ctx.el("tr", "compass-words-row");
       tr.dataset.word = word.name;
       tr.dataset.wordKey = wordKey;
       tr.dataset.side = word.side;
       tr.dataset.rowIndex = String(rowIndex);
       if (readOnly) tr.dataset.readonly = "true";
+      if (isExpanded) tr.classList.add("compass-words-row-expanded");
       if (highlightedWord && keyOf3(highlightedWord) === wordKey) {
         tr.classList.add("compass-words-row-highlight");
       }
-      const tdWord = ctx.el("td", "compass-words-col-word");
-      const wordLine = ctx.el("div", "compass-words-name-wrap");
-      const colorBtn = ctx.button(
-        "compass-words-color-btn",
-        "",
-        `Color for ${word.name}: ${word.color || "none"}`
-      );
-      colorBtn.dataset.color = word.color || "";
-      colorBtn.setAttribute("aria-expanded", openColorKey === wordKey ? "true" : "false");
-      colorBtn.addEventListener("click", (event) => {
-        event.stopPropagation();
-        openColorKey = openColorKey === wordKey ? null : wordKey;
-        renderTable();
+      tr.addEventListener("click", (event) => {
+        if (event.target?.closest?.(".compass-words-chip")) return;
+        toggleDetailRow(wordKey);
       });
-      wordLine.append(colorBtn);
+      const tdWord = ctx.el("td", "compass-words-col-word");
+      const toggleBtn = ctx.button(
+        "compass-words-toggle",
+        "",
+        `Details for ${word.name}`
+      );
+      toggleBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      const chevron = ctx.el("span", "compass-words-chevron", isExpanded ? "▾" : "▸");
+      chevron.setAttribute("aria-hidden", "true");
       const nameSpan = ctx.el("span", "compass-words-name", word.name);
       nameSpan.title = word.name;
-      wordLine.append(nameSpan);
+      toggleBtn.append(chevron, nameSpan);
       if (readOnly) {
         const lock = ctx.el("span", "bp3-icon bp3-icon-lock compass-words-lock");
         lock.setAttribute("aria-label", "Read-only");
         lock.title = "Read-only attribute (displayed by Compass, never written)";
-        wordLine.append(lock);
+        toggleBtn.append(lock);
       }
-      tdWord.append(wordLine);
-      if (openColorKey === wordKey) {
-        const palette = ctx.el("div", "compass-words-color-palette");
-        palette.setAttribute("role", "group");
-        palette.setAttribute("aria-label", `Choose color for ${word.name}`);
-        for (const hue of ["", ...WORD_COLORS]) {
-          const swatch = ctx.button(
-            `compass-words-swatch${word.color === hue ? " compass-words-swatch-active" : ""}`,
-            hue === "" ? "×" : "",
-            hue === "" ? `Clear color for ${word.name}` : `Set ${word.name} color to ${hue}`
-          );
-          swatch.dataset.color = hue;
-          swatch.addEventListener("click", ctx.guard(() => updateColor(word.name, hue)));
-          palette.append(swatch);
-        }
-        tdWord.append(palette);
-      }
+      tdWord.append(toggleBtn);
       const tdUses = ctx.el(
         "td",
         "compass-words-col-uses",
         cachedUsage == null ? "—" : String(word.uses ?? 0)
       );
       const tdSide = ctx.el("td", "compass-words-col-side");
+      const sideWrap = ctx.el("div", "compass-words-side-wrap");
       const chips = ctx.el("div", "compass-words-chips");
       chips.setAttribute("role", "group");
       chips.setAttribute("aria-label", `Side for ${word.name}`);
@@ -17796,63 +17885,35 @@ function createWords(ctx) {
         chip.dataset.side = side;
         chip.dataset.chipIndex = String(chipIndex);
         chip.setAttribute("aria-pressed", active ? "true" : "false");
-        chip.addEventListener("click", ctx.guard(() => assignWord(word.name, side, {
-          announce: true,
-          restoreFocusRowKey: wordKey,
-          restoreChipSide: side
-        })));
+        chip.addEventListener("click", ctx.guard((event) => {
+          event.stopPropagation();
+          return assignWord(word.name, side, {
+            announce: true,
+            restoreFocusRowKey: wordKey,
+            restoreChipSide: side
+          });
+        }));
         chips.append(chip);
       }
-      tdSide.append(chips);
-      const tdPartner = ctx.el("td", "compass-words-col-partner");
-      const partnerInput = ctx.el("input", "compass-words-input compass-words-partner-input");
-      partnerInput.type = "text";
-      partnerInput.value = word.partner;
-      partnerInput.placeholder = "Partner";
-      partnerInput.disabled = !ROLE_SIDES.includes(word.side);
-      partnerInput.setAttribute("aria-label", `Paired word for ${word.name}`);
-      partnerInput.addEventListener("change", ctx.guard(() => updatePartner(word.name, partnerInput.value)));
-      partnerInput.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          ctx.guard(() => updatePartner(word.name, partnerInput.value))();
-        }
-      });
-      tdPartner.append(partnerInput);
-      const tdLabel = ctx.el("td", "compass-words-col-label");
-      const labelInput = ctx.el("input", "compass-words-input compass-words-label-input");
-      labelInput.type = "text";
-      labelInput.value = word.label;
-      labelInput.placeholder = "Label";
-      labelInput.setAttribute("aria-label", `Label for ${word.name}`);
-      labelInput.addEventListener("change", ctx.guard(() => updateLabel(word.name, labelInput.value)));
-      labelInput.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          ctx.guard(() => updateLabel(word.name, labelInput.value))();
-        }
-      });
-      tdLabel.append(labelInput);
-      const tdDesc = ctx.el("td", "compass-words-col-desc");
-      const descInput = ctx.el("input", "compass-words-input compass-words-desc-input");
-      descInput.type = "text";
-      descInput.maxLength = DESCRIPTION_MAX;
-      descInput.value = word.description;
-      descInput.placeholder = "Short note";
-      descInput.setAttribute("aria-label", `Description for ${word.name}`);
-      descInput.addEventListener("change", ctx.guard(() => updateDescription(word.name, descInput.value)));
-      descInput.addEventListener("keydown", (event) => {
-        if (event.key === "Enter") {
-          event.preventDefault();
-          event.stopPropagation();
-          ctx.guard(() => updateDescription(word.name, descInput.value))();
-        }
-      });
-      tdDesc.append(descInput);
-      tr.append(tdWord, tdUses, tdSide, tdPartner, tdLabel, tdDesc);
+      const detailMark = ctx.el(
+        "span",
+        `compass-words-detail-mark${hasDetails ? "" : " compass-words-detail-mark-empty"}`
+      );
+      if (hasDetails) {
+        if (word.color) detailMark.dataset.color = word.color;
+        const summary = detailsSummary(word);
+        detailMark.title = summary;
+        detailMark.setAttribute("aria-label", `Has details: ${summary}`);
+      } else {
+        detailMark.setAttribute("aria-hidden", "true");
+      }
+      sideWrap.append(chips, detailMark);
+      tdSide.append(sideWrap);
+      tr.append(tdWord, tdUses, tdSide);
       tbody.append(tr);
+      if (isExpanded) {
+        tbody.append(buildDetailRow(word, wordKey));
+      }
     }
   }
   function closeAddRow({ restoreFocus = false } = {}) {
@@ -17940,7 +18001,7 @@ function createWords(ctx) {
     panel.dataset.tab = activeTab;
     panelOpen = true;
     panel.hidden = false;
-    openColorKey = null;
+    expandedWordKey = null;
     if (typeof word === "string" && word.trim()) {
       const target = word.trim();
       highlightedWord = target;
@@ -17962,6 +18023,7 @@ function createWords(ctx) {
       if (chip) chip.focus?.({ preventScroll: true });
       else searchInput.focus?.({ preventScroll: true });
     } else {
+      tableWrap.scrollTop = 0;
       searchInput.focus?.({ preventScroll: true });
     }
   }
@@ -17969,7 +18031,7 @@ function createWords(ctx) {
     if (!panelOpen && panel.hidden) return;
     panelOpen = false;
     panel.hidden = true;
-    openColorKey = null;
+    expandedWordKey = null;
     highlightedWord = null;
     closeAddRow();
   }
@@ -18068,6 +18130,14 @@ function createWords(ctx) {
     ctx.placeFloating(assignPop, x, y);
     assignPop.querySelector(".compass-words-chip")?.focus?.({ preventScroll: true });
   }
+  function focusToggleAt(rowIndex) {
+    const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
+    if (!rows.length) return;
+    const clampedRow = Math.max(0, Math.min(rows.length - 1, rowIndex));
+    const toggle = rows[clampedRow].querySelector(".compass-words-toggle");
+    toggle?.focus?.({ preventScroll: true });
+    rows[clampedRow].scrollIntoView?.({ block: "nearest" });
+  }
   function focusChipAt(rowIndex, chipIndex) {
     const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
     if (!rows.length) return;
@@ -18086,10 +18156,7 @@ function createWords(ctx) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (openColorKey != null) {
-        openColorKey = null;
-        renderTable();
-      } else if (addOpen) {
+      if (addOpen) {
         closeAddRow({ restoreFocus: true });
       } else {
         close();
@@ -18112,6 +18179,7 @@ function createWords(ctx) {
       return;
     }
     if (isInput) return;
+    const toggle = target?.closest?.(".compass-words-toggle");
     const chip = target?.closest?.(".compass-words-chip");
     const row = target?.closest?.("tr.compass-words-row");
     if (!row) {
@@ -18127,31 +18195,41 @@ function createWords(ctx) {
     if (event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
-      focusChipAt(rowIndex + 1, chipIndex);
+      if (toggle) focusToggleAt(rowIndex + 1);
+      else focusChipAt(rowIndex + 1, chipIndex);
     } else if (event.key === "ArrowUp") {
       event.preventDefault();
       event.stopPropagation();
       if (rowIndex <= 0) searchInput.focus?.({ preventScroll: true });
+      else if (toggle) focusToggleAt(rowIndex - 1);
       else focusChipAt(rowIndex - 1, chipIndex);
-    } else if (event.key === "ArrowRight" && chip) {
+    } else if (event.key === "ArrowRight") {
       event.preventDefault();
       event.stopPropagation();
-      focusChipAt(rowIndex, chipIndex + 1);
-    } else if (event.key === "ArrowLeft" && chip) {
+      if (toggle) focusChipAt(rowIndex, 0);
+      else if (chip) focusChipAt(rowIndex, chipIndex + 1);
+    } else if (event.key === "ArrowLeft") {
       event.preventDefault();
       event.stopPropagation();
-      focusChipAt(rowIndex, chipIndex - 1);
-    } else if (event.key === "Enter" && chip) {
-      event.preventDefault();
-      event.stopPropagation();
-      const wordName = row.dataset.word;
-      const side = chip.dataset.side;
-      if (wordName && side) {
-        ctx.guard(() => assignWord(wordName, side, {
-          announce: true,
-          restoreFocusRowKey: row.dataset.wordKey,
-          restoreChipSide: side
-        }))();
+      if (chip && chipIndex === 0) focusToggleAt(rowIndex);
+      else if (chip) focusChipAt(rowIndex, chipIndex - 1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      if (toggle) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleDetailRow(row.dataset.wordKey, { restoreToggleFocus: true });
+      } else if (chip) {
+        event.preventDefault();
+        event.stopPropagation();
+        const wordName = row.dataset.word;
+        const side = chip.dataset.side;
+        if (wordName && side) {
+          ctx.guard(() => assignWord(wordName, side, {
+            announce: true,
+            restoreFocusRowKey: row.dataset.wordKey,
+            restoreChipSide: side
+          }))();
+        }
       }
     }
   });
@@ -18188,7 +18266,7 @@ function createWords(ctx) {
       event.stopPropagation();
       const prevChips = [...rows[rowIndex - 1].querySelectorAll(".compass-words-chip")];
       prevChips[Math.min(prevChips.length - 1, chipIndex)]?.focus?.({ preventScroll: true });
-    } else if (event.key === "Enter") {
+    } else if (event.key === "Enter" || event.key === " ") {
       event.preventDefault();
       event.stopPropagation();
       chip.click();
@@ -18265,11 +18343,6 @@ function createWords(ctx) {
       return true;
     }
     if (!panelOpen) return false;
-    if (openColorKey != null) {
-      openColorKey = null;
-      renderTable();
-      return true;
-    }
     if (addOpen) {
       closeAddRow({ restoreFocus: true });
       return true;

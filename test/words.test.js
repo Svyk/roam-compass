@@ -231,12 +231,13 @@ test("setPartner, setLabel, setDescription, setColor update settings and enforce
   assert.equal(descVal?.length, DESCRIPTION_MAX);
 
   // setColor accepts only the 8 named hues or empty.
+  assert.deepEqual(WORD_COLORS, ["blue", "teal", "green", "amber", "orange", "red", "purple", "grey"]);
   for (const hue of WORD_COLORS) {
     const colored = setColor(base, "Owner", hue);
     assert.equal(readWords(colored).find((w) => w.name === "Owner")?.color, hue);
   }
   const withBlue = setColor(base, "Owner", "blue");
-  const invalidIgnored = setColor(withBlue, "Owner", "chartreuse");
+  const invalidIgnored = setColor(withBlue, "Owner", "rose");
   assert.equal(readWords(invalidIgnored).find((w) => w.name === "Owner")?.color, "blue");
   const clearedColor = setColor(withBlue, "Owner", "");
   assert.equal(readWords(clearedColor).find((w) => w.name === "Owner")?.color, "");

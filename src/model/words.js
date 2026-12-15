@@ -66,14 +66,14 @@ const INVERSE_SIDE = Object.freeze({
 });
 
 export const WORD_COLORS = Object.freeze([
-  "slate",
   "blue",
   "teal",
   "green",
   "amber",
   "orange",
-  "rose",
-  "violet",
+  "red",
+  "purple",
+  "grey",
 ]);
 
 const COLOR_SET = new Set(WORD_COLORS);
