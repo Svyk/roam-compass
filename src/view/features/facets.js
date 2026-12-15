@@ -8,6 +8,7 @@ import {
   layoutFacets,
   validatePreset,
 } from "../../model/facets.js";
+import { isHue } from "../../model/types.js";
 import { headerHeight } from "../../model/layout.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
@@ -674,7 +675,10 @@ export function createFacets(ctx) {
       regEl.dataset.paint = "region";
       regEl.dataset.region = reg.id;
       if (reg.status) regEl.dataset.status = reg.status;
-      else if (reg.color) regEl.style.setProperty("--compass-facet-color", reg.color);
+      else if (reg.color) {
+        const cssColor = isHue(reg.color) ? `var(--compass-hue-${reg.color.toLowerCase()})` : reg.color;
+        regEl.style.setProperty("--compass-facet-color", cssColor);
+      }
 
       const labelEl = ctx.el("div", "compass-region-label");
       const nameSpan = ctx.el("span", "compass-region-name", reg.label);

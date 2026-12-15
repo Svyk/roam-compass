@@ -7,7 +7,7 @@ import { crossEdges, hiddenUids, isEmptyPage, urlGroups } from "../model/batch7.
 import { factsFor } from "../model/facts.js";
 import { emptyQueryRows, rankTitles } from "../model/search.js";
 import { parseAttribute } from "../model/text.js";
-import { edgeSideFor, edgeTooltipText, hueFor, iconFor, periodicKind } from "../model/types.js";
+import { edgeSideFor, edgeTooltipText, hueFor, iconFor, isHue, periodicKind } from "../model/types.js";
 import { readCompassSettings, SETTING_IDS, writeSetting } from "../settings.js";
 import { createFeatures } from "./features.js";
 import { FEATURES } from "./features/index.js";
@@ -1212,12 +1212,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
     const info = typeInfo(hood.center, factMap);
     const isTask = hood.center.task === "todo" || hood.center.task === "done";
-    const chipIcon = isTask ? (hood.center.task === "done" ? "tick" : "square") : info.icon;
     const head = el("div", "compass-center-head");
     const chip = el("span", "compass-type-chip");
     applyHue(chip, info.hue);
     chip.append(
-      iconSpan(chipIcon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
+      iconSpan(info.icon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
       el("span", "compass-type-name", centerTypeName(hood.center, info)),
     );
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
@@ -1861,8 +1860,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const info = typeInfo(node, factMap);
         applyHue(element, info.hue);
         const isTask = node.task === "todo" || node.task === "done";
-        const iconName = isTask ? (node.task === "done" ? "tick" : "square") : info.icon;
-        const iconEl = iconSpan(iconName, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
+        const iconEl = iconSpan(info.icon, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
         const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
         element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {
@@ -2094,6 +2092,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
       group.dataset.side = edgeSideFor(node);
+      if (node.style === "typed") {
+        const primaryAttr = node.evidence?.find?.((item) => item?.kind === "typed")?.attribute;
+        const wordColor = primaryAttr ? features.get("words")?.describe?.(primaryAttr)?.color : "";
+        if (isHue(wordColor)) group.dataset.wordHue = wordColor.toLowerCase();
+      }
       const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
       if (tip) group.dataset.tip = tip;
       if (sourceUid) group.dataset.source = sourceUid;

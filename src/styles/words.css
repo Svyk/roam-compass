@@ -1,27 +1,5 @@
 /* Relation words panel, inline map assign popover, and Roam editor word picker. */
 
-.compass-root {
-  --compass-hue-blue: #1d4ed8;
-  --compass-hue-teal: #0f766e;
-  --compass-hue-green: #15803d;
-  --compass-hue-amber: #b45309;
-  --compass-hue-orange: #c2410c;
-  --compass-hue-red: #be123c;
-  --compass-hue-purple: #6d28d9;
-  --compass-hue-grey: #475569;
-}
-
-.compass-root[data-tone="dark"] {
-  --compass-hue-blue: #60a5fa;
-  --compass-hue-teal: #2dd4bf;
-  --compass-hue-green: #4ade80;
-  --compass-hue-amber: #fbbf24;
-  --compass-hue-orange: #fb923c;
-  --compass-hue-red: #fb7185;
-  --compass-hue-purple: #a78bfa;
-  --compass-hue-grey: #94a3b8;
-}
-
 /* ---- Relation words panel ---- */
 
 .compass-root .compass-words-panel {
@@ -34,13 +12,6 @@
   display: flex;
   flex-direction: column;
   gap: 10px;
-  padding: 12px;
-  box-sizing: border-box;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.2);
 }
 
 .compass-root .compass-words-panel[hidden] {
@@ -63,24 +34,20 @@
 
 .compass-root .compass-words-title {
   margin: 0;
-  font-size: 15px;
-  font-weight: 600;
 }
 
 .compass-root .compass-words-scan-status {
   font-size: 12px;
-  color: color-mix(in srgb, var(--compass-ink) 72%, var(--compass-paper));
+  color: var(--compass-muted);
   white-space: nowrap;
 }
 
 .compass-root .compass-words-head-actions {
-  display: flex;
-  align-items: center;
   gap: 6px;
+  margin-top: 0;
   flex: none;
 }
 
-.compass-root .compass-words-scan,
 .compass-root .compass-words-add-submit {
   border-color: var(--compass-accent);
   background: color-mix(in srgb, var(--compass-accent) 14%, var(--compass-paper));
@@ -272,10 +239,11 @@
 .compass-root .compass-words-chevron {
   display: inline-flex;
   align-items: center;
-  justify-content: center;
   width: 12px;
-  font-size: 10px;
-  color: color-mix(in srgb, var(--compass-ink) 65%, var(--compass-paper));
+  height: 12px;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--compass-muted);
   flex: none;
 }
 
@@ -352,29 +320,29 @@
 }
 
 .compass-root .compass-words-chip-active[data-side="parents"] {
-  border-color: var(--compass-side-north, var(--compass-accent));
-  background: var(--compass-side-north, var(--compass-accent));
+  border-color: var(--compass-side-north);
+  background: var(--compass-side-north);
 }
 
 .compass-root .compass-words-chip-active[data-side="children"] {
-  border-color: var(--compass-side-south, var(--compass-accent));
-  background: var(--compass-side-south, var(--compass-accent));
+  border-color: var(--compass-side-south);
+  background: var(--compass-side-south);
 }
 
 .compass-root .compass-words-chip-active[data-side="friends"] {
-  border-color: var(--compass-side-west, var(--compass-accent));
-  background: var(--compass-side-west, var(--compass-accent));
+  border-color: var(--compass-side-west);
+  background: var(--compass-side-west);
 }
 
 .compass-root .compass-words-chip-active[data-side="challengers"] {
-  border-color: var(--compass-side-east, var(--compass-accent));
-  background: var(--compass-side-east, var(--compass-accent));
+  border-color: var(--compass-side-east);
+  background: var(--compass-side-east);
 }
 
 .compass-root .compass-words-chip-active[data-side="previous"],
 .compass-root .compass-words-chip-active[data-side="next"] {
-  border-color: var(--compass-side-seq, var(--compass-accent));
-  background: var(--compass-side-seq, var(--compass-accent));
+  border-color: var(--compass-side-seq);
+  background: var(--compass-side-seq);
 }
 
 .compass-root .compass-words-chip-active[data-side="hidden"],
@@ -520,17 +488,6 @@
   position: absolute;
   z-index: 15;
   width: min(520px, calc(100% - 24px));
-  padding: 12px;
-  box-sizing: border-box;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.2);
-}
-
-.compass-root .compass-words-assign-pop[hidden] {
-  display: none;
 }
 
 .compass-root .compass-words-assign-pop .compass-words-chips {
@@ -545,7 +502,7 @@
 }
 
 .compass-root .compass-words-assign-title {
-  font-weight: 600;
+  margin: 0;
   font-size: 13px;
 }
 
@@ -568,13 +525,15 @@
 
 /* ---- Roam editor word picker (mounted in document.body, works with Compass closed) ---- */
 
-.compass-word-picker {
+.compass-word-picker.compass-panel {
   --compass-ink: #182026;
   --compass-paper: #ffffff;
   --compass-accent: #106ba3;
-  --compass-line: color-mix(in srgb, var(--compass-ink) 32%, transparent);
-  --compass-faint: color-mix(in srgb, var(--compass-ink) 16%, transparent);
-  --compass-hover: color-mix(in srgb, var(--compass-ink) 7%, var(--compass-paper));
+  --compass-muted: #525e6a;
+  --compass-line: color-mix(in srgb, var(--compass-ink) 28%, transparent);
+  --compass-faint: color-mix(in srgb, var(--compass-ink) 14%, transparent);
+  --compass-hover: color-mix(in srgb, var(--compass-ink) 6%, var(--compass-paper));
+  --compass-shadow: 0 6px 20px rgba(0, 0, 0, 0.12);
   position: fixed;
   z-index: 1100;
   width: min(360px, calc(100vw - 16px));
@@ -588,15 +547,18 @@
   border-radius: 8px;
   background: var(--compass-paper);
   color: var(--compass-ink);
-  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.24);
+  box-shadow: var(--compass-shadow);
+  animation: compass-panel-in 120ms ease-out;
   font-family: inherit;
   font-size: 13px;
 }
 
-.compass-word-picker[data-tone="dark"] {
+.compass-word-picker.compass-panel[data-tone="dark"] {
   --compass-ink: #f5f8fa;
   --compass-paper: #182026;
   --compass-accent: #48aff0;
+  --compass-muted: #9aa8b8;
+  --compass-shadow: 0 8px 24px rgba(0, 0, 0, 0.36);
 }
 
 .compass-word-picker .compass-wp-input {

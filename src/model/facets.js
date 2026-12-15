@@ -1,14 +1,7 @@
 import { matchConditions } from "./facts.js";
+import { HUES, isHue } from "./hues.js";
 
-export const FACET_PALETTE = Object.freeze([
-  "#2563eb",
-  "#16a34a",
-  "#d97706",
-  "#9333ea",
-  "#dc2626",
-  "#0891b2",
-  "#db2777",
-]);
+export const FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
 
 const VALID_SOURCES = new Set(["attribute", "type", "role", "kind", "rule"]);
 const AUTO_SOURCES = new Set(["attribute", "type", "kind"]);
@@ -20,9 +13,9 @@ const RULE_OPS = new Set(["exists", "missing", "is", "is-not", "contains", "not-
 const VALUE_OPS = new Set(["is", "is-not", "contains", "not-contains"]);
 const RESERVED_CATEGORY_IDS = new Set(["unassigned", "conflicting"]);
 const ID_PATTERN = /^[a-z0-9-]+$/;
-const SAFE_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,32}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
+const LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
 
-const STATUS_NEUTRAL_COLOR = "#64748b";
+const STATUS_NEUTRAL_COLOR = "grey";
 
 export const BUILTIN_PRESETS = Object.freeze([
   Object.freeze({
@@ -171,10 +164,12 @@ function validateCategory(rawCat, index, source, seenIds, errors) {
   let color = FACET_PALETTE[index % FACET_PALETTE.length];
   if (rawCat.color !== undefined && rawCat.color !== null && String(rawCat.color).trim() !== "") {
     const trimmedColor = typeof rawCat.color === "string" ? rawCat.color.trim() : "";
-    if (!SAFE_COLOR_PATTERN.test(trimmedColor)) {
-      errors.push(`Category ${num} has an invalid color.`);
-    } else {
+    if (isHue(trimmedColor)) {
+      color = trimmedColor.toLowerCase();
+    } else if (LEGACY_COLOR_PATTERN.test(trimmedColor)) {
       color = trimmedColor;
+    } else {
+      errors.push(`Category ${num} has an invalid color.`);
     }
   }
 

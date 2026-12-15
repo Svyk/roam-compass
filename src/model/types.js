@@ -1,18 +1,11 @@
+import { HUES, HUE_SET, isHue } from "./hues.js";
 import { isDrawingLike } from "./neighborhood.js";
+import { parsePeriodTitle } from "./periodic.js";
 
-export const TYPE_HUES = Object.freeze([
-  "blue",
-  "teal",
-  "green",
-  "amber",
-  "orange",
-  "red",
-  "purple",
-  "grey",
-]);
+export { HUES, isHue };
+export const TYPE_HUES = HUES;
 
-const CHROMATIC_HUES = TYPE_HUES.slice(0, 7);
-const HUE_SET = new Set(TYPE_HUES);
+const CHROMATIC_HUES = HUES.slice(0, 7);
 
 export const TYPE_ICONS = Object.freeze([
   "document",
@@ -75,73 +68,9 @@ export const DEFAULT_TYPE_STYLES = Object.freeze({
 export const DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
 
 const MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
-const SHORT_MONTHS_RE = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 const DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
 const DAILY_UID_RE = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
-const DEFAULT_WEEK_RE = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
-const DEFAULT_MONTH_RE = new RegExp(`^${MONTHS_RE} \\d{4}$`);
-const YEAR_TITLE_RE = /^(?:19|20)\d{2}$/;
-const PATTERN_TOKENS = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
 
-const patternCache = new Map();
-
-function escapeRegex(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-function patternToRegex(pattern) {
-  if (typeof pattern !== "string") return null;
-  const trimmed = pattern.trim();
-  if (!trimmed) return null;
-  if (patternCache.has(trimmed)) return patternCache.get(trimmed);
-  let out = "^";
-  let last = 0;
-  PATTERN_TOKENS.lastIndex = 0;
-  let match;
-  while ((match = PATTERN_TOKENS.exec(trimmed)) !== null) {
-    if (match.index > last) out += escapeRegex(trimmed.slice(last, match.index));
-    const [token, literal] = match;
-    if (literal !== undefined) {
-      out += escapeRegex(literal);
-    } else if (token === "YYYY" || token === "GGGG" || token === "gggg") {
-      out += "\\d{4}";
-    } else if (token === "YY") {
-      out += "\\d{2}";
-    } else if (token === "MMMM") {
-      out += MONTHS_RE;
-    } else if (token === "MMM") {
-      out += SHORT_MONTHS_RE;
-    } else if (token === "MM") {
-      out += "(?:0[1-9]|1[0-2])";
-    } else if (token === "M") {
-      out += "(?:[1-9]|1[0-2])";
-    } else if (token === "DD") {
-      out += "(?:0[1-9]|[12]\\d|3[01])";
-    } else if (token === "Do") {
-      out += "(?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)";
-    } else if (token === "D") {
-      out += "(?:[1-9]|[12]\\d|3[01])";
-    } else if (token === "WW") {
-      out += "(?:0[1-9]|[1-4]\\d|5[0-3])";
-    } else if (token === "W") {
-      out += "(?:[1-9]|[1-4]\\d|5[0-3])";
-    }
-    last = match.index + token.length;
-  }
-  if (last < trimmed.length) out += escapeRegex(trimmed.slice(last));
-  out += "$";
-  let re = null;
-  try {
-    re = new RegExp(out);
-  } catch {
-    re = null;
-  }
-  if (patternCache.size > 32) patternCache.clear();
-  patternCache.set(trimmed, re);
-  return re;
-}
-
-// Small hook for periodic page detection (replaceable by unit D's parser at integration).
 export function periodicKind(node, settings = {}) {
   if (!node || typeof node !== "object") return null;
   if (node.kind && node.kind !== "page") return null;
@@ -151,15 +80,10 @@ export function periodicKind(node, settings = {}) {
   if (DAILY_TITLE_RE.test(title) || DAILY_UID_RE.test(uid)) return "day";
 
   if (title) {
-    const weekPattern = settings?.weekFormat ?? settings?.["compass-week-format"];
-    const weekRe = weekPattern ? patternToRegex(weekPattern) : null;
-    if ((weekRe && weekRe.test(title)) || DEFAULT_WEEK_RE.test(title)) return "week";
-
-    const monthPattern = settings?.monthFormat ?? settings?.["compass-month-format"];
-    const monthRe = monthPattern ? patternToRegex(monthPattern) : null;
-    if ((monthRe && monthRe.test(title)) || DEFAULT_MONTH_RE.test(title)) return "month";
-
-    if (YEAR_TITLE_RE.test(title)) return "year";
+    const parsed = parsePeriodTitle(title, settings);
+    if (parsed?.kind === "week" || parsed?.kind === "month" || parsed?.kind === "year") {
+      return parsed.kind;
+    }
   }
 
   return null;
@@ -251,6 +175,8 @@ export function iconFor(node, settings = {}) {
   ) {
     return "draw";
   }
+  if (node.task === "todo") return "square";
+  if (node.task === "done") return "tick";
   if (node.kind === "block") return "paragraph";
 
   if (typeKey && styles.types[typeKey]?.icon) {
@@ -312,6 +238,16 @@ export function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {})
     const note = evidence.find((item) => item?.kind === "structural")?.note;
     if (note === "namespace") return "Namespace";
     if (note === "day") return "Adjacent daily note";
+    if (note === "nearest-prev-day") return node.label ? `${node.label} · nearest earlier day with notes` : "Nearest earlier day with notes";
+    if (note === "nearest-next-day") return node.label ? `${node.label} · nearest later day with notes` : "Nearest later day with notes";
+    if (note === "year-ago") return "Same day one year earlier";
+    if (note === "week-of-day") return "Week page for this day";
+    if (note === "month-of-day") return "Month page for this day";
+    if (note === "year-of-month") return "Year page for this month";
+    if (note === "day-in-week") return "Day with notes in this week";
+    if (note === "week-in-month") return "Week page in this month";
+    if (note === "day-in-month") return "Day with notes in this month";
+    if (note === "month-in-year") return "Month page in this year";
     if (note === "page") return "Page of block";
     if (note === "drawing on page") return "Drawing on this page";
     return "Parent block";

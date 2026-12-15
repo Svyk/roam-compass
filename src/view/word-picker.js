@@ -163,7 +163,7 @@ export function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
       return node;
     };
 
-    const picker = el("div", "compass-word-picker");
+    const picker = el("div", "compass-word-picker compass-panel");
     picker.setAttribute("role", "dialog");
     picker.setAttribute("aria-label", "Insert relation word");
     sampleBodyTheme(picker);

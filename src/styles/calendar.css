@@ -2,14 +2,11 @@
 
 .compass-root {
   --compass-cal-on-accent: #ffffff;
-  --compass-cal-muted: color-mix(in srgb, var(--compass-ink) 70%, var(--compass-paper));
   --compass-cal-dot: var(--compass-accent);
-  --compass-cal-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
 }
 
 .compass-root[data-tone="dark"] {
   --compass-cal-on-accent: #10161a;
-  --compass-cal-muted: color-mix(in srgb, var(--compass-ink) 72%, var(--compass-paper));
 }
 
 .compass-root .compass-calendar-btn {
@@ -20,14 +17,21 @@
   height: 24px;
   padding: 2px 7px;
   border: 1px solid var(--compass-faint);
-  border-radius: 12px;
-  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+  border-radius: 6px;
+  background: transparent;
+  color: var(--compass-ink);
   font-size: 13px;
+}
+
+.compass-root .compass-calendar-btn:hover {
+  border-color: var(--compass-line);
+  background: var(--compass-hover);
 }
 
 .compass-root .compass-calendar-btn[aria-expanded="true"] {
   border-color: var(--compass-accent);
   background: color-mix(in srgb, var(--compass-accent) 14%, var(--compass-paper));
+  color: var(--compass-accent);
 }
 
 .compass-root .compass-calendar-btn .bp3-icon {
@@ -40,18 +44,8 @@
 .compass-root .compass-calendar-pop {
   position: absolute;
   z-index: 12;
-  box-sizing: border-box;
   width: 284px;
-  padding: 12px;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  box-shadow: var(--compass-cal-shadow);
   font-size: 13px;
-}
-
-.compass-root .compass-calendar-pop[hidden] {
-  display: none;
 }
 
 .compass-root .compass-cal-head {
@@ -109,7 +103,7 @@
 
 .compass-root .compass-cal-weekdays {
   margin-bottom: 4px;
-  color: var(--compass-cal-muted);
+  color: var(--compass-muted);
   font-size: 11px;
   font-weight: 600;
   text-align: center;
@@ -133,7 +127,7 @@
   padding: 0;
   border-color: transparent;
   border-radius: 4px;
-  color: var(--compass-cal-muted);
+  color: var(--compass-muted);
   font-size: 11px;
 }
 
@@ -200,12 +194,12 @@
   border-color: var(--compass-cal-on-accent);
 }
 
-.compass-root .compass-task-icon {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  margin-right: 5px;
-  font-size: 12px;
-  vertical-align: -1px;
-  opacity: 0.8;
+.compass-root .compass-node[data-task] .compass-task-icon {
+  color: var(--compass-node-hue, var(--compass-muted));
+  opacity: 0.82;
+}
+
+.compass-root .compass-node[data-task="done"] .compass-task-icon {
+  color: var(--compass-muted);
+  opacity: 0.7;
 }

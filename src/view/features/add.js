@@ -84,13 +84,13 @@ export function createAdd(ctx) {
 
   // ---- DOM construction ----
 
-  const pop = ctx.el("div", "compass-add-pop compass-zone-pop");
+  const pop = ctx.el("div", "compass-add-pop compass-zone-pop compass-panel");
   pop.hidden = true;
   pop.setAttribute("role", "dialog");
   pop.setAttribute("aria-label", "Add a relation");
 
   const head = ctx.el("div", "compass-add-head");
-  const titleEl = ctx.el("div", "compass-add-title compass-zone-title");
+  const titleEl = ctx.el("div", "compass-add-title compass-zone-title compass-panel-title");
   const closeBtn = ctx.button("compass-add-close", "×", "Close");
   head.append(titleEl, closeBtn);
 
@@ -156,9 +156,9 @@ export function createAdd(ctx) {
   newWordRow.append(newWordInput, newWordSideSelect);
   const newWordError = ctx.el("div", "compass-add-new-error");
   newWordError.hidden = true;
-  const newWordActions = ctx.el("div", "compass-add-new-actions");
+  const newWordActions = ctx.el("div", "compass-add-new-actions compass-panel-actions");
   const newWordCancel = ctx.button("compass-add-new-cancel", "Cancel");
-  const newWordSubmit = ctx.button("compass-add-new-submit", "Add word");
+  const newWordSubmit = ctx.button("compass-add-new-submit compass-btn-primary", "Add word");
   newWordActions.append(newWordCancel, newWordSubmit);
   newWordBox.append(newWordRow, newWordError, newWordActions);
 
@@ -203,8 +203,8 @@ export function createAdd(ctx) {
   }
   afterSec.append(afterSeg);
 
-  const footer = ctx.el("div", "compass-add-footer");
-  const submitBtn = ctx.button("compass-add-submit", "Add");
+  const footer = ctx.el("div", "compass-add-footer compass-panel-actions");
+  const submitBtn = ctx.button("compass-add-submit compass-btn-primary", "Add");
   footer.append(submitBtn);
 
   pop.append(
@@ -227,15 +227,39 @@ export function createAdd(ctx) {
     return modelSettings(ctx.state.settings?.model ?? {});
   }
 
-  function wordDescription(name) {
+  function wordMeta(name) {
     const wordsFeature = ctx.features?.get?.("words");
-    if (typeof wordsFeature?.describe !== "function") return "";
-    try {
-      const desc = wordsFeature.describe(name);
-      return typeof desc === "string" ? desc.trim() : "";
-    } catch {
-      return "";
+    if (typeof wordsFeature?.describe !== "function") {
+      return { name, label: "", description: "", partner: "", color: "" };
     }
+    try {
+      const info = wordsFeature.describe(name);
+      if (typeof info === "string") {
+        return { name, label: "", description: info.trim(), partner: "", color: "" };
+      }
+      if (info && typeof info === "object") {
+        return {
+          name: typeof info.name === "string" && info.name ? info.name : name,
+          label: typeof info.label === "string" ? info.label.trim() : "",
+          description: typeof info.description === "string" ? info.description.trim() : "",
+          partner: typeof info.partner === "string" ? info.partner.trim() : "",
+          color: typeof info.color === "string" ? info.color.trim() : "",
+        };
+      }
+    } catch {
+      // Ignore describe errors from sibling features.
+    }
+    return { name, label: "", description: "", partner: "", color: "" };
+  }
+
+  function wordTooltip(name, meta = wordMeta(name)) {
+    const parts = [];
+    if (meta.label && meta.label.toLowerCase() !== String(name ?? "").toLowerCase()) {
+      parts.push(`${name} (${meta.label})`);
+    }
+    if (meta.description) parts.push(meta.description);
+    if (meta.partner) parts.push(`Paired: ${meta.partner}`);
+    return parts.join(" · ");
   }
 
   function resolveAnchorPoint(anchor, side) {
@@ -331,8 +355,15 @@ export function createAdd(ctx) {
 
     ownerSpan.textContent = endpointLabel(owner, "Choose a page");
     ownerSpan.classList.toggle("compass-add-placeholder", !owner);
-    wordSpan.textContent = state.word || "Choose a word";
+    const activeMeta = state.word ? wordMeta(state.word) : null;
+    wordSpan.textContent = (activeMeta?.label || state.word) || "Choose a word";
     wordSpan.classList.toggle("compass-add-placeholder", !state.word);
+    const wordSide = activeChipSide() || (state.word ? (sideOfWord(state.word, ontology) || "") : "");
+    if (wordSide) wordSpan.dataset.side = wordSide;
+    else delete wordSpan.dataset.side;
+    const wordTip = state.word ? wordTooltip(state.word, activeMeta) : "";
+    if (wordTip) wordSpan.title = wordTip;
+    else wordSpan.removeAttribute("title");
     targetSpan.textContent = endpointLabel(target, "Choose a page");
     targetSpan.classList.toggle("compass-add-placeholder", !target);
 
@@ -417,13 +448,15 @@ export function createAdd(ctx) {
     allWordsBtn.setAttribute("aria-expanded", state.allWordsOpen ? "true" : "false");
 
     for (const item of words) {
-      const chip = ctx.button("compass-add-chip", item.name);
+      const meta = wordMeta(item.name);
+      const chip = ctx.button("compass-add-chip", meta.label || item.name);
       chip.dataset.word = item.name;
+      chip.dataset.side = chipSide;
       const active = state.word.toLowerCase() === item.name.toLowerCase();
       chip.setAttribute("aria-pressed", active ? "true" : "false");
       chip.classList.toggle("compass-add-chip-active", active);
-      const desc = wordDescription(item.name);
-      if (desc) chip.title = desc;
+      const tip = wordTooltip(item.name, meta);
+      if (tip) chip.title = tip;
       chipsRow.append(chip);
     }
   }
@@ -448,15 +481,16 @@ export function createAdd(ctx) {
       wrap.append(ctx.el("div", "compass-add-word-group-label", group.label));
       const list = ctx.el("div", "compass-add-word-group-items");
       for (const item of group.words) {
-        const opt = ctx.button("compass-add-word-option", item.name);
+        const meta = wordMeta(item.name);
+        const opt = ctx.button("compass-add-word-option", meta.label || item.name);
         opt.dataset.word = item.name;
         opt.dataset.side = item.side;
         opt.setAttribute("role", "option");
         const active = state.word.toLowerCase() === item.name.toLowerCase();
         opt.setAttribute("aria-selected", active ? "true" : "false");
         opt.classList.toggle("compass-add-word-option-active", active);
-        const desc = wordDescription(item.name);
-        if (desc) opt.title = desc;
+        const tip = wordTooltip(item.name, meta);
+        if (tip) opt.title = tip;
         list.append(opt);
       }
       wrap.append(list);
@@ -496,8 +530,18 @@ export function createAdd(ctx) {
       const found = rankTitles(titleCache, trimmed, 20);
       const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
       const canLink = linkableTitle(trimmed);
+      const rowNodes = found.map((row) => ({ uid: row.uid, kind: "page", title: row.title }));
+      const rowFacts = typeof ctx.facts === "function" ? ctx.facts(rowNodes) : null;
       for (const row of found) {
-        const item = ctx.button("compass-result", row.title);
+        const item = ctx.button("compass-result");
+        if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+          const info = ctx.typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+          const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+          if (typeof ctx.applyHue === "function") ctx.applyHue(ic, info.hue);
+          item.append(ic, ctx.el("span", "compass-result-title", row.title));
+        } else {
+          item.textContent = row.title;
+        }
         item.tabIndex = -1;
         item.dataset.action = "page";
         item.dataset.uid = row.uid;
@@ -567,12 +611,17 @@ export function createAdd(ctx) {
       return;
     }
     const targetSide = state.side || newWordSideSelect.value || "south";
-    const settingId = SIDE_SETTING_ID[targetSide];
-    const currentRaw = ctx.extensionAPI?.settings?.get?.(settingId)
-      ?? ctx.state.settings?.model?.[targetSide === "north" ? "parent" : targetSide === "south" ? "child" : targetSide === "west" ? "friend" : "challenger"]
-      ?? "";
-    const updated = appendWordToList(currentRaw, valid.name);
-    await ctx.saveSetting(settingId, updated);
+    const wordsFeature = ctx.features?.get?.("words");
+    if (typeof wordsFeature?.addWord === "function") {
+      await wordsFeature.addWord(valid.name, targetSide);
+    } else {
+      const settingId = SIDE_SETTING_ID[targetSide];
+      const currentRaw = ctx.extensionAPI?.settings?.get?.(settingId)
+        ?? ctx.state.settings?.model?.[targetSide === "north" ? "parent" : targetSide === "south" ? "child" : targetSide === "west" ? "friend" : "challenger"]
+        ?? "";
+      const updated = appendWordToList(currentRaw, valid.name);
+      await ctx.saveSetting(settingId, updated);
+    }
     if (!state) return;
     state.newWordOpen = false;
     state.newWordError = "";
@@ -1153,6 +1202,7 @@ export function createAdd(ctx) {
         if (s && SIDE_LABELS[s]) hint.textContent = SIDE_LABELS[s];
       }
       const line = ctx.svg("path", "compass-handle-line");
+      line.dataset.side = handleDrag.side;
       ctx.dom.edgeLayer.append(line);
       handleDrag.lineEl = line;
     }
@@ -1162,6 +1212,7 @@ export function createAdd(ctx) {
     const worldPt = ctx.clientToWorld(event.clientX, event.clientY);
     handleDrag.lineEl?.setAttribute("d", `M${anchor.x},${anchor.y} L${worldPt.x},${worldPt.y}`);
     const hoveredSide = sideAt(worldPt, geometry.center, geometry.flip === true);
+    if (handleDrag.lineEl) handleDrag.lineEl.dataset.side = hoveredSide || handleDrag.side;
     for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
       hint.classList.toggle("compass-hint-hot", hint.dataset.side === hoveredSide);
     }

@@ -1,3 +1,4 @@
+import { HUES } from "./hues.js";
 import { buildOntology, parseRoleList } from "./ontology.js";
 import { splitNames } from "./text.js";
 
@@ -65,16 +66,7 @@ const INVERSE_SIDE = Object.freeze({
   next: "previous",
 });
 
-export const WORD_COLORS = Object.freeze([
-  "blue",
-  "teal",
-  "green",
-  "amber",
-  "orange",
-  "red",
-  "purple",
-  "grey",
-]);
+export const WORD_COLORS = HUES;
 
 const COLOR_SET = new Set(WORD_COLORS);
 const SIDE_RANK = new Map([...SIDES, "unassigned"].map((side, index) => [side, index]));

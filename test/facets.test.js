@@ -201,6 +201,18 @@ test("validatePreset reports actionable errors for invalid presets", () => {
   });
   assert.equal(badRoleValue.ok, false);
   assert.ok(badRoleValue.errors.some((msg) => msg.includes("cousin")));
+
+  const badHueName = validatePreset({
+    id: "bad-hue",
+    name: "Bad hue",
+    source: "type",
+    categories: [
+      { id: "a", label: "A", values: ["A"], color: "teal" },
+      { id: "b", label: "B", values: ["B"], color: "magenta" },
+    ],
+  });
+  assert.equal(badHueName.ok, false);
+  assert.ok(badHueName.errors.some((msg) => msg.includes("invalid color")));
 });
 
 test("allPresets and findPreset merge custom presets and allow overriding built-ins", () => {

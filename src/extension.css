@@ -453,6 +453,15 @@
   stroke: var(--compass-side-seq);
 }
 
+.compass-root .compass-edge[data-style="typed"][data-word-hue="blue"] .compass-edge-line { stroke: var(--compass-hue-blue); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="teal"] .compass-edge-line { stroke: var(--compass-hue-teal); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="green"] .compass-edge-line { stroke: var(--compass-hue-green); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="amber"] .compass-edge-line { stroke: var(--compass-hue-amber); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="orange"] .compass-edge-line { stroke: var(--compass-hue-orange); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="red"] .compass-edge-line { stroke: var(--compass-hue-red); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="purple"] .compass-edge-line { stroke: var(--compass-hue-purple); }
+.compass-root .compass-edge[data-style="typed"][data-word-hue="grey"] .compass-edge-line { stroke: var(--compass-hue-grey); }
+
 .compass-root .compass-edge[data-style="link"] .compass-edge-line,
 .compass-root .compass-edge[data-style="mention"] .compass-edge-line {
   stroke: var(--compass-hue-grey);
@@ -1277,7 +1286,8 @@
     transition: none;
   }
   .compass-root .compass-panel,
-  .compass-root .compass-edge-tip {
+  .compass-root .compass-edge-tip,
+  .compass-word-picker.compass-panel {
     animation: none;
   }
 }

@@ -94,7 +94,7 @@ test("findDrawingBlock returns null for a normal block", () => {
   }
 });
 
-test("writeZoneAttribute creates Child:: on the center", async () => {
+test("writeAttribute creates Child:: on the center", async () => {
   const calls = [];
   const children = [];
   install({
@@ -116,7 +116,7 @@ test("writeZoneAttribute creates Child:: on the center", async () => {
   const lifecycle = createLifecycle();
   const host = createHost({ lifecycle });
   try {
-    const result = await host.writeZoneAttribute({ centerUid: "center", zone: "south", title: "Drawings/T" });
+    const result = await host.writeAttribute({ centerUid: "center", attribute: "Child", title: "Drawings/T" });
     assert.deepEqual(result, { ok: true });
     assert.equal(calls.length, 1);
     assert.equal(calls[0].location["parent-uid"], "center");
@@ -128,7 +128,7 @@ test("writeZoneAttribute creates Child:: on the center", async () => {
   }
 });
 
-test("writeZoneAttribute appends a ref onto the existing attribute", async () => {
+test("writeAttribute appends a ref onto the existing attribute", async () => {
   const calls = [];
   const attr = {
     ":block/uid": "attr",
@@ -153,7 +153,7 @@ test("writeZoneAttribute appends a ref onto the existing attribute", async () =>
   const lifecycle = createLifecycle();
   const host = createHost({ lifecycle });
   try {
-    const result = await host.writeZoneAttribute({ centerUid: "center", zone: "north", title: "Up" });
+    const result = await host.writeAttribute({ centerUid: "center", attribute: "Parent", title: "Up" });
     assert.equal(result.ok, true);
     assert.equal(calls[0].block.uid, "attr");
     assert.equal(calls[0].block.string, "Parent:: [[Other]] [[Up]]");
@@ -163,7 +163,7 @@ test("writeZoneAttribute appends a ref onto the existing attribute", async () =>
   }
 });
 
-test("writeZoneAttribute refuses a bracket in the title", async () => {
+test("writeAttribute refuses a bracket in the title", async () => {
   let created = 0;
   install({
     pull: () => ({ ":block/children": [] }),
@@ -174,7 +174,7 @@ test("writeZoneAttribute refuses a bracket in the title", async () => {
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
-    const result = await host.writeZoneAttribute({ centerUid: "center", zone: "north", title: "Bad]" });
+    const result = await host.writeAttribute({ centerUid: "center", attribute: "Parent", title: "Bad]" });
     assert.deepEqual(result, { ok: false, reason: "title" });
     assert.equal(created, 0);
   } finally {

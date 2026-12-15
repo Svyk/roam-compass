@@ -280,21 +280,26 @@ export function createCalendar(ctx) {
       pinRow.hidden = pinRow.childElementCount === 0;
       return;
     }
-    const btn = ctx.button("compass-calendar-btn", "", "Calendar");
+    const btn = typeof ctx.iconButton === "function"
+      ? ctx.iconButton("compass-calendar-btn", "calendar", "Calendar")
+      : (() => {
+        const b = ctx.button("compass-calendar-btn", "", "Calendar");
+        const icon = ctx.el("span", "bp3-icon bp3-icon-calendar");
+        icon.setAttribute("aria-hidden", "true");
+        b.append(icon);
+        return b;
+      })();
     btn.title = "Calendar (Alt+C)";
     btn.setAttribute("aria-label", "Calendar");
     btn.setAttribute("aria-haspopup", "dialog");
     btn.setAttribute("aria-expanded", isOpen() ? "true" : "false");
-    const icon = ctx.el("span", "bp3-icon bp3-icon-calendar");
-    icon.setAttribute("aria-hidden", "true");
-    btn.append(icon);
     triggerBtn = btn;
     pinRow.prepend(btn);
     pinRow.hidden = false;
   }
 
   if (hasDom) {
-    popover = ctx.el("div", "compass-calendar-pop");
+    popover = ctx.el("div", "compass-calendar-pop compass-panel");
     popover.hidden = true;
     popover.setAttribute("role", "dialog");
     popover.setAttribute("aria-label", "Calendar");

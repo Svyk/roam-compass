@@ -2082,6 +2082,22 @@ function inverseAttribute(attribute, role, ontology) {
   return chosen ? chosen.trim() : null;
 }
 
+// src/model/hues.js
+var HUES = Object.freeze([
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "red",
+  "purple",
+  "grey"
+]);
+var HUE_SET = new Set(HUES);
+function isHue(value) {
+  return typeof value === "string" && HUE_SET.has(value.trim().toLowerCase());
+}
+
 // src/model/words.js
 var ROLE_SIDES = Object.freeze([
   "parents",
@@ -2140,16 +2156,7 @@ var INVERSE_SIDE = Object.freeze({
   previous: "next",
   next: "previous"
 });
-var WORD_COLORS = Object.freeze([
-  "blue",
-  "teal",
-  "green",
-  "amber",
-  "orange",
-  "red",
-  "purple",
-  "grey"
-]);
+var WORD_COLORS = HUES;
 var COLOR_SET = new Set(WORD_COLORS);
 var SIDE_RANK = new Map([...SIDES, "unassigned"].map((side, index) => [side, index]));
 var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
@@ -5536,11 +5543,6 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     queue = run.then(() => void 0, () => void 0);
     return run;
   }
-  function writeZoneAttribute({ centerUid, zone, title } = {}) {
-    const attribute = ZONE_ATTR[zone];
-    if (!attribute) return Promise.resolve({ ok: false, reason: "zone" });
-    return writeAttribute({ centerUid, attribute, title });
-  }
   function drawingRows(centreUid, refUids) {
     const api = currentApi()?.data;
     if (!api?.q) return [];
@@ -5983,7 +5985,6 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     crossRows,
     findDrawingBlock,
     writeAttribute,
-    writeZoneAttribute,
     drawingRows,
     entity,
     pageByTitle: findPageByTitle,
@@ -6834,18 +6835,7 @@ function matchConditions(match, fact) {
 }
 
 // src/model/types.js
-var TYPE_HUES = Object.freeze([
-  "blue",
-  "teal",
-  "green",
-  "amber",
-  "orange",
-  "red",
-  "purple",
-  "grey"
-]);
-var CHROMATIC_HUES = TYPE_HUES.slice(0, 7);
-var HUE_SET = new Set(TYPE_HUES);
+var CHROMATIC_HUES = HUES.slice(0, 7);
 var TYPE_ICONS = Object.freeze([
   "document",
   "paragraph",
@@ -6903,68 +6893,8 @@ var DEFAULT_TYPE_STYLES = Object.freeze({
 });
 var DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
 var MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
-var SHORT_MONTHS_RE = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
 var DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
 var DAILY_UID_RE3 = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
-var DEFAULT_WEEK_RE = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
-var DEFAULT_MONTH_RE = new RegExp(`^${MONTHS_RE} \\d{4}$`);
-var YEAR_TITLE_RE2 = /^(?:19|20)\d{2}$/;
-var PATTERN_TOKENS = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
-var patternCache = /* @__PURE__ */ new Map();
-function escapeRegex2(text) {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-function patternToRegex(pattern) {
-  if (typeof pattern !== "string") return null;
-  const trimmed = pattern.trim();
-  if (!trimmed) return null;
-  if (patternCache.has(trimmed)) return patternCache.get(trimmed);
-  let out = "^";
-  let last = 0;
-  PATTERN_TOKENS.lastIndex = 0;
-  let match;
-  while ((match = PATTERN_TOKENS.exec(trimmed)) !== null) {
-    if (match.index > last) out += escapeRegex2(trimmed.slice(last, match.index));
-    const [token, literal] = match;
-    if (literal !== void 0) {
-      out += escapeRegex2(literal);
-    } else if (token === "YYYY" || token === "GGGG" || token === "gggg") {
-      out += "\\d{4}";
-    } else if (token === "YY") {
-      out += "\\d{2}";
-    } else if (token === "MMMM") {
-      out += MONTHS_RE;
-    } else if (token === "MMM") {
-      out += SHORT_MONTHS_RE;
-    } else if (token === "MM") {
-      out += "(?:0[1-9]|1[0-2])";
-    } else if (token === "M") {
-      out += "(?:[1-9]|1[0-2])";
-    } else if (token === "DD") {
-      out += "(?:0[1-9]|[12]\\d|3[01])";
-    } else if (token === "Do") {
-      out += "(?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)";
-    } else if (token === "D") {
-      out += "(?:[1-9]|[12]\\d|3[01])";
-    } else if (token === "WW") {
-      out += "(?:0[1-9]|[1-4]\\d|5[0-3])";
-    } else if (token === "W") {
-      out += "(?:[1-9]|[1-4]\\d|5[0-3])";
-    }
-    last = match.index + token.length;
-  }
-  if (last < trimmed.length) out += escapeRegex2(trimmed.slice(last));
-  out += "$";
-  let re = null;
-  try {
-    re = new RegExp(out);
-  } catch {
-    re = null;
-  }
-  if (patternCache.size > 32) patternCache.clear();
-  patternCache.set(trimmed, re);
-  return re;
-}
 function periodicKind(node, settings = {}) {
   if (!node || typeof node !== "object") return null;
   if (node.kind && node.kind !== "page") return null;
@@ -6972,13 +6902,10 @@ function periodicKind(node, settings = {}) {
   const uid = typeof node.uid === "string" ? node.uid.trim() : "";
   if (DAILY_TITLE_RE.test(title) || DAILY_UID_RE3.test(uid)) return "day";
   if (title) {
-    const weekPattern = settings?.weekFormat ?? settings?.["compass-week-format"];
-    const weekRe = weekPattern ? patternToRegex(weekPattern) : null;
-    if (weekRe && weekRe.test(title) || DEFAULT_WEEK_RE.test(title)) return "week";
-    const monthPattern = settings?.monthFormat ?? settings?.["compass-month-format"];
-    const monthRe = monthPattern ? patternToRegex(monthPattern) : null;
-    if (monthRe && monthRe.test(title) || DEFAULT_MONTH_RE.test(title)) return "month";
-    if (YEAR_TITLE_RE2.test(title)) return "year";
+    const parsed = parsePeriodTitle(title, settings);
+    if (parsed?.kind === "week" || parsed?.kind === "month" || parsed?.kind === "year") {
+      return parsed.kind;
+    }
   }
   return null;
 }
@@ -7055,6 +6982,8 @@ function iconFor(node, settings = {}) {
   if (node.plexus === "drawing" || node.plexus === "region" || node.group === "drawing" || node.group === "region" || isDrawingLike(node)) {
     return "draw";
   }
+  if (node.task === "todo") return "square";
+  if (node.task === "done") return "tick";
   if (node.kind === "block") return "paragraph";
   if (typeKey && styles.types[typeKey]?.icon) {
     return styles.types[typeKey].icon;
@@ -7105,6 +7034,16 @@ function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {}) {
     const note = evidence.find((item) => item?.kind === "structural")?.note;
     if (note === "namespace") return "Namespace";
     if (note === "day") return "Adjacent daily note";
+    if (note === "nearest-prev-day") return node.label ? `${node.label} · nearest earlier day with notes` : "Nearest earlier day with notes";
+    if (note === "nearest-next-day") return node.label ? `${node.label} · nearest later day with notes` : "Nearest later day with notes";
+    if (note === "year-ago") return "Same day one year earlier";
+    if (note === "week-of-day") return "Week page for this day";
+    if (note === "month-of-day") return "Month page for this day";
+    if (note === "year-of-month") return "Year page for this month";
+    if (note === "day-in-week") return "Day with notes in this week";
+    if (note === "week-in-month") return "Week page in this month";
+    if (note === "day-in-month") return "Day with notes in this month";
+    if (note === "month-in-year") return "Month page in this year";
     if (note === "page") return "Page of block";
     if (note === "drawing on page") return "Drawing on this page";
     return "Parent block";
@@ -7897,12 +7836,12 @@ function createAdd(ctx) {
   let state = null;
   let saving = false;
   let handleDrag = null;
-  const pop = ctx.el("div", "compass-add-pop compass-zone-pop");
+  const pop = ctx.el("div", "compass-add-pop compass-zone-pop compass-panel");
   pop.hidden = true;
   pop.setAttribute("role", "dialog");
   pop.setAttribute("aria-label", "Add a relation");
   const head = ctx.el("div", "compass-add-head");
-  const titleEl = ctx.el("div", "compass-add-title compass-zone-title");
+  const titleEl = ctx.el("div", "compass-add-title compass-zone-title compass-panel-title");
   const closeBtn = ctx.button("compass-add-close", "×", "Close");
   head.append(titleEl, closeBtn);
   const sentenceRow = ctx.el("div", "compass-add-sentence-row");
@@ -7961,9 +7900,9 @@ function createAdd(ctx) {
   newWordRow.append(newWordInput, newWordSideSelect);
   const newWordError = ctx.el("div", "compass-add-new-error");
   newWordError.hidden = true;
-  const newWordActions = ctx.el("div", "compass-add-new-actions");
+  const newWordActions = ctx.el("div", "compass-add-new-actions compass-panel-actions");
   const newWordCancel = ctx.button("compass-add-new-cancel", "Cancel");
-  const newWordSubmit = ctx.button("compass-add-new-submit", "Add word");
+  const newWordSubmit = ctx.button("compass-add-new-submit compass-btn-primary", "Add word");
   newWordActions.append(newWordCancel, newWordSubmit);
   newWordBox.append(newWordRow, newWordError, newWordActions);
   wordsSec.append(chipsRow, wordTools, allWordsBox, newWordBox);
@@ -8002,8 +7941,8 @@ function createAdd(ctx) {
     afterSeg.append(btn);
   }
   afterSec.append(afterSeg);
-  const footer = ctx.el("div", "compass-add-footer");
-  const submitBtn = ctx.button("compass-add-submit", "Add");
+  const footer = ctx.el("div", "compass-add-footer compass-panel-actions");
+  const submitBtn = ctx.button("compass-add-submit compass-btn-primary", "Add");
   footer.append(submitBtn);
   pop.append(
     head,
@@ -8021,15 +7960,37 @@ function createAdd(ctx) {
     if (ctx.state.hood?.settings?.lists) return ctx.state.hood.settings;
     return modelSettings(ctx.state.settings?.model ?? {});
   }
-  function wordDescription(name) {
+  function wordMeta(name) {
     const wordsFeature = ctx.features?.get?.("words");
-    if (typeof wordsFeature?.describe !== "function") return "";
-    try {
-      const desc = wordsFeature.describe(name);
-      return typeof desc === "string" ? desc.trim() : "";
-    } catch {
-      return "";
+    if (typeof wordsFeature?.describe !== "function") {
+      return { name, label: "", description: "", partner: "", color: "" };
     }
+    try {
+      const info = wordsFeature.describe(name);
+      if (typeof info === "string") {
+        return { name, label: "", description: info.trim(), partner: "", color: "" };
+      }
+      if (info && typeof info === "object") {
+        return {
+          name: typeof info.name === "string" && info.name ? info.name : name,
+          label: typeof info.label === "string" ? info.label.trim() : "",
+          description: typeof info.description === "string" ? info.description.trim() : "",
+          partner: typeof info.partner === "string" ? info.partner.trim() : "",
+          color: typeof info.color === "string" ? info.color.trim() : ""
+        };
+      }
+    } catch {
+    }
+    return { name, label: "", description: "", partner: "", color: "" };
+  }
+  function wordTooltip(name, meta = wordMeta(name)) {
+    const parts = [];
+    if (meta.label && meta.label.toLowerCase() !== String(name ?? "").toLowerCase()) {
+      parts.push(`${name} (${meta.label})`);
+    }
+    if (meta.description) parts.push(meta.description);
+    if (meta.partner) parts.push(`Paired: ${meta.partner}`);
+    return parts.join(" · ");
   }
   function resolveAnchorPoint(anchor, side) {
     if (anchor && typeof anchor.getBoundingClientRect === "function") {
@@ -8115,8 +8076,15 @@ function createAdd(ctx) {
     const otherTitle = state.swapped ? endpointLabel(owner, "") : endpointLabel(target, "");
     ownerSpan.textContent = endpointLabel(owner, "Choose a page");
     ownerSpan.classList.toggle("compass-add-placeholder", !owner);
-    wordSpan.textContent = state.word || "Choose a word";
+    const activeMeta = state.word ? wordMeta(state.word) : null;
+    wordSpan.textContent = activeMeta?.label || state.word || "Choose a word";
     wordSpan.classList.toggle("compass-add-placeholder", !state.word);
+    const wordSide = activeChipSide() || (state.word ? sideOfWord(state.word, ontology) || "" : "");
+    if (wordSide) wordSpan.dataset.side = wordSide;
+    else delete wordSpan.dataset.side;
+    const wordTip = state.word ? wordTooltip(state.word, activeMeta) : "";
+    if (wordTip) wordSpan.title = wordTip;
+    else wordSpan.removeAttribute("title");
     targetSpan.textContent = endpointLabel(target, "Choose a page");
     targetSpan.classList.toggle("compass-add-placeholder", !target);
     const swap = swapPlan(state.word, ontology);
@@ -8183,13 +8151,15 @@ function createAdd(ctx) {
     allWordsBtn.hidden = false;
     allWordsBtn.setAttribute("aria-expanded", state.allWordsOpen ? "true" : "false");
     for (const item of words) {
-      const chip = ctx.button("compass-add-chip", item.name);
+      const meta = wordMeta(item.name);
+      const chip = ctx.button("compass-add-chip", meta.label || item.name);
       chip.dataset.word = item.name;
+      chip.dataset.side = chipSide;
       const active = state.word.toLowerCase() === item.name.toLowerCase();
       chip.setAttribute("aria-pressed", active ? "true" : "false");
       chip.classList.toggle("compass-add-chip-active", active);
-      const desc = wordDescription(item.name);
-      if (desc) chip.title = desc;
+      const tip = wordTooltip(item.name, meta);
+      if (tip) chip.title = tip;
       chipsRow.append(chip);
     }
   }
@@ -8213,15 +8183,16 @@ function createAdd(ctx) {
       wrap.append(ctx.el("div", "compass-add-word-group-label", group.label));
       const list = ctx.el("div", "compass-add-word-group-items");
       for (const item of group.words) {
-        const opt = ctx.button("compass-add-word-option", item.name);
+        const meta = wordMeta(item.name);
+        const opt = ctx.button("compass-add-word-option", meta.label || item.name);
         opt.dataset.word = item.name;
         opt.dataset.side = item.side;
         opt.setAttribute("role", "option");
         const active = state.word.toLowerCase() === item.name.toLowerCase();
         opt.setAttribute("aria-selected", active ? "true" : "false");
         opt.classList.toggle("compass-add-word-option-active", active);
-        const desc = wordDescription(item.name);
-        if (desc) opt.title = desc;
+        const tip = wordTooltip(item.name, meta);
+        if (tip) opt.title = tip;
         list.append(opt);
       }
       wrap.append(list);
@@ -8258,8 +8229,18 @@ function createAdd(ctx) {
       const found = rankTitles(titleCache, trimmed, 20);
       const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
       const canLink = linkableTitle(trimmed);
+      const rowNodes = found.map((row) => ({ uid: row.uid, kind: "page", title: row.title }));
+      const rowFacts = typeof ctx.facts === "function" ? ctx.facts(rowNodes) : null;
       for (const row of found) {
-        const item = ctx.button("compass-result", row.title);
+        const item = ctx.button("compass-result");
+        if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+          const info = ctx.typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+          const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+          if (typeof ctx.applyHue === "function") ctx.applyHue(ic, info.hue);
+          item.append(ic, ctx.el("span", "compass-result-title", row.title));
+        } else {
+          item.textContent = row.title;
+        }
         item.tabIndex = -1;
         item.dataset.action = "page";
         item.dataset.uid = row.uid;
@@ -8326,10 +8307,15 @@ function createAdd(ctx) {
       return;
     }
     const targetSide = state.side || newWordSideSelect.value || "south";
-    const settingId = SIDE_SETTING_ID2[targetSide];
-    const currentRaw = ctx.extensionAPI?.settings?.get?.(settingId) ?? ctx.state.settings?.model?.[targetSide === "north" ? "parent" : targetSide === "south" ? "child" : targetSide === "west" ? "friend" : "challenger"] ?? "";
-    const updated = appendWordToList(currentRaw, valid.name);
-    await ctx.saveSetting(settingId, updated);
+    const wordsFeature = ctx.features?.get?.("words");
+    if (typeof wordsFeature?.addWord === "function") {
+      await wordsFeature.addWord(valid.name, targetSide);
+    } else {
+      const settingId = SIDE_SETTING_ID2[targetSide];
+      const currentRaw = ctx.extensionAPI?.settings?.get?.(settingId) ?? ctx.state.settings?.model?.[targetSide === "north" ? "parent" : targetSide === "south" ? "child" : targetSide === "west" ? "friend" : "challenger"] ?? "";
+      const updated = appendWordToList(currentRaw, valid.name);
+      await ctx.saveSetting(settingId, updated);
+    }
     if (!state) return;
     state.newWordOpen = false;
     state.newWordError = "";
@@ -8843,6 +8829,7 @@ function createAdd(ctx) {
         if (s && SIDE_LABELS2[s]) hint.textContent = SIDE_LABELS2[s];
       }
       const line = ctx.svg("path", "compass-handle-line");
+      line.dataset.side = handleDrag.side;
       ctx.dom.edgeLayer.append(line);
       handleDrag.lineEl = line;
     }
@@ -8852,6 +8839,7 @@ function createAdd(ctx) {
     const worldPt = ctx.clientToWorld(event.clientX, event.clientY);
     handleDrag.lineEl?.setAttribute("d", `M${anchor.x},${anchor.y} L${worldPt.x},${worldPt.y}`);
     const hoveredSide = sideAt(worldPt, geometry.center, geometry.flip === true);
+    if (handleDrag.lineEl) handleDrag.lineEl.dataset.side = hoveredSide || handleDrag.side;
     for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
       hint.classList.toggle("compass-hint-hot", hint.dataset.side === hoveredSide);
     }
@@ -10447,20 +10435,23 @@ function createCalendar(ctx) {
       pinRow.hidden = pinRow.childElementCount === 0;
       return;
     }
-    const btn = ctx.button("compass-calendar-btn", "", "Calendar");
+    const btn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-calendar-btn", "calendar", "Calendar") : (() => {
+      const b = ctx.button("compass-calendar-btn", "", "Calendar");
+      const icon = ctx.el("span", "bp3-icon bp3-icon-calendar");
+      icon.setAttribute("aria-hidden", "true");
+      b.append(icon);
+      return b;
+    })();
     btn.title = "Calendar (Alt+C)";
     btn.setAttribute("aria-label", "Calendar");
     btn.setAttribute("aria-haspopup", "dialog");
     btn.setAttribute("aria-expanded", isOpen() ? "true" : "false");
-    const icon = ctx.el("span", "bp3-icon bp3-icon-calendar");
-    icon.setAttribute("aria-hidden", "true");
-    btn.append(icon);
     triggerBtn = btn;
     pinRow.prepend(btn);
     pinRow.hidden = false;
   }
   if (hasDom) {
-    popover = ctx.el("div", "compass-calendar-pop");
+    popover = ctx.el("div", "compass-calendar-pop compass-panel");
     popover.hidden = true;
     popover.setAttribute("role", "dialog");
     popover.setAttribute("aria-label", "Calendar");
@@ -11924,15 +11915,7 @@ function createMindMap(ctx) {
 }
 
 // src/model/facets.js
-var FACET_PALETTE = Object.freeze([
-  "#2563eb",
-  "#16a34a",
-  "#d97706",
-  "#9333ea",
-  "#dc2626",
-  "#0891b2",
-  "#db2777"
-]);
+var FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
 var VALID_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "role", "kind", "rule"]);
 var AUTO_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "kind"]);
 var VALID_LAYOUTS = /* @__PURE__ */ new Set(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
@@ -11943,8 +11926,8 @@ var RULE_OPS = /* @__PURE__ */ new Set(["exists", "missing", "is", "is-not", "co
 var VALUE_OPS = /* @__PURE__ */ new Set(["is", "is-not", "contains", "not-contains"]);
 var RESERVED_CATEGORY_IDS = /* @__PURE__ */ new Set(["unassigned", "conflicting"]);
 var ID_PATTERN = /^[a-z0-9-]+$/;
-var SAFE_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|[a-zA-Z]{3,32}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
-var STATUS_NEUTRAL_COLOR = "#64748b";
+var LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
+var STATUS_NEUTRAL_COLOR = "grey";
 var BUILTIN_PRESETS = Object.freeze([
   Object.freeze({
     id: "roles",
@@ -12078,10 +12061,12 @@ function validateCategory(rawCat, index, source, seenIds, errors) {
   let color = FACET_PALETTE[index % FACET_PALETTE.length];
   if (rawCat.color !== void 0 && rawCat.color !== null && String(rawCat.color).trim() !== "") {
     const trimmedColor = typeof rawCat.color === "string" ? rawCat.color.trim() : "";
-    if (!SAFE_COLOR_PATTERN.test(trimmedColor)) {
-      errors.push(`Category ${num2} has an invalid color.`);
-    } else {
+    if (isHue(trimmedColor)) {
+      color = trimmedColor.toLowerCase();
+    } else if (LEGACY_COLOR_PATTERN.test(trimmedColor)) {
       color = trimmedColor;
+    } else {
+      errors.push(`Category ${num2} has an invalid color.`);
     }
   }
   if (source === "rule") {
@@ -13710,7 +13695,10 @@ function createFacets(ctx) {
       regEl.dataset.paint = "region";
       regEl.dataset.region = reg.id;
       if (reg.status) regEl.dataset.status = reg.status;
-      else if (reg.color) regEl.style.setProperty("--compass-facet-color", reg.color);
+      else if (reg.color) {
+        const cssColor = isHue(reg.color) ? `var(--compass-hue-${reg.color.toLowerCase()})` : reg.color;
+        regEl.style.setProperty("--compass-facet-color", cssColor);
+      }
       const labelEl = ctx.el("div", "compass-region-label");
       const nameSpan = ctx.el("span", "compass-region-name", reg.label);
       const countSpan = ctx.el("span", "compass-region-count", String(reg.count));
@@ -21082,18 +21070,18 @@ function createWords(ctx) {
   let assignOpen = false;
   let assignUid = null;
   let assignWords = [];
-  const panel = ctx.el("div", "compass-words-panel");
+  const panel = ctx.el("div", "compass-words-panel compass-panel");
   panel.hidden = true;
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "Relation words");
   const head = ctx.el("div", "compass-words-head");
   const titleWrap = ctx.el("div", "compass-words-head-left");
-  const titleEl = ctx.el("h2", "compass-words-title", "Relation words");
+  const titleEl = ctx.el("h2", "compass-words-title compass-panel-title", "Relation words");
   const scanStatusEl = ctx.el("span", "compass-words-scan-status", "Not scanned");
   scanStatusEl.setAttribute("aria-live", "polite");
   titleWrap.append(titleEl, scanStatusEl);
-  const headActions = ctx.el("div", "compass-words-head-actions");
-  const scanBtn = ctx.button("compass-words-scan", "Scan graph", "Scan graph for attribute usage");
+  const headActions = ctx.el("div", "compass-words-head-actions compass-panel-actions");
+  const scanBtn = ctx.button("compass-words-scan compass-btn-primary", "Scan graph", "Scan graph for attribute usage");
   const cancelScanBtn = ctx.button("compass-words-scan-cancel", "Cancel", "Cancel scan");
   cancelScanBtn.hidden = true;
   const addToggleBtn = ctx.button("compass-words-add-btn", "Add word", "Add a relation word");
@@ -21133,7 +21121,7 @@ function createWords(ctx) {
     addSideSelect.append(opt);
   }
   addSideSelect.value = "friends";
-  const addSubmitBtn = ctx.button("compass-words-add-submit", "Add", "Add word");
+  const addSubmitBtn = ctx.button("compass-words-add-submit compass-btn-primary", "Add", "Add word");
   const addCancelBtn = ctx.button("compass-words-add-cancel", "Cancel", "Cancel adding word");
   const addErrorEl = ctx.el("span", "compass-words-add-error");
   addErrorEl.hidden = true;
@@ -21160,12 +21148,12 @@ function createWords(ctx) {
   tableWrap.append(table, emptyEl);
   panel.append(head, controls, addRow, tableWrap);
   ctx.lifecycle.node(panel, ctx.dom.root);
-  const assignPop = ctx.el("div", "compass-words-assign-pop");
+  const assignPop = ctx.el("div", "compass-words-assign-pop compass-panel");
   assignPop.hidden = true;
   assignPop.setAttribute("role", "dialog");
   assignPop.setAttribute("aria-label", "Assign side");
   const assignHead = ctx.el("div", "compass-words-assign-head");
-  const assignTitle = ctx.el("span", "compass-words-assign-title", "Assign side");
+  const assignTitle = ctx.el("span", "compass-words-assign-title compass-panel-title", "Assign side");
   const assignCloseBtn = ctx.button("compass-words-assign-close", "×", "Close assign side");
   assignHead.append(assignTitle, assignCloseBtn);
   const assignBody = ctx.el("div", "compass-words-assign-body");
@@ -21408,7 +21396,8 @@ function createWords(ctx) {
         `Details for ${word.name}`
       );
       toggleBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
-      const chevron = ctx.el("span", "compass-words-chevron", isExpanded ? "▾" : "▸");
+      const chevronIcon = isExpanded ? "chevron-down" : "chevron-right";
+      const chevron = typeof ctx.iconSpan === "function" ? ctx.iconSpan(chevronIcon, "compass-words-chevron") : ctx.el("span", `bp3-icon bp3-icon-${chevronIcon} compass-words-chevron`);
       chevron.setAttribute("aria-hidden", "true");
       const nameSpan = ctx.el("span", "compass-words-name", word.name);
       nameSpan.title = word.name;
@@ -21590,6 +21579,20 @@ function createWords(ctx) {
     expandedWordKey = null;
     highlightedWord = null;
     closeAddRow();
+  }
+  const ZONE_TO_SIDE = Object.freeze({
+    north: "parents",
+    south: "children",
+    west: "friends",
+    east: "challengers"
+  });
+  async function addWord(name, side) {
+    const clean = cleanWordName(name);
+    if (!clean) return false;
+    const mapped = ZONE_TO_SIDE[side] ?? side;
+    if (!SIDES.includes(mapped)) return false;
+    await assignWord(clean, mapped, { announce: false });
+    return true;
   }
   function describe2(name) {
     const key = keyOf3(name);
@@ -21923,6 +21926,7 @@ function createWords(ctx) {
     close,
     isOpen: () => panelOpen,
     describe: describe2,
+    addWord,
     commands,
     nodeMenu,
     evidenceActions,
@@ -22343,7 +22347,7 @@ function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
       if (text != null) node.textContent = text;
       return node;
     };
-    const picker = el2("div", "compass-word-picker");
+    const picker = el2("div", "compass-word-picker compass-panel");
     picker.setAttribute("role", "dialog");
     picker.setAttribute("aria-label", "Insert relation word");
     sampleBodyTheme(picker);
@@ -23625,12 +23629,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
     const info = typeInfo(hood.center, factMap);
     const isTask = hood.center.task === "todo" || hood.center.task === "done";
-    const chipIcon = isTask ? hood.center.task === "done" ? "tick" : "square" : info.icon;
     const head = el("div", "compass-center-head");
     const chip = el("span", "compass-type-chip");
     applyHue(chip, info.hue);
     chip.append(
-      iconSpan(chipIcon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
+      iconSpan(info.icon, isTask ? "compass-type-icon compass-task-icon" : "compass-type-icon"),
       el("span", "compass-type-name", centerTypeName(hood.center, info))
     );
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
@@ -24249,8 +24252,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const info = typeInfo(node, factMap);
         applyHue(element, info.hue);
         const isTask = node.task === "todo" || node.task === "done";
-        const iconName = isTask ? node.task === "done" ? "tick" : "square" : info.icon;
-        const iconEl = iconSpan(iconName, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
+        const iconEl = iconSpan(info.icon, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
         const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
         element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {
@@ -24473,6 +24475,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
       group.dataset.side = edgeSideFor(node);
+      if (node.style === "typed") {
+        const primaryAttr = node.evidence?.find?.((item) => item?.kind === "typed")?.attribute;
+        const wordColor = primaryAttr ? features.get("words")?.describe?.(primaryAttr)?.color : "";
+        if (isHue(wordColor)) group.dataset.wordHue = wordColor.toLowerCase();
+      }
       const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
       if (tip) group.dataset.tip = tip;
       if (sourceUid) group.dataset.source = sourceUid;

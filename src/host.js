@@ -1,5 +1,5 @@
 import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity, singleRefTarget } from "./model/attrs.js";
-import { CROSS_QUERY, ZONE_ATTR, linkableTitle, planAttributeWrite } from "./model/batch7.js";
+import { CROSS_QUERY, linkableTitle, planAttributeWrite } from "./model/batch7.js";
 import { nearestWithContent, parseDayUid, shiftDayUid, yearAgoUid } from "./model/calendar.js";
 import { isReadOnlyAttribute, typedParentUids } from "./model/neighborhood.js";
 import { daysOfPeriod, monthsOfYear, parsePeriodTitle, periodsOfDay, weeksOfMonth } from "./model/periodic.js";
@@ -2157,12 +2157,6 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     return run;
   }
 
-  function writeZoneAttribute({ centerUid, zone, title } = {}) {
-    const attribute = ZONE_ATTR[zone];
-    if (!attribute) return Promise.resolve({ ok: false, reason: "zone" });
-    return writeAttribute({ centerUid, attribute, title });
-  }
-
   function drawingRows(centreUid, refUids) {
     const api = currentApi()?.data;
     if (!api?.q) return [];
@@ -2633,7 +2627,6 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     crossRows,
     findDrawingBlock,
     writeAttribute,
-    writeZoneAttribute,
     drawingRows,
     entity,
     pageByTitle: findPageByTitle,

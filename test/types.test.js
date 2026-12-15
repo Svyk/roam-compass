@@ -3,6 +3,7 @@ import test from "node:test";
 
 import {
   DEFAULT_TYPE_STYLES_JSON,
+  HUES,
   TYPE_HUES,
   TYPE_ICONS,
   edgeSideFor,
@@ -10,9 +11,11 @@ import {
   hashHue,
   hueFor,
   iconFor,
+  isHue,
   parseTypeStyles,
   periodicKind,
 } from "../src/model/types.js";
+import { WORD_COLORS } from "../src/model/words.js";
 
 const BANNED_ICONS = [
   "target",
@@ -184,4 +187,43 @@ test("edgeTooltipText formats typed, plain link, mention, structural, and siblin
     ),
     "Sibling via Programs",
   );
+  assert.equal(
+    edgeTooltipText({
+      title: "March 12th, 2026",
+      style: "structural",
+      label: "6 days earlier",
+      evidence: [{ kind: "structural", note: "nearest-prev-day" }],
+    }),
+    "6 days earlier · nearest earlier day with notes",
+  );
+  assert.equal(
+    edgeTooltipText({
+      title: "2026-W12",
+      style: "structural",
+      label: "Week",
+      evidence: [{ kind: "structural", note: "week-of-day" }],
+    }),
+    "Week page for this day",
+  );
+  assert.equal(
+    edgeTooltipText({
+      title: "March 18th, 2025",
+      style: "structural",
+      label: "A year ago",
+      evidence: [{ kind: "structural", note: "year-ago" }],
+    }),
+    "Same day one year earlier",
+  );
+});
+
+test("HUES is shared across types and words, task nodes map to checkbox icons, and periodicKind uses parsePeriodTitle", () => {
+  assert.equal(TYPE_HUES, HUES);
+  assert.equal(WORD_COLORS, HUES);
+  assert.equal(isHue("teal"), true);
+  assert.equal(isHue("magenta"), false);
+  assert.equal(iconFor({ uid: "b-todo", kind: "block", title: "Send sketch", task: "todo" }), "square");
+  assert.equal(iconFor({ uid: "b-done", kind: "block", title: "Draft outline", task: "done" }), "tick");
+  // parsePeriodTitle rejects out-of-range week 53 in a 52-week year (2025).
+  assert.equal(periodicKind({ uid: "w-bad", kind: "page", title: "2025-W53" }), null);
+  assert.equal(periodicKind({ uid: "w-ok", kind: "page", title: "2026-W53" }), "week");
 });

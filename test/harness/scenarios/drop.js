@@ -97,7 +97,7 @@ export const SCENARIOS = {
       "dropping block centers that block",
     );
     h.equal(h.calls("move").length, 0, "drop performs no move writes");
-    h.equal(h.calls("writeZoneAttribute").length, 0, "drop performs no attribute writes");
+    h.equal(h.calls("writeAttribute").length, 0, "drop performs no attribute writes");
     h.equal(h.calls("applyPlan").length, 0, "drop performs no applyPlan writes");
 
     // 3. Drag starting on .window-headers shows no hint and does not prevent dragover.

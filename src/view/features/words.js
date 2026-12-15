@@ -111,20 +111,20 @@ export function createWords(ctx) {
   let assignWords = [];
 
   // ---- Main Relation words panel ----
-  const panel = ctx.el("div", "compass-words-panel");
+  const panel = ctx.el("div", "compass-words-panel compass-panel");
   panel.hidden = true;
   panel.setAttribute("role", "dialog");
   panel.setAttribute("aria-label", "Relation words");
 
   const head = ctx.el("div", "compass-words-head");
   const titleWrap = ctx.el("div", "compass-words-head-left");
-  const titleEl = ctx.el("h2", "compass-words-title", "Relation words");
+  const titleEl = ctx.el("h2", "compass-words-title compass-panel-title", "Relation words");
   const scanStatusEl = ctx.el("span", "compass-words-scan-status", "Not scanned");
   scanStatusEl.setAttribute("aria-live", "polite");
   titleWrap.append(titleEl, scanStatusEl);
 
-  const headActions = ctx.el("div", "compass-words-head-actions");
-  const scanBtn = ctx.button("compass-words-scan", "Scan graph", "Scan graph for attribute usage");
+  const headActions = ctx.el("div", "compass-words-head-actions compass-panel-actions");
+  const scanBtn = ctx.button("compass-words-scan compass-btn-primary", "Scan graph", "Scan graph for attribute usage");
   const cancelScanBtn = ctx.button("compass-words-scan-cancel", "Cancel", "Cancel scan");
   cancelScanBtn.hidden = true;
   const addToggleBtn = ctx.button("compass-words-add-btn", "Add word", "Add a relation word");
@@ -168,7 +168,7 @@ export function createWords(ctx) {
     addSideSelect.append(opt);
   }
   addSideSelect.value = "friends";
-  const addSubmitBtn = ctx.button("compass-words-add-submit", "Add", "Add word");
+  const addSubmitBtn = ctx.button("compass-words-add-submit compass-btn-primary", "Add", "Add word");
   const addCancelBtn = ctx.button("compass-words-add-cancel", "Cancel", "Cancel adding word");
   const addErrorEl = ctx.el("span", "compass-words-add-error");
   addErrorEl.hidden = true;
@@ -199,12 +199,12 @@ export function createWords(ctx) {
   ctx.lifecycle.node(panel, ctx.dom.root);
 
   // ---- Inline assign popover (from nodeMenu / Why is this here?) ----
-  const assignPop = ctx.el("div", "compass-words-assign-pop");
+  const assignPop = ctx.el("div", "compass-words-assign-pop compass-panel");
   assignPop.hidden = true;
   assignPop.setAttribute("role", "dialog");
   assignPop.setAttribute("aria-label", "Assign side");
   const assignHead = ctx.el("div", "compass-words-assign-head");
-  const assignTitle = ctx.el("span", "compass-words-assign-title", "Assign side");
+  const assignTitle = ctx.el("span", "compass-words-assign-title compass-panel-title", "Assign side");
   const assignCloseBtn = ctx.button("compass-words-assign-close", "×", "Close assign side");
   assignHead.append(assignTitle, assignCloseBtn);
   const assignBody = ctx.el("div", "compass-words-assign-body");
@@ -486,7 +486,10 @@ export function createWords(ctx) {
         `Details for ${word.name}`,
       );
       toggleBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
-      const chevron = ctx.el("span", "compass-words-chevron", isExpanded ? "▾" : "▸");
+      const chevronIcon = isExpanded ? "chevron-down" : "chevron-right";
+      const chevron = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(chevronIcon, "compass-words-chevron")
+        : ctx.el("span", `bp3-icon bp3-icon-${chevronIcon} compass-words-chevron`);
       chevron.setAttribute("aria-hidden", "true");
       const nameSpan = ctx.el("span", "compass-words-name", word.name);
       nameSpan.title = word.name;
@@ -687,6 +690,22 @@ export function createWords(ctx) {
     expandedWordKey = null;
     highlightedWord = null;
     closeAddRow();
+  }
+
+  const ZONE_TO_SIDE = Object.freeze({
+    north: "parents",
+    south: "children",
+    west: "friends",
+    east: "challengers",
+  });
+
+  async function addWord(name, side) {
+    const clean = cleanWordName(name);
+    if (!clean) return false;
+    const mapped = ZONE_TO_SIDE[side] ?? side;
+    if (!SIDES.includes(mapped)) return false;
+    await assignWord(clean, mapped, { announce: false });
+    return true;
   }
 
   function describe(name) {
@@ -1052,6 +1071,7 @@ export function createWords(ctx) {
     close,
     isOpen: () => panelOpen,
     describe,
+    addWord,
     commands,
     nodeMenu,
     evidenceActions,
