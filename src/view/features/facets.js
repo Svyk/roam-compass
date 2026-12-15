@@ -370,10 +370,10 @@ export function createFacets(ctx) {
     backdrop.setAttribute("aria-modal", "true");
     backdrop.setAttribute("aria-label", "Facets presets");
 
-    dialogEl = ctx.el("div", "compass-facets-dialog");
+    dialogEl = ctx.el("div", "compass-facets-dialog compass-panel");
 
     const head = ctx.el("div", "compass-facets-dialog-head");
-    const title = ctx.el("h2", "compass-facets-dialog-title", "Facets presets");
+    const title = ctx.el("h2", "compass-facets-dialog-title compass-panel-title", "Facets presets");
     const closeBtn = ctx.button("compass-facets-dialog-close", "×", "Close preset editor");
     head.append(title, closeBtn);
 
@@ -394,8 +394,8 @@ export function createFacets(ctx) {
     errorsEl = ctx.el("ul", "compass-facets-errors");
     errorsEl.hidden = true;
 
-    const actionRow = ctx.el("div", "compass-facets-editor-actions");
-    const saveBtn = ctx.button("compass-facets-save", "Save");
+    const actionRow = ctx.el("div", "compass-facets-editor-actions compass-panel-actions");
+    const saveBtn = ctx.button("compass-facets-save compass-btn-primary", "Save");
     const cancelBtn = ctx.button("compass-facets-cancel", "Cancel");
     const copyBtn = ctx.button("compass-facets-copy", "Copy JSON");
     const importBtn = ctx.button("compass-facets-import", "Import");
@@ -498,7 +498,7 @@ export function createFacets(ctx) {
     jsonArea?.focus({ preventScroll: true });
   }
 
-  function buildCenterCard(hood, box) {
+  function buildCenterCard(hood, box, factMap = null) {
     const element = ctx.el("div", "compass-node compass-node-center");
     element.dataset.uid = hood.center.uid;
     element.dataset.key = `center:${hood.center.uid}`;
@@ -511,11 +511,39 @@ export function createFacets(ctx) {
     element.title = hood.center.title;
     element.style?.setProperty?.("--compass-head-h", `${box.h}px`);
 
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(hood.center, factMap) : { icon: "document", hue: null, type: "" };
+    const typeLabel = typeof ctx.centerTypeName === "function"
+      ? ctx.centerTypeName(hood.center, info)
+      : (info.type || (hood.center.kind === "block" ? "Block" : "Page"));
     const head = ctx.el("div", "compass-center-head");
-    const kind = ctx.el("span", "compass-kind", hood.center.kind === "block" ? "Block" : "Page");
+    const chip = ctx.el("span", "compass-type-chip");
+    ctx.applyHue?.(chip, info.hue);
+    if (typeof ctx.iconSpan === "function") chip.append(ctx.iconSpan(info.icon, "compass-type-icon"));
+    chip.append(ctx.el("span", "compass-type-name", typeLabel));
     const title = fillLabel(ctx.el("span", "compass-node-title"), hood.center.title, hood.center.parts);
-    head.append(kind, title);
+    head.append(chip, title);
     element.append(head);
+
+    if (typeof ctx.iconButton === "function") {
+      const actions = ctx.el("div", "compass-center-actions");
+      const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+      peekBtn.hidden = !ctx.features?.get?.("peek");
+      peekBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.features?.get?.("peek")?.open?.(hood.center);
+      });
+      const outlineBtn = ctx.iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+      outlineBtn.setAttribute("aria-pressed", ctx.state?.settings?.outline ? "true" : "false");
+      outlineBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void ctx.toggleOutline?.();
+      });
+      actions.append(peekBtn, outlineBtn);
+      element.append(actions);
+    }
+
     placeBox(element, box);
     return element;
   }
@@ -679,8 +707,9 @@ export function createFacets(ctx) {
     const hiddenByLenses = ctx?.features?.get?.("lenses")?.hiddenFor?.(neighbors);
     const drawnNodes = [];
 
-    layer.append(buildCenterCard(hood, geo.center));
+    layer.append(buildCenterCard(hood, geo.center, factsMap));
 
+    const showLabels = settings?.labels !== false;
     for (const item of geo.items) {
       const node = nodeByUid.get(item.uid);
       if (!node) continue;
@@ -699,7 +728,12 @@ export function createFacets(ctx) {
         cardEl.classList.add("compass-fade");
       }
 
-      const hasAlias = typeof node.alias === "string" && node.alias.length > 0;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo(node, factsMap);
+        ctx.applyHue?.(cardEl, info.hue);
+        cardEl.append(ctx.iconSpan(info.icon, "compass-node-icon"));
+      }
+      const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
       const visibleTitle = hasAlias ? node.alias : node.title;
       cardEl.append(fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node.parts));
 

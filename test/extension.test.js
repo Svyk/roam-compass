@@ -43,6 +43,8 @@ const SETTING_IDS = [
   "compass-mindmap-direction",
   "compass-mindmap-generations",
   "compass-wander-seconds",
+  "compass-labels",
+  "compass-hover-dim",
 ];
 
 const SWITCH_IDS = [
@@ -65,6 +67,7 @@ const SWITCH_IDS = [
   "compass-pin-today",
   "compass-pin-week",
   "compass-pin-month",
+  "compass-labels",
 ];
 
 const SELECT_ITEMS = {
@@ -72,6 +75,7 @@ const SELECT_ITEMS = {
   "compass-view": ["compass", "mindmap", "facets"],
   "compass-week-start": ["monday", "sunday"],
   "compass-mindmap-direction": ["right", "left", "balanced"],
+  "compass-hover-dim": ["always", "alt", "never"],
 };
 
 function versionHost() {
@@ -234,7 +238,10 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
     assert.equal(api.settings.get("compass-pin-today"), true);
     assert.equal(api.settings.get("compass-mindmap-generations"), "2");
     assert.equal(api.settings.get("compass-wander-seconds"), "6");
-    assert.equal(api.panel.settings.length, 37);
+    assert.equal(api.settings.get("compass-labels"), true);
+    assert.equal(api.settings.get("compass-hover-dim"), "always");
+    assert.equal(api.settings.get("compass-type-styles"), '{"version":1,"types":{}}');
+    assert.equal(api.panel.settings.length, 39);
     assert.deepEqual(api.panel.settings.map((row) => row.id), SETTING_IDS);
     const pairSentence = "Write `Name|Partner` to pair two fields so each end gets its own word.";
     for (const id of ["compass-north", "compass-south", "compass-previous", "compass-next"]) {

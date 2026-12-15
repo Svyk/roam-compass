@@ -4,15 +4,31 @@ export function createZen(ctx) {
   let zenBtn = null;
   let fullBtn = null;
 
+  function stepZoom(factor) {
+    if (typeof ctx?.setCamera !== "function") return;
+    const zoom = ctx.state?.zoom || 1;
+    const panX = ctx.state?.panX || 0;
+    const panY = ctx.state?.panY || 0;
+    const nextZoom = typeof ctx.clamp === "function"
+      ? ctx.clamp(zoom * factor, 0.25, 2.5)
+      : Math.max(0.25, Math.min(2.5, zoom * factor));
+    const scale = nextZoom / zoom;
+    ctx.setCamera({ zoom: nextZoom, panX: panX * scale, panY: panY * scale }, true);
+  }
+
   if (ctx?.el && ctx?.button && ctx?.lifecycle && ctx?.dom?.stage) {
     const cluster = ctx.el("div", "compass-corner");
+    const zoomOutBtn = ctx.button("compass-corner-btn compass-corner-zoom-out", "−", "Zoom out");
+    const zoomInBtn = ctx.button("compass-corner-btn compass-corner-zoom-in", "+", "Zoom in");
     const fitBtn = ctx.button("compass-corner-btn compass-corner-fit", "Fit", "Fit to screen");
+    const sep = ctx.el("span", "compass-corner-sep");
+    sep.setAttribute("aria-hidden", "true");
     zenBtn = ctx.button("compass-corner-btn compass-corner-zen", "Zen", "Toggle Zen mode");
     zenBtn.setAttribute("aria-pressed", "false");
     fullBtn = ctx.button("compass-corner-btn compass-corner-full", "Full", "Toggle fullscreen");
     fullBtn.setAttribute("aria-pressed", "false");
 
-    cluster.append(fitBtn, zenBtn, fullBtn);
+    cluster.append(zoomOutBtn, zoomInBtn, fitBtn, sep, zenBtn, fullBtn);
     ctx.lifecycle.node(cluster, ctx.dom.stage);
 
     ctx.lifecycle.event(cluster, "pointerdown", (event) => {
@@ -23,6 +39,12 @@ export function createZen(ctx) {
     });
     ctx.lifecycle.event(cluster, "dblclick", (event) => {
       event.stopPropagation();
+    });
+    ctx.lifecycle.event(zoomOutBtn, "click", () => {
+      stepZoom(1 / 1.2);
+    });
+    ctx.lifecycle.event(zoomInBtn, "click", () => {
+      stepZoom(1.2);
     });
     ctx.lifecycle.event(fitBtn, "click", () => {
       ctx?.fit?.(true);

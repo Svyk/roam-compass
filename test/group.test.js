@@ -364,6 +364,7 @@ test("createLayoutOptions manages commands, toggles, grouping, unfolded menu/nav
   assert.deepEqual(
     layoutFeat.commands().map((c) => [c.id, c.title]),
     [
+      ["layout-open", "Layout options"],
       ["layout-group", "Toggle grouping by type"],
       ["layout-expanded", "Toggle expanded view"],
       ["layout-flip", "Flip East–West"],

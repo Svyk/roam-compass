@@ -301,13 +301,13 @@ export function createExport(ctx) {
     let labelsMode = "visible";
     let currentMarkdown = "";
 
-    const dialog = el("div", "compass-export-dialog compass-export-dialog-outline");
+    const dialog = el("div", "compass-export-dialog compass-export-dialog-outline compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Export outline as Markdown");
 
     const head = el("div", "compass-export-head");
-    head.append(el("h2", "compass-export-title", "Export outline as Markdown"));
+    head.append(el("h2", "compass-export-title compass-panel-title", "Export outline as Markdown"));
 
     const controls = el("div", "compass-export-controls");
     const labelGroup = el("div", "compass-export-group");
@@ -344,8 +344,8 @@ export function createExport(ctx) {
     const warningsEl = el("ul", "compass-export-warnings");
     warningsEl.hidden = true;
 
-    const actions = el("div", "compass-export-actions");
-    const copyBtn = button("compass-export-primary compass-export-copy-md", "Copy Markdown");
+    const actions = el("div", "compass-export-actions compass-panel-actions");
+    const copyBtn = button("compass-export-primary compass-btn-primary compass-export-copy-md", "Copy Markdown");
     const saveBtn = button("compass-export-save-md", "Save .md");
     const closeBtn = button("compass-export-close", "Close");
 
@@ -624,13 +624,13 @@ export function createExport(ctx) {
     let currentBlob = null;
     let lastPlanWarnings = [];
 
-    const dialog = el("div", "compass-export-dialog compass-export-dialog-image");
+    const dialog = el("div", "compass-export-dialog compass-export-dialog-image compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Export image");
 
     const head = el("div", "compass-export-head");
-    head.append(el("h2", "compass-export-title", "Export image"));
+    head.append(el("h2", "compass-export-title compass-panel-title", "Export image"));
     const metaEl = el("span", "compass-export-meta", "");
     head.append(metaEl);
 
@@ -694,8 +694,8 @@ export function createExport(ctx) {
     const warningsEl = el("ul", "compass-export-warnings");
     warningsEl.hidden = true;
 
-    const actions = el("div", "compass-export-actions");
-    const copyBtn = button("compass-export-primary compass-export-copy-png", "Copy PNG");
+    const actions = el("div", "compass-export-actions compass-panel-actions");
+    const copyBtn = button("compass-export-primary compass-btn-primary compass-export-copy-png", "Copy PNG");
     const saveBtn = button("compass-export-save-png", "Save PNG");
     const closeBtn = button("compass-export-close", "Close");
     copyBtn.disabled = true;

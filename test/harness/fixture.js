@@ -859,11 +859,20 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
   const watchMap = new Map();
 
   let cachedIndex = null;
+  let cachedPagesRef = null;
+  let cachedPagesLen = -1;
   const invalidate = () => {
     cachedIndex = null;
+    cachedPagesRef = null;
+    cachedPagesLen = -1;
   };
   const getIndex = () => {
-    if (!cachedIndex) cachedIndex = buildGraphIndex(graph, harcs);
+    const pages = graph?.pages;
+    if (!cachedIndex || cachedPagesRef !== pages || cachedPagesLen !== (pages?.length ?? 0)) {
+      cachedIndex = buildGraphIndex(graph, harcs);
+      cachedPagesRef = pages;
+      cachedPagesLen = pages?.length ?? 0;
+    }
     return cachedIndex;
   };
   if (graph?._watchers instanceof Set) {

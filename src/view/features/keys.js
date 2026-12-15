@@ -88,8 +88,10 @@ export function createKeys(ctx) {
     ctx.lifecycle.node(pill, ctx.dom.stage);
 
     if (typeof ctx.addBarButton === "function") {
-      helpBarBtn = ctx.button("compass-help-btn", "?", "How Compass works (Alt+?)");
-      ctx.addBarButton(helpBarBtn);
+      helpBarBtn = typeof ctx.iconButton === "function"
+        ? ctx.iconButton("compass-help-btn", "help", "How Compass works (Alt+?)")
+        : ctx.button("compass-help-btn", "?", "How Compass works (Alt+?)");
+      ctx.addBarButton(helpBarBtn, "end");
       ctx.lifecycle.event(helpBarBtn, "click", () => {
         if (helpOpen) closeHelp();
         else help();
@@ -99,13 +101,13 @@ export function createKeys(ctx) {
 
     helpBackdrop = ctx.el("div", "compass-help-backdrop");
     helpBackdrop.hidden = true;
-    const panel = ctx.el("div", "compass-help");
+    const panel = ctx.el("div", "compass-help compass-panel");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-label", "How Compass works");
 
     const head = ctx.el("div", "compass-help-head");
-    const title = ctx.el("h2", "compass-help-title", "How Compass works");
+    const title = ctx.el("h2", "compass-help-title compass-panel-title", "How Compass works");
     closeHelpBtn = ctx.button("compass-help-close", "×", "Close guide");
     head.append(title, closeHelpBtn);
 

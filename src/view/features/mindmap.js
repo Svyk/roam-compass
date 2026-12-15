@@ -9,6 +9,7 @@ import {
   treeOutline,
 } from "../../model/mindmap.js";
 import { buildNeighborhood, plexusRegionLabels } from "../../model/neighborhood.js";
+import { edgeSideFor } from "../../model/types.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
 
@@ -169,7 +170,7 @@ export function createMindMap(ctx) {
     clearLayer();
   }
 
-  function renderRootNode(center, box) {
+  function renderRootNode(center, box, factMap) {
     const key = center.uid;
     let element = itemEls.get(key);
     if (!element) {
@@ -189,19 +190,47 @@ export function createMindMap(ctx) {
     element.setAttribute("aria-label", `Center: ${center.title}`);
     element.style?.setProperty?.("--compass-head-h", `${box.h}px`);
 
-    const sig = `center|${center.kind}|${center.title}|${JSON.stringify(center.parts ?? null)}`;
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(center, factMap) : { icon: "document", hue: null, type: "" };
+    const typeLabel = typeof ctx.centerTypeName === "function"
+      ? ctx.centerTypeName(center, info)
+      : (info.type || (center.kind === "block" ? "Block" : "Page"));
+    const hasPeek = Boolean(ctx.features?.get?.("peek"));
+    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const head = ctx.el("div", "compass-center-head");
-      const kind = ctx.el("span", "compass-kind", center.kind === "block" ? "Block" : "Page");
+      const chip = ctx.el("span", "compass-type-chip");
+      ctx.applyHue?.(chip, info.hue);
+      if (typeof ctx.iconSpan === "function") chip.append(ctx.iconSpan(info.icon, "compass-type-icon"));
+      chip.append(ctx.el("span", "compass-type-name", typeLabel));
       const title = fillLabel(ctx.el("span", "compass-node-title"), center.title, center.parts);
-      head.append(kind, title);
-      element.replaceChildren(head);
+      head.append(chip, title);
+      if (typeof ctx.iconButton === "function") {
+        const actions = ctx.el("div", "compass-center-actions");
+        const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+        peekBtn.hidden = !hasPeek;
+        peekBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.features?.get?.("peek")?.open?.(center);
+        });
+        const outlineBtn = ctx.iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+        outlineBtn.setAttribute("aria-pressed", ctx.state?.settings?.outline ? "true" : "false");
+        outlineBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void ctx.toggleOutline?.();
+        });
+        actions.append(peekBtn, outlineBtn);
+        element.replaceChildren(head, actions);
+      } else {
+        element.replaceChildren(head);
+      }
     }
     placeElement(element, box);
   }
 
-  function renderItemNode(item, node, occ, isFaded) {
+  function renderItemNode(item, node, occ, isFaded, factMap) {
     let element = itemEls.get(item.key);
     if (!element) {
       element = ctx.el("div");
@@ -217,11 +246,18 @@ export function createMindMap(ctx) {
     if (isFaded) classes.push("compass-fade");
     element.className = classes.join(" ");
 
+    const showLabels = ctx.state?.settings?.labels !== false;
     const fullTitle = typeof node?.title === "string" && node.title ? node.title : item.uid;
-    const visibleTitle = typeof node?.alias === "string" && node.alias ? node.alias : fullTitle;
+    const hasAlias = showLabels && typeof node?.alias === "string" && node.alias.length > 0;
+    const visibleTitle = hasAlias ? node.alias : fullTitle;
     const relLabel = typeof node?.label === "string" && node.label ? node.label : "";
     const nodeKind = node?.kind === "block" ? "block" : "page";
     const nodeStyle = typeof node?.style === "string" && node.style ? node.style : "typed";
+
+    const info = typeof ctx.typeInfo === "function"
+      ? ctx.typeInfo(node ?? { uid: item.uid, kind: nodeKind, title: fullTitle }, factMap)
+      : { icon: "document", hue: null, type: "" };
+    ctx.applyHue?.(element, info.hue);
 
     element.dataset.uid = item.uid;
     element.dataset.key = item.key;
@@ -246,10 +282,10 @@ export function createMindMap(ctx) {
       ? occ.childCount
       : (Array.isArray(cachedKids) ? cachedKids.length : null);
 
-    const hasAlias = typeof node?.alias === "string" && node.alias.length > 0;
-    const sig = `${visibleTitle}|${JSON.stringify(hasAlias ? null : (node?.parts ?? null))}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
+    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : (node?.parts ?? null))}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
+      const iconEl = typeof ctx.iconSpan === "function" ? ctx.iconSpan(info.icon, "compass-node-icon") : null;
       const titleSpan = fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node?.parts);
       if (isTreeBranch) {
         const expanded = item.status === "open";
@@ -258,15 +294,15 @@ export function createMindMap(ctx) {
         chev.tabIndex = -1;
         chev.dataset.key = item.key;
         chev.setAttribute("aria-expanded", expanded ? "true" : "false");
-        if (item.side === "left") element.replaceChildren(chev, titleSpan);
-        else element.replaceChildren(titleSpan, chev);
+        if (item.side === "left") element.replaceChildren(...(iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan]));
+        else element.replaceChildren(...(iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev]));
       } else if (isRepeat) {
         const mark = ctx.el("span", "compass-mm-repeat-mark", "↺");
         mark.setAttribute("aria-hidden", "true");
-        if (item.side === "left") element.replaceChildren(mark, titleSpan);
-        else element.replaceChildren(titleSpan, mark);
+        if (item.side === "left") element.replaceChildren(...(iconEl ? [mark, iconEl, titleSpan] : [mark, titleSpan]));
+        else element.replaceChildren(...(iconEl ? [iconEl, titleSpan, mark] : [titleSpan, mark]));
       } else {
-        element.replaceChildren(titleSpan);
+        element.replaceChildren(...(iconEl ? [iconEl, titleSpan] : [titleSpan]));
       }
     }
 
@@ -371,14 +407,15 @@ export function createMindMap(ctx) {
       itemEls.delete(key);
     }
 
-    renderRootNode(hood.center, placed.center);
+    const factMap = typeof ctx.facts === "function" ? ctx.facts(drawnNodes) : null;
+    renderRootNode(hood.center, placed.center, factMap);
     for (const item of placed.items) {
       if (item.kind === "more") {
         renderMoreItem(item);
       } else {
         const node = nodeByKey.get(item.key);
         const occ = occByKey.get(item.key) ?? null;
-        renderItemNode(item, node, occ, hidden.has(item.uid));
+        renderItemNode(item, node, occ, hidden.has(item.uid), factMap);
       }
     }
 
@@ -396,6 +433,9 @@ export function createMindMap(ctx) {
       if (sourceUid) group.dataset.source = sourceUid;
       if (targetNode?.style) group.dataset.style = targetNode.style;
       else if (targetItem?.kind === "more") group.dataset.style = "more";
+      if (link.side === "north") group.dataset.side = "north";
+      else if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      else group.dataset.side = "south";
       const path = ctx.svg("path", "compass-edge-line");
       path.setAttribute("d", shape.d);
       group.append(path);

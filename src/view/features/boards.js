@@ -431,7 +431,7 @@ export function createBoards(ctx) {
     });
     let drawArrows = full;
     returnFocus = globalThis.document?.activeElement ?? null;
-    const dialog = el("div", "compass-board-dialog");
+    const dialog = el("div", "compass-board-dialog compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Send map to board");
@@ -439,7 +439,7 @@ export function createBoards(ctx) {
     dialog.append(summary);
 
     const refused = !full && plan.cards.length > BASIC_LIMIT;
-    const sendBtn = button("compass-board-send", "Send");
+    const sendBtn = button("compass-board-send compass-btn-primary", "Send");
     const cancelBtn = button("compass-board-cancel", "Cancel");
     sendBtn.disabled = refused || plan.cards.length === 0;
 
@@ -462,7 +462,7 @@ export function createBoards(ctx) {
     }
 
     paintSummary();
-    const actions = el("div", "compass-board-actions");
+    const actions = el("div", "compass-board-actions compass-panel-actions");
     actions.append(cancelBtn, sendBtn);
     dialog.append(actions);
     cancelBtn.addEventListener("click", () => closeDialog());

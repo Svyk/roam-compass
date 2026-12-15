@@ -1,4 +1,5 @@
 import { MODEL_DEFAULTS } from "./model/neighborhood.js";
+import { DEFAULT_TYPE_STYLES_JSON, parseTypeStyles } from "./model/types.js";
 import { VIEWS } from "./model/views.js";
 
 export const SETTING_IDS = Object.freeze({
@@ -43,6 +44,9 @@ export const SETTING_IDS = Object.freeze({
   mindmapGenerations: "compass-mindmap-generations",
   wanderSeconds: "compass-wander-seconds",
   guideSeen: "compass-guide-seen",
+  typeStyles: "compass-type-styles",
+  labels: "compass-labels",
+  hoverDim: "compass-hover-dim",
 });
 
 export const DEFAULTS = Object.freeze({
@@ -87,6 +91,9 @@ export const DEFAULTS = Object.freeze({
   "compass-mindmap-generations": "2",
   "compass-wander-seconds": "6",
   "compass-guide-seen": false,
+  "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
+  "compass-labels": true,
+  "compass-hover-dim": "always",
 });
 
 const SWITCHES = new Set([
@@ -109,6 +116,7 @@ const SWITCHES = new Set([
   SETTING_IDS.pinToday,
   SETTING_IDS.pinWeek,
   SETTING_IDS.pinMonth,
+  SETTING_IDS.labels,
 ]);
 
 const SELECT_ITEMS = Object.freeze({
@@ -116,6 +124,7 @@ const SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.view]: VIEWS,
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
   [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
+  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"]),
 });
 
 const ROWS = [
@@ -156,6 +165,8 @@ const ROWS = [
   [SETTING_IDS.mindmapDirection, "Mind Map direction", "Where the child tree grows."],
   [SETTING_IDS.mindmapGenerations, "Mind Map generations", "How many generations open at first, 1 to 5."],
   [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
+  [SETTING_IDS.labels, "Node labels", "Show Name:: labels on nodes instead of page titles."],
+  [SETTING_IDS.hoverDim, "Hover dimming", "Dim unrelated nodes when hovering: always, only while Alt/Option is held, or never."],
 ];
 
 function readChoice(value, allowed, fallback) {
@@ -264,6 +275,9 @@ export function readCompassSettings(extensionAPI) {
     mindmapGenerations: readClampedInt(read(SETTING_IDS.mindmapGenerations), 1, 5, 2),
     wanderSeconds: readClampedInt(read(SETTING_IDS.wanderSeconds), 3, 15, 6),
     guideSeen: flag(read(SETTING_IDS.guideSeen), false),
+    typeStyles: parseTypeStyles(read(SETTING_IDS.typeStyles)),
+    labels: flag(read(SETTING_IDS.labels), true),
+    hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always"),
   };
 }
 

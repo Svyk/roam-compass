@@ -28,25 +28,124 @@ export function createLayoutOptions(ctx) {
   let originalNodes = new Map();
   let unfoldedGroupByMember = new Map();
 
-  const groupButton = ctx?.button?.("compass-group", "Group", "Group nodes by type") ?? null;
-  const expandedButton = ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null;
+  const layoutButton = typeof ctx?.iconButton === "function"
+    ? ctx.iconButton("compass-layout-btn", "layout", "Layout options")
+    : (ctx?.button?.("compass-layout-btn", "Layout", "Layout options") ?? null);
+  const groupButton = typeof ctx?.iconButton === "function"
+    ? ctx.iconButton("compass-group", "layers", "Group nodes by type")
+    : (ctx?.button?.("compass-group", "Group", "Group nodes by type") ?? null);
+  const expandedButton = typeof ctx?.iconButton === "function"
+    ? ctx.iconButton("compass-expanded", "expand-all", "Expanded view")
+    : (ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null);
+
+  let layoutPanel = null;
+  let flipToggleBtn = null;
+  let oneSidedToggleBtn = null;
+  let trackpadToggleBtn = null;
+  let layoutPanelJustOpened = false;
+
+  function isLayoutPanelOpen() {
+    return Boolean(layoutPanel && !layoutPanel.hidden);
+  }
+
+  function syncLayoutPanel() {
+    if (layoutButton) layoutButton.setAttribute("aria-expanded", isLayoutPanelOpen() ? "true" : "false");
+    const syncRow = (btn, on) => {
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      const st = btn.querySelector(".compass-layout-state");
+      if (st) st.textContent = on ? "On" : "Off";
+    };
+    syncRow(flipToggleBtn, flipOn);
+    syncRow(oneSidedToggleBtn, oneSidedOn);
+    syncRow(trackpadToggleBtn, trackpadOn);
+  }
+
+  function closeLayoutPanel({ restoreFocus = false } = {}) {
+    if (!layoutPanel || layoutPanel.hidden) return;
+    layoutPanel.hidden = true;
+    syncLayoutPanel();
+    if (restoreFocus) layoutButton?.focus?.({ preventScroll: true });
+  }
+
+  function openLayoutPanel() {
+    if (!layoutPanel || !layoutButton) return;
+    ctx?.hideFloating?.();
+    syncLayoutPanel();
+    const rect = layoutButton.getBoundingClientRect();
+    if (typeof ctx?.placeFloating === "function") {
+      ctx.placeFloating(layoutPanel, rect.left || 16, (rect.bottom || 40) - 2);
+    } else {
+      layoutPanel.hidden = false;
+    }
+    syncLayoutPanel();
+    layoutPanelJustOpened = true;
+    Promise.resolve().then(() => { layoutPanelJustOpened = false; });
+    flipToggleBtn?.focus?.({ preventScroll: true });
+  }
+
+  function toggleLayoutPanel() {
+    if (isLayoutPanelOpen()) closeLayoutPanel({ restoreFocus: true });
+    else openLayoutPanel();
+  }
 
   function syncButtons() {
     if (groupButton) groupButton.setAttribute("aria-pressed", groupOn ? "true" : "false");
     if (expandedButton) expandedButton.setAttribute("aria-pressed", expandedOn ? "true" : "false");
+    syncLayoutPanel();
   }
 
+  if (layoutButton) {
+    layoutButton.setAttribute("aria-expanded", "false");
+    ctx?.addBarButton?.(layoutButton, "views");
+    ctx?.lifecycle?.event?.(layoutButton, "click", () => toggleLayoutPanel());
+  }
+  if (layoutButton && ctx?.dom?.root && typeof ctx?.el === "function" && typeof ctx?.button === "function") {
+    layoutPanel = ctx.el("div", "compass-layout-panel compass-panel");
+    layoutPanel.hidden = true;
+    layoutPanel.setAttribute("role", "dialog");
+    layoutPanel.setAttribute("aria-label", "Layout options");
+    layoutPanel.append(ctx.el("p", "compass-panel-title", "Layout"));
+    const list = ctx.el("div", "compass-layout-list");
+    const makeRow = (label, handler) => {
+      const row = ctx.button("compass-layout-toggle");
+      row.setAttribute("aria-pressed", "false");
+      row.append(ctx.el("span", "", label), ctx.el("span", "compass-layout-state", "Off"));
+      ctx?.lifecycle?.event?.(row, "click", ctx.guard ? ctx.guard(handler) : handler);
+      list.append(row);
+      return row;
+    };
+    flipToggleBtn = makeRow("Flip East–West", () => toggleFlip());
+    oneSidedToggleBtn = makeRow("One-sided layout", () => toggleOneSided());
+    trackpadToggleBtn = makeRow("Trackpad navigation", () => toggleTrackpad());
+    layoutPanel.append(list);
+    ctx?.lifecycle?.node?.(layoutPanel, ctx.dom.root);
+    ctx?.lifecycle?.event?.(layoutPanel, "keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLayoutPanel({ restoreFocus: true });
+      }
+    });
+    const doc = globalThis.document ?? ctx.dom.root;
+    ctx?.lifecycle?.event?.(doc, "pointerdown", (event) => {
+      if (!isLayoutPanelOpen() || layoutPanelJustOpened) return;
+      if (layoutPanel.contains(event.target) || layoutButton.contains(event.target)) return;
+      closeLayoutPanel({ restoreFocus: false });
+    });
+  }
   if (groupButton) {
     syncButtons();
-    ctx?.addBarButton?.(groupButton);
+    ctx?.addBarButton?.(groupButton, "canvas");
     ctx?.lifecycle?.event?.(groupButton, "click", ctx.guard ? ctx.guard(() => toggleGroup()) : () => toggleGroup());
   }
   if (expandedButton) {
     syncButtons();
-    ctx?.addBarButton?.(expandedButton);
+    ctx?.addBarButton?.(expandedButton, "canvas");
     ctx?.lifecycle?.event?.(expandedButton, "click", ctx.guard ? ctx.guard(() => toggleExpanded()) : () => toggleExpanded());
   }
   ctx?.lifecycle?.add?.(() => {
+    layoutButton?.remove?.();
     groupButton?.remove?.();
     expandedButton?.remove?.();
   });
@@ -83,11 +182,18 @@ export function createLayoutOptions(ctx) {
   }
 
   function onClose() {
+    closeLayoutPanel({ restoreFocus: false });
     unfoldedByCenter.clear();
     childrenCache.clear();
     originalNodes = new Map();
     unfoldedGroupByMember = new Map();
     syncRootAttributes(false);
+  }
+
+  function onEscape() {
+    if (!isLayoutPanelOpen()) return false;
+    closeLayoutPanel({ restoreFocus: true });
+    return true;
   }
 
   async function persistOption(id, value, { rebuild = false, fit = false } = {}) {
@@ -264,8 +370,9 @@ export function createLayoutOptions(ctx) {
         if (children.length > 0) {
           element.classList.add("compass-node-expanded");
           const subs = ctx.el("div", "compass-subs");
+          const showLabels = ctx?.state?.settings?.labels !== false;
           for (const child of children.slice(0, SUB_CAP)) {
-            const hasAlias = typeof child.alias === "string" && child.alias.length > 0;
+            const hasAlias = showLabels && typeof child.alias === "string" && child.alias.length > 0;
             const label = hasAlias ? child.alias : child.title;
             const row = fillLabel(ctx.el("div", "compass-sub"), label, hasAlias ? null : child.parts);
             row.dataset.uid = child.uid;
@@ -401,13 +508,15 @@ export function createLayoutOptions(ctx) {
   }
 
   function commands() {
-    return [
+    const out = [
       { id: "layout-group", title: "Toggle grouping by type", hint: "", run: () => toggleGroup() },
       { id: "layout-expanded", title: "Toggle expanded view", hint: "", run: () => toggleExpanded() },
       { id: "layout-flip", title: "Flip East–West", hint: "", run: () => toggleFlip() },
       { id: "layout-one-sided", title: "Toggle one-sided layout", hint: "", run: () => toggleOneSided() },
       { id: "layout-trackpad", title: "Toggle trackpad navigation", hint: "", run: () => toggleTrackpad() },
     ];
+    if (layoutPanel) out.unshift({ id: "layout-open", title: "Layout options", hint: "", run: () => openLayoutPanel() });
+    return out;
   }
 
   return {
@@ -416,6 +525,7 @@ export function createLayoutOptions(ctx) {
     toggleExpanded,
     onSettings,
     onNavigate,
+    onEscape,
     onClose,
     transformHood,
     layoutOptions,

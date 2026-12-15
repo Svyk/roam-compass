@@ -1,5 +1,5 @@
 // Dim unrelated marks while a neighbor node is hovered. Hovering the center dims nothing.
-const MARKS = ["compass-node-hot", "compass-node-dim", "compass-edge-hot", "compass-edge-dim"];
+const MARKS = ["compass-node-hot", "compass-node-dim", "compass-edge-hot", "compass-edge-dim", "compass-edge-reveal"];
 
 function visit(root, selector, apply) {
   for (const element of root?.querySelectorAll?.(selector) ?? []) apply(element);
@@ -17,13 +17,34 @@ function hasSubUid(element, uid) {
   return false;
 }
 
-export function markHover(root, node) {
+export function shouldDim(mode = "always", altKey = false) {
+  if (mode === "never") return false;
+  if (mode === "alt") return Boolean(altKey);
+  return true;
+}
+
+export function markHover(root, node, options = {}) {
   const uid = node?.dataset?.uid;
   const center = Boolean(node?.classList?.contains?.("compass-node-center"));
+  const mode = options?.mode ?? "always";
+  const altKey = Boolean(options?.altKey);
+
   if (!uid || center) {
     root?.classList.toggle("compass-dimming", false);
     visit(root, ".compass-node", clearElement);
     visit(root, ".compass-edge", clearElement);
+    return;
+  }
+
+  if (!shouldDim(mode, altKey)) {
+    root?.classList.toggle("compass-dimming", false);
+    visit(root, ".compass-node", clearElement);
+    visit(root, ".compass-edge", (element) => {
+      const d = element.dataset;
+      const connected = d?.uid === uid || d?.source === uid || d?.target === uid;
+      clearElement(element);
+      if (connected) element.classList.toggle("compass-edge-reveal", true);
+    });
     return;
   }
 
@@ -55,6 +76,7 @@ export function markHover(root, node) {
   visit(root, ".compass-edge", (element) => {
     const d = element.dataset;
     const hot = d?.uid === uid || d?.source === uid || d?.target === uid;
+    element.classList.toggle("compass-edge-reveal", false);
     element.classList.toggle("compass-edge-hot", hot);
     element.classList.toggle("compass-edge-dim", !hot);
   });

@@ -125,12 +125,12 @@ export function createDrawings(ctx) {
     backdrop = ctx.el("div", "compass-draw-backdrop");
     backdrop.hidden = true;
 
-    dialogEl = ctx.el("div", "compass-draw-dialog");
+    dialogEl = ctx.el("div", "compass-draw-dialog compass-panel");
     dialogEl.setAttribute("role", "dialog");
     dialogEl.setAttribute("aria-modal", "true");
     dialogEl.setAttribute("aria-labelledby", "compass-draw-title");
 
-    const title = ctx.el("h2", "compass-draw-title", "Draw this map");
+    const title = ctx.el("h2", "compass-draw-title compass-panel-title", "Draw this map");
     title.id = "compass-draw-title";
     summaryEl = ctx.el("p", "compass-draw-summary");
     cutEl = ctx.el("p", "compass-draw-cut");
@@ -151,9 +151,9 @@ export function createDrawings(ctx) {
     );
     hint.id = "compass-draw-hint";
 
-    const actions = ctx.el("div", "compass-draw-actions");
+    const actions = ctx.el("div", "compass-draw-actions compass-panel-actions");
     cancelBtn = ctx.button("compass-draw-cancel", "Cancel");
-    goBtn = ctx.button("compass-draw-go", "Draw");
+    goBtn = ctx.button("compass-draw-go compass-btn-primary", "Draw");
     actions.append(cancelBtn, goBtn);
 
     dialogEl.append(title, summaryEl, cutEl, label, hint, actions);

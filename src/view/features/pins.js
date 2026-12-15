@@ -195,7 +195,10 @@ export function createPins(ctx) {
       const btn = ctx.button("compass-pin-periodic-btn");
       btn.dataset.periodicId = item.id;
       btn.title = item.title;
-      const cal = ctx.el("span", "compass-pin-cal");
+      const calIcon = item.id === "today" ? "calendar" : "timeline-events";
+      const cal = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(calIcon, "compass-pin-cal")
+        : ctx.el("span", "compass-pin-cal");
       cal.setAttribute("aria-hidden", "true");
       const label = ctx.el("span", "compass-pin-periodic-label", item.label);
       btn.append(cal, label);
@@ -347,6 +350,9 @@ export function createPins(ctx) {
     for (const item of periodicList) {
       const row = ctx.button("compass-pins-picker-item");
       row.dataset.periodicId = item.id;
+      if (typeof ctx.iconSpan === "function") {
+        row.append(ctx.iconSpan(item.id === "today" ? "calendar" : "timeline-events", "compass-type-icon"));
+      }
       const label = ctx.el("span", "compass-pins-picker-label", item.label);
       const meta = ctx.el(
         "span",
@@ -357,9 +363,18 @@ export function createPins(ctx) {
       picker.append(row);
     }
 
+    const userPinFacts = typeof ctx.facts === "function" && userPins.length
+      ? ctx.facts(userPins.map((pin) => ({ uid: pin.uid, kind: "page", title: pin.title })))
+      : null;
     for (const pin of userPins) {
       const row = ctx.button("compass-pins-picker-item");
       row.dataset.uid = pin.uid;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo({ uid: pin.uid, kind: "page", title: pin.title }, userPinFacts);
+        const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+        ctx.applyHue?.(ic, info.hue);
+        row.append(ic);
+      }
       const label = ctx.el("span", "compass-pins-picker-label", pin.title);
       row.append(label);
       picker.append(row);
@@ -392,7 +407,7 @@ export function createPins(ctx) {
     dropMarker.hidden = true;
     ctx.lifecycle.node(dropMarker, ctx.dom.root);
 
-    picker = ctx.el("div", "compass-pins-picker");
+    picker = ctx.el("div", "compass-pins-picker compass-panel");
     picker.hidden = true;
     picker.setAttribute("role", "dialog");
     picker.setAttribute("aria-label", "Pins");

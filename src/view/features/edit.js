@@ -71,20 +71,20 @@ export function createEdit(ctx) {
     if (backdrop || !ctx?.dom?.root || typeof ctx.el !== "function") return backdrop;
     backdrop = ctx.el("div", "compass-edit-backdrop");
     backdrop.hidden = true;
-    const dialog = ctx.el("div", "compass-edit-dialog");
+    const dialog = ctx.el("div", "compass-edit-dialog compass-panel");
     dialog.setAttribute("role", "alertdialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-labelledby", "compass-edit-title");
     dialog.setAttribute("aria-describedby", "compass-edit-body");
 
-    titleEl = ctx.el("h2", "compass-edit-title");
+    titleEl = ctx.el("h2", "compass-edit-title compass-panel-title");
     titleEl.id = "compass-edit-title";
     bodyEl = ctx.el("div", "compass-edit-body");
     bodyEl.id = "compass-edit-body";
 
-    const actions = ctx.el("div", "compass-edit-actions");
+    const actions = ctx.el("div", "compass-edit-actions compass-panel-actions");
     cancelBtn = ctx.button("compass-edit-cancel", "Cancel");
-    confirmBtn = ctx.button("compass-edit-confirm", "Unlink");
+    confirmBtn = ctx.button("compass-edit-confirm compass-btn-primary", "Unlink");
     actions.append(cancelBtn, confirmBtn);
     dialog.append(titleEl, bodyEl, actions);
     backdrop.append(dialog);

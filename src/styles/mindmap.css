@@ -16,8 +16,16 @@
   padding: 0 8px 0 10px;
 }
 
+.compass-root .compass-mindmap .compass-node.compass-hued[data-hue]:not(.compass-node-center) {
+  padding-left: 12px;
+}
+
 .compass-root .compass-mindmap .compass-node[data-side="left"]:not(.compass-node-center) {
   padding: 0 10px 0 8px;
+}
+
+.compass-root .compass-mindmap .compass-node.compass-hued[data-hue][data-side="left"]:not(.compass-node-center) {
+  padding-left: 11px;
 }
 
 .compass-root .compass-mindmap .compass-node:not(.compass-node-center) .compass-node-title {
