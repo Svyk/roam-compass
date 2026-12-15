@@ -1612,9 +1612,9 @@ function plexusOpenPlan(api, target, sidebar) {
   if (!target || !api || !(api.apiVersion >= 2) || typeof api.open !== "function") return null;
   return { closeFirst: target === "region" || !sidebar };
 }
-function createPlexusOpener({ plexus: plexus2, close, host, plexusKindOf, nodeKind }) {
+function createPlexusOpener({ plexus: plexus3, close, host, plexusKindOf, nodeKind }) {
   function viaPlexus(uid, sidebar) {
-    const api = plexus2();
+    const api = plexus3();
     const plan = plexusOpenPlan(api, plexusKindOf(uid), sidebar);
     if (!plan) return null;
     if (plan.closeFirst) close();
@@ -2209,13 +2209,28 @@ function safeWrite(ops) {
   }
   return { ops };
 }
-function planAttributeWrite({ attribute, title, existing } = {}) {
+function linkableUid(uid) {
+  if (typeof uid !== "string") return false;
+  const clean = uid.trim();
+  if (!clean) return false;
+  return !/[()[\]\r\n\s]/.test(clean);
+}
+function planAttributeWrite({ attribute, title, targetUid, existing } = {}) {
   const attrName = typeof attribute === "string" ? attribute.trim() : "";
   if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused("attribute");
   if (isReadOnlyAttribute(attrName)) return refused("read-only");
-  if (!linkableTitle(title)) return refused("title");
-  const ref = `[[${title}]]`;
-  const target = { title };
+  let ref;
+  let target;
+  if (typeof targetUid === "string" && targetUid !== "") {
+    if (!linkableUid(targetUid)) return refused("title");
+    const cleanUid = targetUid.trim();
+    ref = `((${cleanUid}))`;
+    target = { uid: cleanUid };
+  } else {
+    if (!linkableTitle(title)) return refused("title");
+    ref = `[[${title}]]`;
+    target = { title };
+  }
   if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${ref}` }]);
   const current = typeof existing.string === "string" ? existing.string : String(existing.string ?? "");
   const parsed = parseAttribute(current);
@@ -3283,12 +3298,11 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   }
   return { pulled, assertions: mergeBySourceUid(harcs, derived) };
 }
-function sourceHasTitleRef(source, title) {
-  if (!source || typeof source.string !== "string" || !title) return false;
+function sourceHasRef(source, target) {
+  if (!source || typeof source.string !== "string" || !target) return false;
   const parsed = parseAttribute(source.string);
   if (!parsed) return false;
   const shape = tailShape(parsed.tail);
-  const target = { title };
   if (shape.kind === "refs") return shape.values.some((token) => tokenMatches(token, target));
   if (shape.kind === "bare") {
     for (const child of source.children ?? []) {
@@ -3299,13 +3313,14 @@ function sourceHasTitleRef(source, title) {
   }
   return false;
 }
-function pickExistingAttribute(assertions, attrLower, title = null) {
+function pickExistingAttribute(assertions, attrLower, valueTarget = null) {
   const matches2 = assertions.filter(
     (item) => typeof item?.attribute === "string" && item.attribute.toLowerCase() === attrLower && item.source?.uid
   );
   if (!matches2.length) return null;
-  if (title) {
-    const already = matches2.find((item) => sourceHasTitleRef(item.source, title));
+  if (valueTarget) {
+    const target = typeof valueTarget === "string" ? { title: valueTarget } : valueTarget;
+    const already = matches2.find((item) => sourceHasRef(item.source, target));
     if (already) return already.source;
   }
   const nonText = matches2.find((item) => {
@@ -3354,7 +3369,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   function currentApi() {
     return injectedApi ?? roamApi();
   }
-  function currentGraphName() {
+  function currentGraphName2() {
     const name = currentApi()?.graph?.name;
     return typeof name === "string" && name ? name : "graph";
   }
@@ -3524,7 +3539,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     sidecar = null;
   }
   function move({ sourceUid, fromAttribute, toAttribute, value, expectedString }) {
-    const task = () => withLock(`compass:${currentGraphName()}:${sourceUid}`, async () => {
+    const task = () => withLock(`compass:${currentGraphName2()}:${sourceUid}`, async () => {
       const api = data();
       const source = sourceOf(pull(api, SOURCE, sourceUid));
       if (!source) return { ok: false, reason: "missing" };
@@ -3604,17 +3619,105 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     }
     return null;
   }
-  function writeAttribute({ centerUid, attribute, title } = {}) {
+  function writeAttribute({ centerUid, attribute, title, targetUid, where = "page" } = {}) {
     if (typeof centerUid !== "string" || !centerUid) return Promise.resolve({ ok: false, reason: "missing" });
     const attrName = typeof attribute === "string" ? attribute.trim() : "";
     if (!attrName) return Promise.resolve({ ok: false, reason: "attribute" });
     const attrLower = attrName.toLowerCase();
-    const task = () => withLock(`compass:${currentGraphName()}:${centerUid}`, async () => {
+    const cleanTargetUid = typeof targetUid === "string" ? targetUid.trim() : "";
+    const valueTarget = cleanTargetUid ? { uid: cleanTargetUid } : { title };
+    const task = () => withLock(`compass:${currentGraphName2()}:${centerUid}`, async () => {
       const api = data();
       const proxyNames = proxyAttributeNames(api);
+      if (where === "today") {
+        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing: null });
+        if (!dryRun.ops.length) return { ok: false, reason: dryRun.reason };
+        if (dryRun.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
+        const today = dailyPage(/* @__PURE__ */ new Date());
+        if (today.uid !== centerUid) {
+          const ownerPulled = pull(api, ENTITY_PULL, centerUid);
+          if (!ownerPulled) return { ok: false, reason: "missing" };
+          let ownerRefString = "";
+          if (typeof ownerPulled[":node/title"] === "string") {
+            if (!linkableTitle(ownerPulled[":node/title"])) return { ok: false, reason: "title" };
+            ownerRefString = `[[${ownerPulled[":node/title"]}]]`;
+          } else if (typeof ownerPulled[":block/string"] === "string") {
+            ownerRefString = `((${centerUid}))`;
+          } else {
+            return { ok: false, reason: "missing" };
+          }
+          let todayPulled = pull(api, OUTLINE_PULL, today.uid);
+          if (!todayPulled || typeof todayPulled[":block/uid"] !== "string") {
+            const createdUid = await createPage(today.title, today.uid);
+            if (!createdUid) return { ok: false, reason: "missing" };
+            todayPulled = pull(api, OUTLINE_PULL, createdUid);
+          }
+          const todayUid = typeof todayPulled?.[":block/uid"] === "string" ? todayPulled[":block/uid"] : today.uid;
+          const todayTree = rawToTreeNode(todayPulled) ?? { uid: todayUid, children: [] };
+          const holder = (todayTree.children ?? []).find((child) => singleRefTarget(child)?.uid === centerUid) ?? null;
+          let holderUid;
+          if (holder) {
+            holderUid = holder.uid;
+            const holderAssertions = deriveEntityAssertions(holder, { proxyNames });
+            const existing2 = pickExistingAttribute(holderAssertions, attrLower, valueTarget);
+            const plan2 = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing: existing2 });
+            if (!plan2.ops.length) return { ok: false, reason: plan2.reason };
+            if (plan2.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
+            if (existing2 != null) {
+              const fresh = pull(api, GUARD_PULL, existing2.uid);
+              if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== existing2.string) {
+                return { ok: false, reason: "changed" };
+              }
+            }
+            let defaultParentUid2 = holder.uid;
+            if (existing2 == null) {
+              const metaChild = (holder.children ?? []).find(
+                (child) => typeof child?.uid === "string" && typeof child?.string === "string" && parseAttribute(child.string)?.name === "roam/meta"
+              );
+              if (metaChild) defaultParentUid2 = metaChild.uid;
+            }
+            for (const op of plan2.ops) {
+              if (op.op === "create") {
+                await applyOp(api, {
+                  op: "create",
+                  string: op.string,
+                  parentUid: op.parentUid ?? defaultParentUid2,
+                  order: op.order ?? "last"
+                });
+              } else {
+                await applyOp(api, op);
+              }
+            }
+          } else {
+            holderUid = currentApi()?.util?.generateUID?.();
+            if (typeof holderUid !== "string" || !holderUid) return { ok: false, reason: "no-uid" };
+            await applyOp(api, {
+              op: "create",
+              parentUid: todayUid,
+              order: "last",
+              uid: holderUid,
+              string: ownerRefString
+            });
+            for (const op of dryRun.ops) {
+              await applyOp(api, {
+                op: "create",
+                string: op.string,
+                parentUid: holderUid,
+                order: "last"
+              });
+            }
+          }
+          const after2 = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
+          const verified2 = after2.assertions.some(
+            (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, valueTarget) && (!Array.isArray(item.entitySources) || item.entitySources.includes(holderUid))
+          );
+          if (!verified2) return { ok: false, reason: "unverified" };
+          return { ok: true };
+        }
+      }
       const { pulled, assertions } = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: true });
-      const existing = pickExistingAttribute(assertions, attrLower, title);
-      const plan = planAttributeWrite({ attribute: attrName, title, existing });
+      const existing = pickExistingAttribute(assertions, attrLower, valueTarget);
+      const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing });
       if (!plan.ops.length) return { ok: false, reason: plan.reason };
       if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
       if (existing != null) {
@@ -3645,7 +3748,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       }
       const after = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
       const verified = after.assertions.some(
-        (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, { title })
+        (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, valueTarget)
       );
       if (!verified) return { ok: false, reason: "unverified" };
       return { ok: true };
@@ -3952,7 +4055,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   }
   function applyPlan({ lockUid, guards = [], ops = [], verify = null } = {}) {
     const key = typeof lockUid === "string" && lockUid ? lockUid : "plan";
-    const task = () => withLock(`compass:${currentGraphName()}:${key}`, async () => {
+    const task = () => withLock(`compass:${currentGraphName2()}:${key}`, async () => {
       try {
         if (!Array.isArray(ops) || !ops.length) return { ok: false, reason: "empty" };
         if (ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
@@ -4105,6 +4208,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     applyPlan,
     attributeBlock,
     sourceBlock,
+    graphName: currentGraphName2,
     blockContextMenu() {
       return currentApi()?.ui?.blockContextMenu ?? null;
     }
@@ -4861,8 +4965,8 @@ function typeOf(attributes, typeAttribute) {
 function groupOf(node, { empty = false } = {}) {
   if (node?.kind === "group") return "group";
   if (node?.style === "board" || node?.style === "card") return node.style;
-  const plexus2 = plexusKind(node) ?? (node?.plexus === "region" || node?.plexus === "drawing" ? node.plexus : null);
-  if (plexus2 === "region" || plexus2 === "drawing") return plexus2;
+  const plexus3 = plexusKind(node) ?? (node?.plexus === "region" || node?.plexus === "drawing" ? node.plexus : null);
+  if (plexus3 === "region" || plexus3 === "drawing") return plexus3;
   if (node?.kind === "page" && empty === true) return "empty";
   return stringField(node?.kind);
 }
@@ -5310,6 +5414,1424 @@ function createFeatures() {
         if (Array.isArray(result)) out.push(...result);
       }
       return out;
+    }
+  };
+}
+
+// src/model/add.js
+var SIDES = Object.freeze(["north", "south", "west", "east"]);
+var SIDE_LABELS = Object.freeze({
+  north: "Parents",
+  south: "Children",
+  west: "Friends",
+  east: "Challengers"
+});
+var SIDE_ADD_LABELS = Object.freeze({
+  north: "Add a parent",
+  south: "Add a child",
+  west: "Add a friend",
+  east: "Add a challenger"
+});
+var SIDE_ROLES = Object.freeze({
+  north: Object.freeze(["parent"]),
+  south: Object.freeze(["child"]),
+  west: Object.freeze(["friend", "previous"]),
+  east: Object.freeze(["challenger", "next"])
+});
+var SIDE_SETTING_ID = Object.freeze({
+  north: "compass-north",
+  south: "compass-south",
+  west: "compass-west",
+  east: "compass-east"
+});
+var ROLE_ORDER = Object.freeze(["parent", "child", "friend", "challenger", "previous", "next"]);
+var SYMMETRIC_ROLES = /* @__PURE__ */ new Set(["friend", "challenger"]);
+function sameName3(a, b) {
+  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+function isValidSide(side) {
+  return typeof side === "string" && Object.prototype.hasOwnProperty.call(SIDE_ROLES, side);
+}
+function isWritableWord(name) {
+  if (typeof name !== "string") return false;
+  const clean = name.trim();
+  if (!clean || clean.includes("::") || /[[\]\r\n]/.test(clean)) return false;
+  return !isReadOnlyAttribute(clean);
+}
+function validateNewWord(raw) {
+  const name = typeof raw === "string" ? raw.trim() : "";
+  if (!name) return { ok: false, reason: "Enter a word name." };
+  if (isReadOnlyAttribute(name)) return { ok: false, reason: "That word belongs to another plugin." };
+  if (name.includes("::") || /[[\]\r\n,|]/.test(name)) {
+    return { ok: false, reason: "Word names cannot contain ::, [, ], | or commas." };
+  }
+  return { ok: true, name };
+}
+function isHiddenWord(name, ontology) {
+  const hidden = Array.isArray(ontology?.hidden) ? ontology.hidden : [];
+  return hidden.some((item) => sameName3(item, name));
+}
+function wordsForSide(side, ontology) {
+  if (!isValidSide(side)) return [];
+  const lists = ontology?.lists ?? {};
+  const out = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const role of SIDE_ROLES[side]) {
+    for (const raw of lists[role] ?? []) {
+      const name = typeof raw === "string" ? raw.trim() : "";
+      if (!isWritableWord(name) || isHiddenWord(name, ontology)) continue;
+      const key = name.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ name, role, side });
+    }
+  }
+  return out;
+}
+function allWordsGrouped(ontology, query = "") {
+  const needle = String(query ?? "").trim().toLowerCase();
+  const groups = [];
+  for (const side of SIDES) {
+    const words = wordsForSide(side, ontology).filter(
+      (item) => !needle || item.name.toLowerCase().includes(needle)
+    );
+    if (words.length) {
+      groups.push({ side, label: SIDE_LABELS[side], words });
+    }
+  }
+  return groups;
+}
+function roleOfWord(word, ontology) {
+  const clean = typeof word === "string" ? word.trim() : "";
+  if (!clean || isHiddenWord(clean, ontology)) return null;
+  const lists = ontology?.lists ?? {};
+  for (const role of ROLE_ORDER) {
+    if ((lists[role] ?? []).some((item) => sameName3(item, clean))) return role;
+  }
+  return null;
+}
+function sideOfWord(word, ontology) {
+  const role = roleOfWord(word, ontology);
+  if (!role) return null;
+  const zone = ZONE_OF[role];
+  return isValidSide(zone) ? zone : null;
+}
+function isSymmetricWord(word, ontology) {
+  const clean = typeof word === "string" ? word.trim() : "";
+  if (!clean) return false;
+  const key = clean.toLowerCase();
+  if (ontology?.pairs instanceof Map && ontology.pairs.has(key)) {
+    return ontology.pairs.get(key).toLowerCase() === key;
+  }
+  const role = roleOfWord(clean, ontology);
+  return Boolean(role && SYMMETRIC_ROLES.has(role));
+}
+function swapPlan(word, ontology) {
+  const clean = typeof word === "string" ? word.trim() : "";
+  if (!clean) {
+    return { canSwap: false, word: null, symmetric: false, reason: "Select a word first." };
+  }
+  if (!isWritableWord(clean)) {
+    return { canSwap: false, word: null, symmetric: false, reason: "This word has no paired word." };
+  }
+  const key = clean.toLowerCase();
+  const role = roleOfWord(clean, ontology);
+  if (ontology?.pairs instanceof Map && ontology.pairs.has(key)) {
+    const paired = inverseAttribute(clean, role, ontology);
+    if (paired && isWritableWord(paired)) {
+      return {
+        canSwap: true,
+        word: paired,
+        symmetric: paired.toLowerCase() === key,
+        reason: null
+      };
+    }
+    return { canSwap: false, word: null, symmetric: false, reason: "This word has no paired word." };
+  }
+  if (role && SYMMETRIC_ROLES.has(role)) {
+    return { canSwap: true, word: clean, symmetric: true, reason: null };
+  }
+  return { canSwap: false, word: null, symmetric: false, reason: "This word has no paired word." };
+}
+function initialAddPlan({
+  side = null,
+  word = null,
+  ownerEmpty = false,
+  targetEmpty = false,
+  ontology = {},
+  fallbackWords = ZONE_ATTR
+} = {}) {
+  const validSide = isValidSide(side) ? side : null;
+  const sideWords = validSide ? wordsForSide(validSide, ontology) : [];
+  const requestedWord = typeof word === "string" && isWritableWord(word) ? word.trim() : "";
+  const needsNewWord = Boolean(validSide && sideWords.length === 0 && !requestedWord);
+  const suggestedNewWord = needsNewWord ? fallbackWords[validSide] ?? "" : "";
+  const baseWord = requestedWord || (validSide ? sideWords[0]?.name ?? "" : "");
+  if (ownerEmpty && !targetEmpty && baseWord) {
+    const swap = swapPlan(baseWord, ontology);
+    if (swap.canSwap && swap.word) {
+      return {
+        side: validSide,
+        word: swap.word,
+        swapped: true,
+        autoSwappedEmpty: true,
+        needsNewWord,
+        suggestedNewWord
+      };
+    }
+  }
+  return {
+    side: validSide,
+    word: baseWord,
+    swapped: false,
+    autoSwappedEmpty: false,
+    needsNewWord,
+    suggestedNewWord
+  };
+}
+function emptyOwnerNotice({ autoSwappedEmpty, swapped, originalOwner, otherTitle } = {}) {
+  if (!autoSwappedEmpty || !swapped || !originalOwner?.title) return "";
+  const holder = typeof otherTitle === "string" && otherTitle.trim() ? otherTitle.trim() : "the other page";
+  return `Written on ${holder} because ${originalOwner.title} is empty.`;
+}
+function endpointMatches(entity, endpoint) {
+  if (!entity || !endpoint) return false;
+  if (typeof endpoint.uid === "string" && endpoint.uid && typeof entity.uid === "string" && entity.uid === endpoint.uid) {
+    return true;
+  }
+  if (endpoint.kind !== "block" && typeof endpoint.title === "string" && endpoint.title && typeof entity.title === "string" && entity.title === endpoint.title) {
+    return true;
+  }
+  return false;
+}
+function checkExistingRelation({ snapshot, owner, target, word, ontology } = {}) {
+  const empty = { alreadyLinked: false, sameWord: null, otherWords: [], message: "" };
+  if (!snapshot?.center?.uid || !owner || !target) return empty;
+  const sameDir = [];
+  const reverseDir = [];
+  if (endpointMatches(snapshot.center, owner)) {
+    for (const harc of snapshot.out ?? []) {
+      if (!harc?.attribute) continue;
+      if ((harc.values ?? []).some((val) => endpointMatches(val, target))) {
+        sameDir.push(harc.attribute);
+      }
+    }
+    for (const harc of snapshot.in ?? []) {
+      if (!harc?.attribute) continue;
+      if (endpointMatches(harc.entity, target)) {
+        reverseDir.push(harc.attribute);
+      }
+    }
+  } else if (endpointMatches(snapshot.center, target)) {
+    for (const harc of snapshot.in ?? []) {
+      if (!harc?.attribute) continue;
+      if (endpointMatches(harc.entity, owner)) {
+        sameDir.push(harc.attribute);
+      }
+    }
+    for (const harc of snapshot.out ?? []) {
+      if (!harc?.attribute) continue;
+      if ((harc.values ?? []).some((val) => endpointMatches(val, owner))) {
+        reverseDir.push(harc.attribute);
+      }
+    }
+  } else {
+    return empty;
+  }
+  const cleanWord = typeof word === "string" ? word.trim() : "";
+  const wordLower = cleanWord.toLowerCase();
+  const symmetric = wordLower ? isSymmetricWord(cleanWord, ontology) : false;
+  if (wordLower) {
+    const directHit = sameDir.find((attr) => attr.toLowerCase() === wordLower);
+    const reverseHit = symmetric ? reverseDir.find((attr) => attr.toLowerCase() === wordLower) : null;
+    const hit = directHit ?? reverseHit;
+    if (hit) {
+      return {
+        alreadyLinked: true,
+        sameWord: hit,
+        otherWords: [],
+        message: `Already linked as ${hit}`
+      };
+    }
+  }
+  const otherWords = [];
+  const seen = /* @__PURE__ */ new Set();
+  for (const attr of [...sameDir, ...reverseDir]) {
+    const key = attr.toLowerCase();
+    if (wordLower && key === wordLower) continue;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    otherWords.push(attr);
+  }
+  if (otherWords.length > 0) {
+    return {
+      alreadyLinked: false,
+      sameWord: null,
+      otherWords,
+      message: `Also linked as ${otherWords.join(", ")}`
+    };
+  }
+  return empty;
+}
+function appendWordToList(rawSetting, newWord) {
+  const clean = typeof newWord === "string" ? newWord.trim() : "";
+  const existing = String(rawSetting ?? "").split(",").map((item) => item.trim()).filter(Boolean);
+  if (!clean) return existing.join(", ");
+  const already = existing.some((item) => {
+    const primary = item.split("|")[0]?.trim() ?? "";
+    return sameName3(primary, clean);
+  });
+  if (already) return existing.join(", ");
+  return [...existing, clean].join(", ");
+}
+function outcomeStatus({ ok, reason, word, hiddenByFilter = false } = {}) {
+  if (ok) {
+    if (hiddenByFilter) {
+      return { text: "Added. Hidden by the current filter.", showClear: true };
+    }
+    return { text: "Added.", showClear: false };
+  }
+  if (reason === "have") {
+    const clean = typeof word === "string" ? word.trim() : "";
+    return { text: clean ? `Already linked as ${clean}.` : "Already linked.", showClear: false };
+  }
+  if (reason === "changed") {
+    return { text: "That block changed while you were editing. Compass reloaded; try again.", showClear: false };
+  }
+  if (reason === "unverified") {
+    return { text: "Could not verify the write. Check the block in Roam.", showClear: false };
+  }
+  if (reason === "read-only") {
+    return { text: "That attribute belongs to another plugin.", showClear: false };
+  }
+  if (reason === "title") {
+    return { text: "That title cannot be written as a link.", showClear: false };
+  }
+  if (reason === "locked") {
+    return { text: "Another Roam tab is writing this block.", showClear: false };
+  }
+  if (reason === "forbidden") {
+    return { text: "Refused a write that touched derived attribute data.", showClear: false };
+  }
+  return { text: "Could not save the relation.", showClear: false };
+}
+
+// src/view/features/add.js
+function plexus() {
+  const api = globalThis.window?.RoamPlexus;
+  return api && api.apiVersion >= 1 ? api : null;
+}
+function normalizeEndpoint(raw) {
+  if (!raw || typeof raw !== "object") return null;
+  const uid = typeof raw.uid === "string" ? raw.uid.trim() : "";
+  const title = typeof raw.title === "string" ? raw.title : "";
+  if (!uid && !title) return null;
+  const kind = raw.kind === "block" ? "block" : "page";
+  return { uid, kind, title: title || uid };
+}
+function endpointLabel(endpoint, fallback = "…") {
+  if (!endpoint) return fallback;
+  return endpoint.title || endpoint.uid || fallback;
+}
+function isPageEmpty(host, endpoint) {
+  if (!endpoint || endpoint.kind !== "page" || !endpoint.uid) return false;
+  if (typeof host?.childCounts !== "function") return false;
+  try {
+    const counts = host.childCounts([endpoint.uid]) ?? {};
+    if (!Object.prototype.hasOwnProperty.call(counts, endpoint.uid)) return false;
+    return isEmptyPage("page", counts[endpoint.uid]);
+  } catch (error) {
+    console.error("[compass] child counts", error);
+    return false;
+  }
+}
+function createAdd(ctx) {
+  const hasDom = Boolean(
+    ctx?.dom?.root && ctx?.dom?.stage && typeof ctx?.el === "function" && typeof ctx?.button === "function" && ctx?.lifecycle?.node && ctx?.lifecycle?.event
+  );
+  if (!hasDom) {
+    return {
+      name: "add",
+      open() {
+      },
+      close() {
+      },
+      isOpen() {
+        return false;
+      },
+      reposition() {
+      },
+      contains() {
+        return false;
+      }
+    };
+  }
+  let sessionAfter = "stay";
+  let titleCache = null;
+  let state = null;
+  let saving = false;
+  let handleDrag = null;
+  const pop = ctx.el("div", "compass-add-pop compass-zone-pop");
+  pop.hidden = true;
+  pop.setAttribute("role", "dialog");
+  pop.setAttribute("aria-label", "Add a relation");
+  const head = ctx.el("div", "compass-add-head");
+  const titleEl = ctx.el("div", "compass-add-title compass-zone-title");
+  const closeBtn = ctx.button("compass-add-close", "×", "Close");
+  head.append(titleEl, closeBtn);
+  const sentenceRow = ctx.el("div", "compass-add-sentence-row");
+  const sentence = ctx.el("div", "compass-add-sentence");
+  const ownerSpan = ctx.el("span", "compass-add-owner");
+  const sep1 = ctx.el("span", "compass-add-sep", "·");
+  sep1.setAttribute("aria-hidden", "true");
+  const wordSpan = ctx.el("span", "compass-add-word");
+  const sep2 = ctx.el("span", "compass-add-sep", "·");
+  sep2.setAttribute("aria-hidden", "true");
+  const targetSpan = ctx.el("span", "compass-add-target");
+  sentence.append(ownerSpan, sep1, wordSpan, sep2, targetSpan);
+  const swapBtn = ctx.button("compass-add-swap", "", "Swap owner and target");
+  const swapIcon = ctx.el("span", "bp3-icon bp3-icon-swap-horizontal");
+  swapIcon.setAttribute("aria-hidden", "true");
+  const swapLabel = ctx.el("span", "compass-add-swap-label", "Swap");
+  swapBtn.append(swapIcon, swapLabel);
+  sentenceRow.append(sentence, swapBtn);
+  const noticeEl = ctx.el("div", "compass-add-notice");
+  noticeEl.hidden = true;
+  const wordsSec = ctx.el("div", "compass-add-words-section");
+  const chipsRow = ctx.el("div", "compass-add-chips");
+  chipsRow.setAttribute("role", "group");
+  chipsRow.setAttribute("aria-label", "Relation words");
+  const wordTools = ctx.el("div", "compass-add-word-tools");
+  const allWordsBtn = ctx.button("compass-add-all-words-btn", "All words");
+  allWordsBtn.setAttribute("aria-expanded", "false");
+  const newWordBtn = ctx.button("compass-add-new-word-btn", "New word");
+  newWordBtn.setAttribute("aria-expanded", "false");
+  wordTools.append(allWordsBtn, newWordBtn);
+  const allWordsBox = ctx.el("div", "compass-add-all-words");
+  allWordsBox.hidden = true;
+  const wordSearchInput = ctx.el("input", "compass-add-word-search");
+  wordSearchInput.type = "search";
+  wordSearchInput.autocomplete = "off";
+  wordSearchInput.placeholder = "Filter words";
+  wordSearchInput.setAttribute("aria-label", "Filter words");
+  const wordGroupsEl = ctx.el("div", "compass-add-word-groups");
+  wordGroupsEl.setAttribute("role", "listbox");
+  allWordsBox.append(wordSearchInput, wordGroupsEl);
+  const newWordBox = ctx.el("div", "compass-add-new-word");
+  newWordBox.hidden = true;
+  const newWordRow = ctx.el("div", "compass-add-new-word-row");
+  const newWordInput = ctx.el("input", "compass-add-new-name");
+  newWordInput.type = "text";
+  newWordInput.autocomplete = "off";
+  newWordInput.placeholder = "Word name";
+  newWordInput.setAttribute("aria-label", "New word name");
+  const newWordSideSelect = ctx.el("select", "compass-add-new-side");
+  newWordSideSelect.setAttribute("aria-label", "Side");
+  for (const side of SIDES) {
+    const opt = ctx.el("option", "", SIDE_LABELS[side]);
+    opt.value = side;
+    newWordSideSelect.append(opt);
+  }
+  newWordRow.append(newWordInput, newWordSideSelect);
+  const newWordError = ctx.el("div", "compass-add-new-error");
+  newWordError.hidden = true;
+  const newWordActions = ctx.el("div", "compass-add-new-actions");
+  const newWordCancel = ctx.button("compass-add-new-cancel", "Cancel");
+  const newWordSubmit = ctx.button("compass-add-new-submit", "Add word");
+  newWordActions.append(newWordCancel, newWordSubmit);
+  newWordBox.append(newWordRow, newWordError, newWordActions);
+  wordsSec.append(chipsRow, wordTools, allWordsBox, newWordBox);
+  const targetSec = ctx.el("div", "compass-add-target-section");
+  const targetInput = ctx.el("input", "compass-add-input compass-zone-input");
+  targetInput.type = "search";
+  targetInput.autocomplete = "off";
+  targetInput.placeholder = "Find a page";
+  targetInput.setAttribute("aria-label", "Find a page");
+  const targetResults = ctx.el("div", "compass-add-results compass-zone-results");
+  targetResults.setAttribute("role", "listbox");
+  targetSec.append(targetInput, targetResults);
+  const relationStatus = ctx.el("div", "compass-add-relation-status");
+  relationStatus.hidden = true;
+  const whereSec = ctx.el("div", "compass-add-option-row compass-add-where");
+  whereSec.append(ctx.el("span", "compass-add-option-label", "Where"));
+  const whereSeg = ctx.el("div", "compass-add-seg");
+  const wherePageBtn = ctx.button("compass-add-seg-btn", "On the page");
+  wherePageBtn.dataset.where = "page";
+  const whereTodayBtn = ctx.button("compass-add-seg-btn", "In today's note");
+  whereTodayBtn.dataset.where = "today";
+  whereSeg.append(wherePageBtn, whereTodayBtn);
+  whereSec.append(whereSeg);
+  const afterSec = ctx.el("div", "compass-add-option-row compass-add-after");
+  afterSec.append(ctx.el("span", "compass-add-option-label", "After saving"));
+  const afterSeg = ctx.el("div", "compass-add-seg");
+  const afterButtons = /* @__PURE__ */ new Map();
+  for (const [id, label] of [
+    ["stay", "Stay"],
+    ["go", "Go there"],
+    ["sidebar", "Open in sidebar"]
+  ]) {
+    const btn = ctx.button("compass-add-seg-btn", label);
+    btn.dataset.after = id;
+    afterButtons.set(id, btn);
+    afterSeg.append(btn);
+  }
+  afterSec.append(afterSeg);
+  const footer = ctx.el("div", "compass-add-footer");
+  const submitBtn = ctx.button("compass-add-submit", "Add");
+  footer.append(submitBtn);
+  pop.append(
+    head,
+    sentenceRow,
+    noticeEl,
+    wordsSec,
+    targetSec,
+    relationStatus,
+    whereSec,
+    afterSec,
+    footer
+  );
+  ctx.lifecycle.node(pop, ctx.dom.root);
+  function currentOntology() {
+    if (ctx.state.hood?.settings?.lists) return ctx.state.hood.settings;
+    return modelSettings(ctx.state.settings?.model ?? {});
+  }
+  function wordDescription(name) {
+    const wordsFeature = ctx.features?.get?.("words");
+    if (typeof wordsFeature?.describe !== "function") return "";
+    try {
+      const desc = wordsFeature.describe(name);
+      return typeof desc === "string" ? desc.trim() : "";
+    } catch {
+      return "";
+    }
+  }
+  function resolveAnchorPoint(anchor, side) {
+    if (anchor && typeof anchor.getBoundingClientRect === "function") {
+      const r = anchor.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        return { x: r.left + r.width / 2, y: r.bottom };
+      }
+    }
+    if (anchor && Number.isFinite(anchor.x) && Number.isFinite(anchor.y)) {
+      return { x: anchor.x, y: anchor.y };
+    }
+    if (isValidSide(side)) {
+      const addBtn = ctx.dom.stage.querySelector(`.compass-zone-add-${side}`);
+      if (addBtn && typeof addBtn.getBoundingClientRect === "function") {
+        const r = addBtn.getBoundingClientRect();
+        if (r.width > 0 || r.height > 0) {
+          return { x: r.left + r.width / 2, y: r.bottom };
+        }
+      }
+    }
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    return { x: stageRect.left + stageRect.width / 2, y: stageRect.top + stageRect.height / 2 };
+  }
+  function reposition() {
+    if (!state || pop.hidden) return;
+    const pt = resolveAnchorPoint(state.anchor, state.side);
+    ctx.placeFloating(pop, pt.x, pt.y);
+  }
+  function activeTargetChoice() {
+    if (!state) return null;
+    if (state.fixedTarget) {
+      return { action: "entity", endpoint: state.fixedTarget };
+    }
+    const items = [...targetResults.querySelectorAll(".compass-result")];
+    const active = items[state.activeResult];
+    if (active) {
+      const action = active.dataset.action || "page";
+      const title = active.dataset.title || active.textContent || "";
+      const uid = active.dataset.uid || "";
+      return {
+        action,
+        endpoint: {
+          uid,
+          kind: "page",
+          title: action === "create-drawing" ? `Drawings/${title}` : title,
+          rawTitle: title
+        }
+      };
+    }
+    if (state.pickedTarget) {
+      return { action: state.pickedAction || "page", endpoint: state.pickedTarget };
+    }
+    return null;
+  }
+  function effectiveEndpoints() {
+    if (!state) return { owner: null, target: null, choice: null };
+    const choice = activeTargetChoice();
+    const other = choice?.endpoint ?? null;
+    if (state.swapped) {
+      return { owner: other, target: state.baseOwner, choice };
+    }
+    return { owner: state.baseOwner, target: other, choice };
+  }
+  function todayUid() {
+    return ctx.host?.dailyPage?.(/* @__PURE__ */ new Date())?.uid ?? null;
+  }
+  function currentRelationCheck() {
+    if (!state) return { alreadyLinked: false, sameWord: null, otherWords: [], message: "" };
+    const { owner, target } = effectiveEndpoints();
+    if (!owner || !target) return { alreadyLinked: false, sameWord: null, otherWords: [], message: "" };
+    return checkExistingRelation({
+      snapshot: ctx.state.snapshot,
+      owner,
+      target,
+      word: state.word,
+      ontology: currentOntology()
+    });
+  }
+  function syncSentenceAndControls() {
+    if (!state) return;
+    const ontology = currentOntology();
+    const { owner, target } = effectiveEndpoints();
+    const otherTitle = state.swapped ? endpointLabel(owner, "") : endpointLabel(target, "");
+    ownerSpan.textContent = endpointLabel(owner, "Choose a page");
+    ownerSpan.classList.toggle("compass-add-placeholder", !owner);
+    wordSpan.textContent = state.word || "Choose a word";
+    wordSpan.classList.toggle("compass-add-placeholder", !state.word);
+    targetSpan.textContent = endpointLabel(target, "Choose a page");
+    targetSpan.classList.toggle("compass-add-placeholder", !target);
+    const swap = swapPlan(state.word, ontology);
+    const canSwapOwnerLinkable = !state.baseOwner || state.baseOwner.kind === "block" || linkableTitle(state.baseOwner.title);
+    const swapAllowed = Boolean(swap.canSwap && canSwapOwnerLinkable);
+    swapBtn.disabled = !swapAllowed;
+    const swapTip = swapAllowed ? "Swap owner and target" : swap.reason || "This word has no paired word.";
+    swapBtn.title = swapTip;
+    swapBtn.setAttribute("aria-label", swapTip);
+    const notice = emptyOwnerNotice({
+      autoSwappedEmpty: state.autoSwappedEmpty,
+      swapped: state.swapped,
+      originalOwner: state.baseOwner,
+      otherTitle
+    });
+    noticeEl.textContent = notice;
+    noticeEl.hidden = !notice;
+    const rel = currentRelationCheck();
+    if (rel.message) {
+      relationStatus.textContent = rel.message;
+      relationStatus.hidden = false;
+      relationStatus.classList.toggle("compass-add-status-blocked", rel.alreadyLinked);
+      relationStatus.classList.toggle("compass-add-status-info", !rel.alreadyLinked);
+    } else {
+      relationStatus.textContent = "";
+      relationStatus.hidden = true;
+      relationStatus.classList.remove("compass-add-status-blocked", "compass-add-status-info");
+    }
+    const today = todayUid();
+    const ownerIsToday = Boolean(today && owner?.uid && owner.uid === today);
+    whereSec.hidden = ownerIsToday;
+    if (ownerIsToday) state.where = "page";
+    wherePageBtn.setAttribute("aria-pressed", state.where === "page" ? "true" : "false");
+    whereTodayBtn.setAttribute("aria-pressed", state.where === "today" ? "true" : "false");
+    for (const [id, btn] of afterButtons.entries()) {
+      btn.setAttribute("aria-pressed", sessionAfter === id ? "true" : "false");
+    }
+    const canSubmit = Boolean(
+      !saving && state.word && isWritableWord(state.word) && owner && target && !rel.alreadyLinked
+    );
+    submitBtn.disabled = !canSubmit;
+  }
+  function activeChipSide() {
+    if (!state) return null;
+    if (state.side == null) return null;
+    if (state.word) {
+      const fromWord = sideOfWord(state.word, currentOntology());
+      if (fromWord) return fromWord;
+    }
+    return state.side;
+  }
+  function renderChips() {
+    if (!state) return;
+    const ontology = currentOntology();
+    const chipSide = activeChipSide();
+    chipsRow.replaceChildren();
+    if (!chipSide) {
+      chipsRow.hidden = true;
+      allWordsBtn.hidden = true;
+      return;
+    }
+    const words = wordsForSide(chipSide, ontology);
+    chipsRow.hidden = words.length === 0;
+    allWordsBtn.hidden = false;
+    allWordsBtn.setAttribute("aria-expanded", state.allWordsOpen ? "true" : "false");
+    for (const item of words) {
+      const chip = ctx.button("compass-add-chip", item.name);
+      chip.dataset.word = item.name;
+      const active = state.word.toLowerCase() === item.name.toLowerCase();
+      chip.setAttribute("aria-pressed", active ? "true" : "false");
+      chip.classList.toggle("compass-add-chip-active", active);
+      const desc = wordDescription(item.name);
+      if (desc) chip.title = desc;
+      chipsRow.append(chip);
+    }
+  }
+  function renderAllWords() {
+    if (!state) return;
+    const showAll = state.side == null || state.allWordsOpen;
+    allWordsBox.hidden = !showAll;
+    allWordsBtn.setAttribute("aria-expanded", showAll ? "true" : "false");
+    if (!showAll) {
+      wordGroupsEl.replaceChildren();
+      return;
+    }
+    const groups = allWordsGrouped(currentOntology(), wordSearchInput.value);
+    wordGroupsEl.replaceChildren();
+    if (!groups.length) {
+      wordGroupsEl.append(ctx.el("div", "compass-result-none", "No matching words."));
+      return;
+    }
+    for (const group of groups) {
+      const wrap = ctx.el("div", "compass-add-word-group");
+      wrap.append(ctx.el("div", "compass-add-word-group-label", group.label));
+      const list = ctx.el("div", "compass-add-word-group-items");
+      for (const item of group.words) {
+        const opt = ctx.button("compass-add-word-option", item.name);
+        opt.dataset.word = item.name;
+        opt.dataset.side = item.side;
+        opt.setAttribute("role", "option");
+        const active = state.word.toLowerCase() === item.name.toLowerCase();
+        opt.setAttribute("aria-selected", active ? "true" : "false");
+        opt.classList.toggle("compass-add-word-option-active", active);
+        const desc = wordDescription(item.name);
+        if (desc) opt.title = desc;
+        list.append(opt);
+      }
+      wrap.append(list);
+      wordGroupsEl.append(wrap);
+    }
+  }
+  function renderNewWordBox() {
+    if (!state) return;
+    newWordBox.hidden = !state.newWordOpen;
+    newWordBtn.setAttribute("aria-expanded", state.newWordOpen ? "true" : "false");
+    newWordSideSelect.hidden = Boolean(state.side);
+    if (state.newWordOpen) {
+      newWordSideSelect.value = state.newWordSide || state.side || "south";
+    }
+    newWordError.textContent = state.newWordError || "";
+    newWordError.hidden = !state.newWordError;
+  }
+  function markTargetResult() {
+    if (!state) return;
+    const items = [...targetResults.querySelectorAll(".compass-result")];
+    items.forEach((item, index) => item.classList.toggle("compass-result-active", index === state.activeResult));
+    items[state.activeResult]?.scrollIntoView?.({ block: "nearest" });
+    syncSentenceAndControls();
+  }
+  function paintTargetResults(text) {
+    if (!state) return;
+    const trimmed = String(text ?? "").trim();
+    targetResults.replaceChildren();
+    state.activeResult = 0;
+    state.pickedTarget = null;
+    state.pickedAction = null;
+    if (trimmed) {
+      if (!titleCache) titleCache = ctx.host.titles();
+      const found = rankTitles(titleCache, trimmed, 20);
+      const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
+      const canLink = linkableTitle(trimmed);
+      for (const row of found) {
+        const item = ctx.button("compass-result", row.title);
+        item.tabIndex = -1;
+        item.dataset.action = "page";
+        item.dataset.uid = row.uid;
+        item.dataset.title = row.title;
+        item.setAttribute("role", "option");
+        targetResults.append(item);
+      }
+      if (canLink && !exactMatch) {
+        const createPageRow = ctx.button("compass-result compass-zone-create-page", `Create page "${trimmed}"`);
+        createPageRow.tabIndex = -1;
+        createPageRow.dataset.action = "create-page";
+        createPageRow.dataset.title = trimmed;
+        createPageRow.setAttribute("role", "option");
+        targetResults.append(createPageRow);
+      }
+      if (canLink && typeof plexus()?.create === "function") {
+        const drawRow = ctx.button("compass-result compass-result-drawing compass-zone-create-drawing", `Create drawing "${trimmed}"`);
+        drawRow.tabIndex = -1;
+        drawRow.dataset.action = "create-drawing";
+        drawRow.dataset.title = trimmed;
+        drawRow.setAttribute("role", "option");
+        targetResults.append(drawRow);
+      }
+      if (!canLink && !found.length) {
+        targetResults.append(ctx.el("div", "compass-result-none", "A page title cannot contain [ or ]."));
+      }
+      markTargetResult();
+    } else {
+      syncSentenceAndControls();
+    }
+    reposition();
+  }
+  function selectWord(word, { closeAllWords = true } = {}) {
+    if (!state || !isWritableWord(word)) return;
+    state.word = word.trim();
+    if (closeAllWords && state.side) {
+      state.allWordsOpen = false;
+      wordSearchInput.value = "";
+    }
+    renderChips();
+    renderAllWords();
+    syncSentenceAndControls();
+    reposition();
+  }
+  function doSwap() {
+    if (!state) return;
+    const swap = swapPlan(state.word, currentOntology());
+    if (!swap.canSwap || !swap.word) return;
+    state.swapped = !state.swapped;
+    state.word = swap.word;
+    if (!state.swapped) state.autoSwappedEmpty = false;
+    renderChips();
+    renderAllWords();
+    syncSentenceAndControls();
+    reposition();
+  }
+  async function submitNewWord() {
+    if (!state) return;
+    const valid = validateNewWord(newWordInput.value);
+    if (!valid.ok) {
+      state.newWordError = valid.reason;
+      renderNewWordBox();
+      reposition();
+      return;
+    }
+    const targetSide = state.side || newWordSideSelect.value || "south";
+    const settingId = SIDE_SETTING_ID[targetSide];
+    const currentRaw = ctx.extensionAPI?.settings?.get?.(settingId) ?? ctx.state.settings?.model?.[targetSide === "north" ? "parent" : targetSide === "south" ? "child" : targetSide === "west" ? "friend" : "challenger"] ?? "";
+    const updated = appendWordToList(currentRaw, valid.name);
+    await ctx.saveSetting(settingId, updated);
+    if (!state) return;
+    state.newWordOpen = false;
+    state.newWordError = "";
+    newWordInput.value = "";
+    state.word = valid.name;
+    if (!state.side) state.allWordsOpen = false;
+    renderChips();
+    renderAllWords();
+    renderNewWordBox();
+    syncSentenceAndControls();
+    reposition();
+    if (!state.fixedTarget) targetInput.focus();
+    else submitBtn.focus();
+  }
+  function showOutcome(outcome) {
+    if (!outcome?.text) return;
+    if (!outcome.showClear) {
+      ctx.setStatus(outcome.text);
+      return;
+    }
+    ctx.setStatus(outcome.text, true);
+    const statusEl = ctx.dom.status;
+    if (!statusEl) return;
+    const showBtn = ctx.button("compass-status-show", "Show");
+    showBtn.addEventListener("click", () => {
+      const clearCmd = ctx.commands?.().find((cmd) => cmd.id === "filter-clear");
+      if (typeof clearCmd?.run === "function") {
+        clearCmd.run();
+      } else {
+        ctx.setLens({ pages: true, blocks: true, drawings: true, regions: true, keyword: "" });
+      }
+      ctx.setStatus("");
+    });
+    statusEl.append(showBtn);
+  }
+  function isHiddenByCurrentFilter(uid, fallbackNode) {
+    if (!uid) return false;
+    const drawnEl = ctx.state.nodeEls?.get?.(uid) ?? ctx.dom.world.querySelector(`.compass-node[data-uid="${uid}"]`);
+    const notVisible = !drawnEl || drawnEl.classList.contains("compass-fade");
+    if (!notVisible) return false;
+    const lens = ctx.state.lens;
+    const quickActive = Boolean(lens?.keyword?.trim()) || lens?.pages === false || lens?.blocks === false || lens?.drawings === false || lens?.regions === false;
+    if (quickActive) return true;
+    const lensesFeature = ctx.features?.get?.("lenses");
+    if (typeof lensesFeature?.hiddenFor === "function") {
+      const candidate = ctx.state.hood?.nodes?.find((node) => node.uid === uid) ?? fallbackNode;
+      if (candidate && lensesFeature.hiddenFor([candidate]).has(uid)) return true;
+    }
+    return false;
+  }
+  async function save() {
+    if (!state || saving) return;
+    const rel = currentRelationCheck();
+    if (rel.alreadyLinked) {
+      showOutcome(outcomeStatus({ ok: false, reason: "have", word: rel.sameWord || state.word }));
+      return;
+    }
+    const { owner, target, choice } = effectiveEndpoints();
+    const word = state.word;
+    if (!word || !isWritableWord(word) || !owner || !target) return;
+    const currentJob = {
+      baseOwner: state.baseOwner,
+      swapped: state.swapped,
+      where: state.where,
+      word,
+      owner,
+      target,
+      choice
+    };
+    saving = true;
+    submitBtn.disabled = true;
+    try {
+      let writeOwnerUid = currentJob.owner.uid;
+      let writeTitle = currentJob.target.kind === "block" ? void 0 : currentJob.target.title;
+      let writeTargetUid = currentJob.target.kind === "block" ? currentJob.target.uid : void 0;
+      let navTarget = currentJob.choice?.endpoint ?? currentJob.target;
+      if (currentJob.choice?.action === "create-drawing") {
+        const cleanName = String(currentJob.choice.endpoint.rawTitle ?? "").trim();
+        if (!linkableTitle(cleanName)) {
+          close();
+          showOutcome(outcomeStatus({ ok: false, reason: "title" }));
+          return;
+        }
+        let existingDrawing = null;
+        try {
+          existingDrawing = ctx.host.findDrawingBlock(cleanName);
+        } catch (error) {
+          console.error("[compass] drawing lookup", error);
+        }
+        const plan = planZoneCreate({ existingDrawingUid: existingDrawing });
+        if (plan.create) {
+          const api = plexus();
+          if (typeof api?.create !== "function") {
+            close();
+            ctx.setStatus("This needs the Roam Plexus extension.");
+            return;
+          }
+          try {
+            await api.create({ title: cleanName });
+          } catch (error) {
+            console.error("[compass] create drawing", error);
+            close();
+            ctx.setStatus("Plexus could not create the drawing.");
+            return;
+          }
+        }
+        const drawingPageTitle = `Drawings/${cleanName}`;
+        if (currentJob.swapped) {
+          const createdUid = await ctx.host.createPage(drawingPageTitle);
+          if (!createdUid) {
+            close();
+            showOutcome(outcomeStatus({ ok: false, reason: "failed" }));
+            return;
+          }
+          writeOwnerUid = createdUid;
+          navTarget = { uid: createdUid, kind: "page", title: drawingPageTitle };
+        } else {
+          writeTitle = drawingPageTitle;
+          writeTargetUid = void 0;
+          navTarget = { uid: "", kind: "page", title: drawingPageTitle };
+        }
+      } else if (currentJob.choice?.action === "create-page" && currentJob.swapped) {
+        const createdUid = await ctx.host.createPage(currentJob.owner.title);
+        if (!createdUid) {
+          close();
+          showOutcome(outcomeStatus({ ok: false, reason: "failed" }));
+          return;
+        }
+        writeOwnerUid = createdUid;
+        navTarget = { uid: createdUid, kind: "page", title: currentJob.owner.title };
+      }
+      if (!writeOwnerUid) {
+        close();
+        showOutcome(outcomeStatus({ ok: false, reason: "missing" }));
+        return;
+      }
+      const effectiveWhere = todayUid() && writeOwnerUid === todayUid() ? "page" : currentJob.where;
+      let result;
+      try {
+        result = await ctx.host.writeAttribute({
+          centerUid: writeOwnerUid,
+          attribute: word,
+          title: writeTitle,
+          targetUid: writeTargetUid,
+          where: effectiveWhere
+        });
+      } catch (error) {
+        console.error("[compass] add", error);
+        result = { ok: false, reason: "failed" };
+      }
+      close();
+      titleCache = null;
+      if (!result?.ok) {
+        showOutcome(outcomeStatus({ ok: false, reason: result?.reason, word }));
+        if (result?.reason === "changed" || result?.reason === "unverified") {
+          ctx.load();
+        }
+        return;
+      }
+      let navUid = navTarget?.uid || "";
+      if (!navUid && navTarget?.title) {
+        navUid = ctx.host.pageByTitle?.(navTarget.title)?.uid || "";
+      }
+      const navKind = navTarget?.kind || "page";
+      if (sessionAfter === "go" && navUid) {
+        showOutcome(outcomeStatus({ ok: true }));
+        ctx.focusUid(navUid);
+        return;
+      }
+      ctx.load();
+      if (sessionAfter === "sidebar" && navUid) {
+        void ctx.openSidebar(navUid, navKind);
+      }
+      const centerUid = ctx.state.current;
+      const involvesCenter = Boolean(
+        centerUid && (writeOwnerUid === centerUid || navUid === centerUid || currentJob.baseOwner.uid === centerUid)
+      );
+      const checkUid = navUid === centerUid ? currentJob.baseOwner.uid : navUid;
+      const hiddenByFilter = involvesCenter && checkUid ? isHiddenByCurrentFilter(checkUid, { uid: checkUid, kind: navKind, title: navTarget?.title || "" }) : false;
+      showOutcome(outcomeStatus({ ok: true, hiddenByFilter }));
+    } finally {
+      saving = false;
+    }
+  }
+  function close({ restoreFocus = false } = {}) {
+    const opener = state?.opener ?? null;
+    state = null;
+    pop.hidden = true;
+    targetInput.value = "";
+    targetResults.replaceChildren();
+    wordSearchInput.value = "";
+    wordGroupsEl.replaceChildren();
+    newWordInput.value = "";
+    newWordError.textContent = "";
+    newWordError.hidden = true;
+    allWordsBox.hidden = true;
+    newWordBox.hidden = true;
+    noticeEl.hidden = true;
+    relationStatus.hidden = true;
+    if (restoreFocus && opener?.isConnected && ctx.state.isOpen) {
+      opener.focus?.({ preventScroll: true });
+    }
+  }
+  function open(request = {}) {
+    if (!ctx.state.isOpen) return;
+    ctx.hideFloating?.();
+    const center = ctx.state.hood?.center;
+    const baseOwner = normalizeEndpoint(request.owner) ?? (center ? { uid: center.uid, kind: center.kind === "block" ? "block" : "page", title: center.title } : null);
+    if (!baseOwner) return;
+    const fixedTarget = normalizeEndpoint(request.target);
+    const side = isValidSide(request.side) ? request.side : null;
+    const ontology = currentOntology();
+    const ownerEmpty = isPageEmpty(ctx.host, baseOwner);
+    const targetEmpty = fixedTarget ? isPageEmpty(ctx.host, fixedTarget) : false;
+    const plan = initialAddPlan({
+      side,
+      word: request.word ?? null,
+      ownerEmpty,
+      targetEmpty,
+      ontology
+    });
+    const opener = request.opener ?? (request.anchor && typeof request.anchor.focus === "function" ? request.anchor : null) ?? (side ? ctx.dom.stage.querySelector(`.compass-zone-add-${side}`) : null);
+    state = {
+      side: plan.side,
+      baseOwner,
+      fixedTarget,
+      pickedTarget: null,
+      pickedAction: null,
+      word: plan.word,
+      swapped: plan.swapped,
+      autoSwappedEmpty: plan.autoSwappedEmpty,
+      where: "page",
+      allWordsOpen: plan.side == null,
+      newWordOpen: plan.needsNewWord,
+      newWordSide: plan.side || "south",
+      newWordError: "",
+      activeResult: 0,
+      anchor: request.anchor ?? null,
+      opener
+    };
+    const heading = plan.side ? SIDE_ADD_LABELS[plan.side] : "Add a relation";
+    titleEl.textContent = heading;
+    pop.setAttribute("aria-label", heading);
+    targetInput.value = "";
+    targetResults.replaceChildren();
+    targetSec.hidden = Boolean(fixedTarget);
+    wordSearchInput.value = "";
+    newWordInput.value = plan.suggestedNewWord;
+    renderChips();
+    renderAllWords();
+    renderNewWordBox();
+    syncSentenceAndControls();
+    pop.hidden = false;
+    reposition();
+    if (state.newWordOpen) {
+      newWordInput.focus({ preventScroll: true });
+      newWordInput.select?.();
+    } else if (!fixedTarget) {
+      targetInput.focus({ preventScroll: true });
+    } else if (state.side == null) {
+      wordSearchInput.focus({ preventScroll: true });
+    } else {
+      submitBtn.focus({ preventScroll: true });
+    }
+  }
+  function isOpen() {
+    return Boolean(state && !pop.hidden);
+  }
+  function contains(target) {
+    return Boolean(target && pop.contains(target));
+  }
+  function centerEdgeAnchor(side) {
+    const c = ctx.state.geometry?.center ?? { w: 240, h: 56 };
+    const flip = ctx.state.geometry?.flip === true;
+    if (side === "north") return { x: 0, y: -c.h / 2 };
+    if (side === "south") return { x: 0, y: c.h / 2 };
+    const left = side === "west" !== flip;
+    return { x: left ? -c.w / 2 : c.w / 2, y: 0 };
+  }
+  function endHandleDrag() {
+    if (!handleDrag) return;
+    handleDrag.lineEl?.remove?.();
+    ctx.dom.root.classList.remove("compass-dragging", "compass-handle-dragging");
+    for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+      hint.classList.remove("compass-hint-hot");
+    }
+    handleDrag = null;
+  }
+  function attachCenterHandles() {
+    const centerEl = ctx.dom.world.querySelector(".compass-node-center");
+    if (!centerEl) return;
+    if (centerEl.querySelector(".compass-center-handle")) return;
+    for (const side of SIDES) {
+      const handle = ctx.el("div", `compass-center-handle compass-center-handle-${side}`);
+      handle.dataset.side = side;
+      handle.setAttribute("aria-hidden", "true");
+      centerEl.append(handle);
+    }
+  }
+  ctx.lifecycle.event(closeBtn, "click", () => close({ restoreFocus: true }));
+  ctx.lifecycle.event(swapBtn, "click", () => doSwap());
+  ctx.lifecycle.event(submitBtn, "click", ctx.guard(() => save()));
+  ctx.lifecycle.event(chipsRow, "click", (event) => {
+    const chip = event.target.closest?.(".compass-add-chip");
+    if (!chip?.dataset?.word) return;
+    selectWord(chip.dataset.word);
+  });
+  ctx.lifecycle.event(chipsRow, "keydown", (event) => {
+    const chips = [...chipsRow.querySelectorAll(".compass-add-chip")];
+    if (!chips.length) return;
+    const currentChip = event.target.closest?.(".compass-add-chip");
+    const index = currentChip ? chips.indexOf(currentChip) : -1;
+    if (event.key === "ArrowRight" || event.key === "Tab" && !event.shiftKey && index >= 0 && index < chips.length - 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      const next = chips[(index + 1) % chips.length];
+      selectWord(next.dataset.word);
+      const updated = chipsRow.querySelector(`.compass-add-chip[data-word="${next.dataset.word.replace(/["\\]/g, "\\$&")}"]`);
+      updated?.focus?.({ preventScroll: true });
+      return;
+    }
+    if (event.key === "ArrowLeft" || event.key === "Tab" && event.shiftKey && index > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      const prev = chips[(index - 1 + chips.length) % chips.length];
+      selectWord(prev.dataset.word);
+      const updated = chipsRow.querySelector(`.compass-add-chip[data-word="${prev.dataset.word.replace(/["\\]/g, "\\$&")}"]`);
+      updated?.focus?.({ preventScroll: true });
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      void save();
+    }
+  });
+  ctx.lifecycle.event(allWordsBtn, "click", () => {
+    if (!state) return;
+    state.allWordsOpen = !state.allWordsOpen;
+    if (state.allWordsOpen) {
+      state.newWordOpen = false;
+      renderNewWordBox();
+    }
+    renderAllWords();
+    reposition();
+    if (state.allWordsOpen) wordSearchInput.focus({ preventScroll: true });
+  });
+  ctx.lifecycle.event(wordSearchInput, "input", () => {
+    renderAllWords();
+    reposition();
+  });
+  ctx.lifecycle.event(wordSearchInput, "keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const first = wordGroupsEl.querySelector(".compass-add-word-option");
+      if (first?.dataset?.word) {
+        selectWord(first.dataset.word);
+        if (state && !state.fixedTarget) targetInput.focus({ preventScroll: true });
+        else submitBtn.focus({ preventScroll: true });
+      }
+    }
+  });
+  ctx.lifecycle.event(wordGroupsEl, "click", (event) => {
+    const opt = event.target.closest?.(".compass-add-word-option");
+    if (!opt?.dataset?.word) return;
+    selectWord(opt.dataset.word);
+    if (state && !state.fixedTarget) targetInput.focus({ preventScroll: true });
+    else submitBtn.focus({ preventScroll: true });
+  });
+  ctx.lifecycle.event(newWordBtn, "click", () => {
+    if (!state) return;
+    state.newWordOpen = !state.newWordOpen;
+    state.newWordError = "";
+    if (state.newWordOpen) {
+      state.allWordsOpen = false;
+      renderAllWords();
+    }
+    renderNewWordBox();
+    reposition();
+    if (state.newWordOpen) newWordInput.focus({ preventScroll: true });
+  });
+  ctx.lifecycle.event(newWordCancel, "click", () => {
+    if (!state) return;
+    state.newWordOpen = false;
+    state.newWordError = "";
+    renderNewWordBox();
+    reposition();
+  });
+  ctx.lifecycle.event(newWordSubmit, "click", ctx.guard(() => submitNewWord()));
+  ctx.lifecycle.event(newWordInput, "keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      void submitNewWord();
+    }
+  });
+  ctx.lifecycle.event(targetInput, "input", () => paintTargetResults(targetInput.value));
+  ctx.lifecycle.event(targetInput, "keydown", (event) => {
+    const items = [...targetResults.querySelectorAll(".compass-result")];
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!items.length || !state) return;
+      state.activeResult = ctx.clamp(state.activeResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
+      markTargetResult();
+      return;
+    }
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!state) return;
+      if (items[state.activeResult]) {
+        void save();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      close({ restoreFocus: true });
+      return;
+    }
+    if (event.key === "Tab") {
+      event.preventDefault();
+    }
+  });
+  ctx.lifecycle.event(targetResults, "mousedown", (event) => {
+    event.preventDefault();
+  });
+  ctx.lifecycle.event(targetResults, "click", (event) => {
+    const item = event.target.closest?.(".compass-result");
+    if (!item || !state) return;
+    const items = [...targetResults.querySelectorAll(".compass-result")];
+    const index = items.indexOf(item);
+    if (index >= 0) {
+      state.activeResult = index;
+      markTargetResult();
+    }
+    if (!state.word) {
+      const action = item.dataset.action || "page";
+      const title = item.dataset.title || item.textContent || "";
+      state.pickedAction = action;
+      state.pickedTarget = {
+        uid: item.dataset.uid || "",
+        kind: "page",
+        title: action === "create-drawing" ? `Drawings/${title}` : title,
+        rawTitle: title
+      };
+      targetInput.value = title;
+      targetResults.replaceChildren();
+      syncSentenceAndControls();
+      wordSearchInput.focus({ preventScroll: true });
+      return;
+    }
+    void save();
+  });
+  ctx.lifecycle.event(whereSeg, "click", (event) => {
+    const btn = event.target.closest?.(".compass-add-seg-btn");
+    if (!btn?.dataset?.where || !state) return;
+    state.where = btn.dataset.where === "today" ? "today" : "page";
+    syncSentenceAndControls();
+  });
+  ctx.lifecycle.event(afterSeg, "click", (event) => {
+    const btn = event.target.closest?.(".compass-add-seg-btn");
+    if (!btn?.dataset?.after) return;
+    const val = btn.dataset.after;
+    if (val === "stay" || val === "go" || val === "sidebar") {
+      sessionAfter = val;
+      syncSentenceAndControls();
+    }
+  });
+  ctx.lifecycle.event(pop, "keydown", (event) => {
+    if (!state) return;
+    if (event.key === "Enter" && event.target !== targetInput && event.target !== wordSearchInput && event.target !== newWordInput) {
+      const tag = event.target?.tagName;
+      if (tag !== "BUTTON" && tag !== "SELECT") {
+        event.preventDefault();
+        event.stopPropagation();
+        void save();
+      }
+    }
+  });
+  ctx.lifecycle.event(ctx.dom.stage, "pointerdown", (event) => {
+    if (event.button !== 0 || handleDrag) return;
+    const handle = event.target.closest?.(".compass-center-handle");
+    if (!handle?.dataset?.side) return;
+    if (ctx.dom.root.dataset.view && ctx.dom.root.dataset.view !== "compass") return;
+    event.preventDefault();
+    event.stopPropagation();
+    handleDrag = {
+      side: handle.dataset.side,
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startY: event.clientY,
+      active: false,
+      lineEl: null
+    };
+  }, true);
+  ctx.lifecycle.event(globalThis, "pointermove", (event) => {
+    if (!handleDrag) return;
+    if (handleDrag.pointerId != null && event.pointerId != null && event.pointerId !== handleDrag.pointerId) return;
+    const dx = event.clientX - handleDrag.startX;
+    const dy = event.clientY - handleDrag.startY;
+    if (!handleDrag.active) {
+      if (Math.hypot(dx, dy) < 4) return;
+      handleDrag.active = true;
+      ctx.dom.root.classList.add("compass-dragging", "compass-handle-dragging");
+      for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+        const s = hint.dataset.side;
+        if (s && SIDE_LABELS[s]) hint.textContent = SIDE_LABELS[s];
+      }
+      const line = ctx.svg("path", "compass-handle-line");
+      ctx.dom.edgeLayer.append(line);
+      handleDrag.lineEl = line;
+    }
+    const geometry = ctx.state.geometry;
+    if (!geometry) return;
+    const anchor = centerEdgeAnchor(handleDrag.side);
+    const worldPt = ctx.clientToWorld(event.clientX, event.clientY);
+    handleDrag.lineEl?.setAttribute("d", `M${anchor.x},${anchor.y} L${worldPt.x},${worldPt.y}`);
+    const hoveredSide = sideAt(worldPt, geometry.center, geometry.flip === true);
+    for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+      hint.classList.toggle("compass-hint-hot", hint.dataset.side === hoveredSide);
+    }
+  });
+  function onHandlePointerUp(event) {
+    if (!handleDrag) return;
+    if (handleDrag.pointerId != null && event.pointerId != null && event.pointerId !== handleDrag.pointerId) return;
+    const drag = handleDrag;
+    endHandleDrag();
+    if (event.type === "pointercancel" || !drag.active || !ctx.state.geometry) return;
+    const side = sideAt(
+      ctx.clientToWorld(event.clientX, event.clientY),
+      ctx.state.geometry.center,
+      ctx.state.geometry.flip === true
+    );
+    if (side) {
+      open({ side, anchor: { x: event.clientX, y: event.clientY } });
+    }
+  }
+  ctx.lifecycle.event(globalThis, "pointerup", onHandlePointerUp);
+  ctx.lifecycle.event(globalThis, "pointercancel", onHandlePointerUp);
+  ctx.lifecycle.add(() => {
+    endHandleDrag();
+    close();
+  });
+  return {
+    name: "add",
+    open,
+    close,
+    isOpen,
+    reposition,
+    contains,
+    afterRender({ view } = {}) {
+      if (view === "compass") attachCenterHandles();
+    },
+    nodeMenu(uid, node) {
+      if (node?.kind === "group") return [];
+      const center = ctx.state.hood?.center;
+      const isCenter = Boolean(center && uid === center.uid);
+      if (isCenter) {
+        return [{
+          title: "Add relation…",
+          run: () => open({
+            owner: { uid: center.uid, kind: center.kind === "block" ? "block" : "page", title: center.title },
+            anchor: ctx.state.nodeEls?.get?.(uid) ?? null
+          })
+        }];
+      }
+      if (!node || node.kind !== "page" && node.kind !== "block" || node.style === "board") return [];
+      return [{
+        title: "Add relation…",
+        run: () => open({
+          owner: { uid: node.uid, kind: node.kind, title: node.title },
+          anchor: ctx.state.nodeEls?.get?.(uid) ?? null
+        })
+      }];
+    },
+    evidenceActions({ node, item } = {}) {
+      const center = ctx.state.hood?.center;
+      if (!center?.uid || !node?.uid) return [];
+      if (node.kind !== "page" && node.kind !== "block") return [];
+      if (node.style === "board") return [];
+      if (Array.isArray(node.evidence) && node.evidence[0] !== item) return [];
+      return [{
+        title: "Add another relation…",
+        run: () => open({
+          owner: { uid: center.uid, kind: center.kind === "block" ? "block" : "page", title: center.title },
+          target: { uid: node.uid, kind: node.kind, title: node.title },
+          anchor: ctx.state.nodeEls?.get?.(node.uid) ?? null
+        })
+      }];
+    },
+    onEscape() {
+      if (handleDrag) {
+        const active = handleDrag.active;
+        endHandleDrag();
+        if (active) return true;
+      }
+      if (!isOpen()) return false;
+      if (state.newWordOpen && (!state.side || wordsForSide(state.side, currentOntology()).length > 0)) {
+        state.newWordOpen = false;
+        state.newWordError = "";
+        renderNewWordBox();
+        reposition();
+        return true;
+      }
+      if (state.allWordsOpen && state.side) {
+        state.allWordsOpen = false;
+        wordSearchInput.value = "";
+        renderAllWords();
+        reposition();
+        return true;
+      }
+      close({ restoreFocus: true });
+      return true;
+    },
+    onClose() {
+      endHandleDrag();
+      close();
+      titleCache = null;
+    },
+    onNavigate({ changed } = {}) {
+      if (changed) {
+        endHandleDrag();
+        close();
+      }
     }
   };
 }
@@ -6189,6 +7711,7 @@ function createPins(ctx) {
       if (uid) {
         chip.classList.add("compass-pin-user");
         chip.dataset.pinUid = uid;
+        chip.dataset.pinTitle = jump2?.textContent?.trim() || uid;
       }
     }
     const periodicList = resolvePeriodic(/* @__PURE__ */ new Date());
@@ -6203,6 +7726,10 @@ function createPins(ctx) {
       const chip = ctx.el("span", "compass-pin-chip compass-pin-periodic");
       chip.dataset.periodicId = item.id;
       chip.dataset.exists = item.exists ? "true" : "false";
+      if (item.exists && item.uid) {
+        chip.dataset.pinUid = item.uid;
+        chip.dataset.pinTitle = item.title;
+      }
       chip.title = item.title;
       if (item.exists && item.uid && item.uid === ctx?.state?.current) {
         chip.classList.add("compass-pin-active");
@@ -6273,12 +7800,32 @@ function createPins(ctx) {
     ctx.placeFloating(ctx.dom.menu, clientX, clientY);
     ctx.dom.menu.querySelector("button")?.focus();
   }
+  function clearStageDropHints() {
+    ctx?.dom?.root?.classList?.remove("compass-dragging");
+    for (const hint of ctx?.dom?.stage?.querySelectorAll?.(".compass-hint") ?? []) {
+      hint.classList.remove("compass-hint-hot");
+    }
+  }
   function clearDrag() {
     if (!drag) return;
     drag.chip?.classList?.remove("compass-pin-dragging");
     ctx?.dom?.pinRow?.classList?.remove("compass-pins-dragging");
+    if (drag.stageActive) clearStageDropHints();
     if (dropMarker) dropMarker.hidden = true;
     drag = null;
+  }
+  function stageDropPoint(clientX, clientY) {
+    const directional = !ctx?.dom?.root?.dataset?.view || ctx.dom.root.dataset.view === "compass";
+    if (!directional || !ctx?.state?.geometry || !ctx?.dom?.stage || typeof ctx?.clientToWorld !== "function") {
+      return { overStage: false, side: null };
+    }
+    const pinRect = ctx.dom.pinRow.getBoundingClientRect();
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    const overStage = clientY > pinRect.bottom + 12 && clientY >= stageRect.top && clientY <= stageRect.bottom && clientX >= stageRect.left && clientX <= stageRect.right;
+    if (!overStage) return { overStage: false, side: null };
+    const worldPt = ctx.clientToWorld(clientX, clientY);
+    const side = sideAt(worldPt, ctx.state.geometry.center, ctx.state.geometry.flip === true);
+    return { overStage: true, side };
   }
   function computeDropTarget(clientX, clientY) {
     const chips = [...ctx?.dom?.pinRow?.querySelectorAll(".compass-pin-user") ?? []];
@@ -6416,20 +7963,26 @@ function createPins(ctx) {
     });
     ctx.lifecycle.event(ctx.dom.pinRow, "pointerdown", (event) => {
       if (event.button !== 0 || drag) return;
-      if (event.target.closest?.(".compass-pin-remove, .compass-pin-periodic, .compass-pin-confirm")) {
+      if (event.target.closest?.(".compass-pin-remove, .compass-pin-confirm")) {
         return;
       }
       const userChip = event.target.closest?.(".compass-pin-user");
-      const uid = userChip?.dataset?.pinUid;
-      if (!userChip || !uid) return;
+      const periodicChip = !userChip ? event.target.closest?.('.compass-pin-periodic[data-exists="true"]') : null;
+      const chip = userChip || periodicChip;
+      const uid = chip?.dataset?.pinUid;
+      if (!chip || !uid) return;
       drag = {
         uid,
+        title: chip.dataset.pinTitle || uid,
+        reorderable: Boolean(userChip),
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
         active: false,
+        stageActive: false,
         beforeUid: void 0,
-        chip: userChip
+        dropSide: null,
+        chip
       };
     });
     ctx.lifecycle.event(globalThis, "pointermove", (event) => {
@@ -6442,6 +7995,34 @@ function createPins(ctx) {
         drag.active = true;
         drag.chip.classList.add("compass-pin-dragging");
         ctx.dom.pinRow.classList.add("compass-pins-dragging");
+      }
+      const stageHit = stageDropPoint(event.clientX, event.clientY);
+      if (stageHit.overStage) {
+        dropMarker.hidden = true;
+        drag.beforeUid = void 0;
+        drag.dropSide = stageHit.side;
+        if (!drag.stageActive) {
+          drag.stageActive = true;
+          ctx.dom.root.classList.add("compass-dragging");
+          for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+            const s = hint.dataset.side;
+            if (s && SIDE_LABELS[s]) hint.textContent = SIDE_LABELS[s];
+          }
+        }
+        for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+          hint.classList.toggle("compass-hint-hot", hint.dataset.side === stageHit.side);
+        }
+        return;
+      }
+      if (drag.stageActive) {
+        drag.stageActive = false;
+        clearStageDropHints();
+      }
+      drag.dropSide = null;
+      if (!drag.reorderable) {
+        dropMarker.hidden = true;
+        drag.beforeUid = void 0;
+        return;
       }
       const target = computeDropTarget(event.clientX, event.clientY);
       if (!target) {
@@ -6466,7 +8047,16 @@ function createPins(ctx) {
       ctx.later?.(() => {
         suppressPinClick = false;
       }, 0);
-      if (state.beforeUid === void 0) return;
+      if (state.dropSide) {
+        const entity = ctx?.host?.entity?.(state.uid) ?? { uid: state.uid, kind: "page", title: state.title };
+        ctx?.features?.get?.("add")?.open?.({
+          side: state.dropSide,
+          target: entity,
+          anchor: { x: event.clientX, y: event.clientY }
+        });
+        return;
+      }
+      if (!state.reorderable || state.beforeUid === void 0) return;
       const currentPins = ctx?.state?.settings?.pins ?? [];
       const next = reorderPins(currentPins, state.uid, state.beforeUid);
       if (next !== currentPins) {
@@ -13038,7 +14628,7 @@ function createZen(ctx) {
 
 // src/model/outline-export.js
 var INDENT = "    ";
-var SIDES = Object.freeze([
+var SIDES2 = Object.freeze([
   Object.freeze(["north", "Parents"]),
   Object.freeze(["south", "Children"]),
   Object.freeze(["west", "Friends"]),
@@ -13161,7 +14751,7 @@ function compassOutline(hood, options = {}) {
   if (!topText) return "";
   const lines = [lineAt(0, topText)];
   const nodes = Array.isArray(hood?.nodes) ? hood.nodes : [];
-  for (const [zone, heading] of SIDES) {
+  for (const [zone, heading] of SIDES2) {
     const section = [];
     for (const node of nodes) {
       if (!node || node.zone !== zone) continue;
@@ -16503,6 +18093,15 @@ function createDrawings(ctx) {
 }
 
 // src/view/features/drop.js
+var ROAM_APP_ROUTE = /(?:^|[#/])(?:app|offline)\/([^/?#]+)\/(page|block)\/([^/?#]+)/i;
+var RELATIVE_HASH_ROUTE = /^#\/(page|block)\/([^/?#]+)/i;
+function safeDecode(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
 function draggedBlockUid(target) {
   if (!target || typeof target.closest !== "function") return null;
   if (target.closest(".window-headers")) return null;
@@ -16520,6 +18119,57 @@ function draggedBlockUid(target) {
   }
   return null;
 }
+function roamUidFromUrl(rawUrl, graphName = "") {
+  if (typeof rawUrl !== "string") return null;
+  const line = rawUrl.split(/\r?\n/).map((item) => item.trim()).find((item) => item && !item.startsWith("# "));
+  if (!line) return null;
+  const expectedGraph = typeof graphName === "string" ? graphName.trim() : "";
+  const appMatch = ROAM_APP_ROUTE.exec(line);
+  if (appMatch) {
+    const urlGraph = safeDecode(appMatch[1] ?? "").trim();
+    const kind = appMatch[2].toLowerCase() === "block" ? "block" : "page";
+    const uid = safeDecode(appMatch[3] ?? "").trim();
+    if (!uid) return null;
+    if (expectedGraph && urlGraph && urlGraph !== expectedGraph) return null;
+    return { uid, kind };
+  }
+  const hashMatch = RELATIVE_HASH_ROUTE.exec(line);
+  if (hashMatch) {
+    const kind = hashMatch[1].toLowerCase() === "block" ? "block" : "page";
+    const uid = safeDecode(hashMatch[2] ?? "").trim();
+    return uid ? { uid, kind } : null;
+  }
+  return null;
+}
+function draggedLinkItem(target, graphName = "") {
+  if (!target || typeof target.closest !== "function") return null;
+  if (target.closest(".window-headers, .compass-root")) return null;
+  const link = target.closest("a[href]");
+  if (!link) return null;
+  const href = link.getAttribute?.("href") || link.href || "";
+  return roamUidFromUrl(href, graphName);
+}
+function itemFromDataTransfer(dataTransfer, graphName = "") {
+  if (!dataTransfer || typeof dataTransfer.getData !== "function") return null;
+  for (const type of ["text/uri-list", "URL", "text/plain"]) {
+    let raw = "";
+    try {
+      raw = dataTransfer.getData(type) || "";
+    } catch {
+      raw = "";
+    }
+    const found = roamUidFromUrl(raw, graphName);
+    if (found) return found;
+  }
+  return null;
+}
+function currentGraphName(ctx) {
+  const fromHost = ctx?.host?.graphName?.();
+  if (typeof fromHost === "string" && fromHost) return fromHost;
+  const scope = globalThis.window ?? globalThis;
+  const name = (scope.roamAlphaAPI ?? globalThis.roamAlphaAPI)?.graph?.name;
+  return typeof name === "string" ? name : "";
+}
 function createDrop(ctx) {
   const root = ctx?.dom?.root;
   const stage = ctx?.dom?.stage;
@@ -16530,9 +18180,19 @@ function createDrop(ctx) {
   const hint = ctx.el("div", "compass-drop-hint");
   hint.hidden = true;
   hint.setAttribute("aria-hidden", "true");
-  hint.append(ctx.el("div", "compass-drop-pill", "Drop to center this block"));
+  const zoneEls = /* @__PURE__ */ new Map();
+  const centerPill = ctx.el("div", "compass-drop-pill compass-drop-zone compass-drop-zone-center", "Center");
+  centerPill.dataset.dropZone = "center";
+  zoneEls.set("center", centerPill);
+  hint.append(centerPill);
+  for (const side of ["north", "south", "west", "east"]) {
+    const sideEl = ctx.el("div", `compass-drop-zone compass-drop-zone-${side}`, SIDE_LABELS[side]);
+    sideEl.dataset.dropZone = side;
+    zoneEls.set(side, sideEl);
+    hint.append(sideEl);
+  }
   ctx.lifecycle.node(hint, stage);
-  let draggedUid = null;
+  let draggedItem = null;
   let clearTimer = null;
   function cancelClear() {
     if (clearTimer != null) {
@@ -16540,32 +18200,70 @@ function createDrop(ctx) {
       clearTimer = null;
     }
   }
-  function showHint() {
+  function setHotZone(zone) {
+    const directional = !root.dataset.view || root.dataset.view === "compass";
+    for (const [key, element] of zoneEls) {
+      if (key !== "center") element.hidden = !directional;
+      element.classList.toggle("compass-drop-zone-hot", key === zone);
+    }
+  }
+  function showHint(zone = "center") {
+    setHotZone(zone);
     if (hint.hidden) hint.hidden = false;
   }
   function hideHint() {
     if (!hint.hidden) hint.hidden = true;
+    for (const element of zoneEls.values()) {
+      element.classList.remove("compass-drop-zone-hot");
+    }
   }
   function clearDragState() {
-    if (draggedUid == null && hint.hidden) return;
+    if (draggedItem == null && hint.hidden) return;
     cancelClear();
-    draggedUid = null;
+    draggedItem = null;
     hideHint();
+  }
+  function dropZoneAt(event) {
+    const directional = !root.dataset.view || root.dataset.view === "compass";
+    if (!directional || !ctx.state.geometry) return "center";
+    const x = event?.clientX;
+    const y = event?.clientY;
+    if (!Number.isFinite(x) || !Number.isFinite(y) || x === 0 && y === 0) return "center";
+    const rect = stage.getBoundingClientRect();
+    if (!rect.width || !rect.height) return "center";
+    const dx = x - (rect.left + rect.width / 2);
+    const dy = y - (rect.top + rect.height / 2);
+    const midW = Math.max(90, rect.width * 0.16);
+    const midH = Math.max(54, rect.height * 0.16);
+    if (Math.abs(dx) <= midW && Math.abs(dy) <= midH) return "center";
+    const worldPt = ctx.clientToWorld(x, y);
+    const side = sideAt(worldPt, ctx.state.geometry.center, ctx.state.geometry.flip === true);
+    return side ?? "center";
+  }
+  function resolveDragged(event) {
+    if (draggedItem) return draggedItem;
+    return itemFromDataTransfer(event?.dataTransfer, currentGraphName(ctx));
   }
   function onDragStart(event) {
     cancelClear();
-    draggedUid = draggedBlockUid(event?.target);
+    const blockUid = draggedBlockUid(event?.target);
+    if (blockUid) {
+      draggedItem = { uid: blockUid, kind: "block" };
+      return;
+    }
+    const graphName = currentGraphName(ctx);
+    draggedItem = draggedLinkItem(event?.target, graphName) ?? itemFromDataTransfer(event?.dataTransfer, graphName);
   }
   function onDragEnd() {
     cancelClear();
-    draggedUid = null;
+    draggedItem = null;
     hideHint();
   }
   function onDocDrop() {
     cancelClear();
     clearTimer = globalThis.setTimeout(() => {
       clearTimer = null;
-      draggedUid = null;
+      draggedItem = null;
       hideHint();
     }, 0);
   }
@@ -16573,7 +18271,7 @@ function createDrop(ctx) {
     clearDragState();
   }
   function onDocDragLeave(event) {
-    if (draggedUid == null && hint.hidden) return;
+    if (draggedItem == null && hint.hidden) return;
     const x = event?.clientX;
     const y = event?.clientY;
     if (typeof x !== "number" || typeof y !== "number") return;
@@ -16584,7 +18282,9 @@ function createDrop(ctx) {
     }
   }
   function onDragOver(event) {
-    if (!draggedUid || !ctx?.state?.isOpen) return;
+    if (!ctx?.state?.isOpen) return;
+    const item = resolveDragged(event);
+    if (!item) return;
     event.preventDefault();
     if (event.dataTransfer) {
       try {
@@ -16592,7 +18292,7 @@ function createDrop(ctx) {
       } catch {
       }
     }
-    showHint();
+    showHint(dropZoneAt(event));
   }
   function onDragLeave(event) {
     if (hint.hidden) return;
@@ -16601,13 +18301,26 @@ function createDrop(ctx) {
     hideHint();
   }
   function onDrop(event) {
-    if (!draggedUid || !ctx?.state?.isOpen) return;
+    if (!ctx?.state?.isOpen) return;
+    const item = resolveDragged(event);
+    if (!item) return;
     event.preventDefault();
     cancelClear();
-    const uid = draggedUid;
-    draggedUid = null;
+    const zone = dropZoneAt(event);
+    draggedItem = null;
     hideHint();
-    ctx.focusUid?.(uid);
+    if (zone === "center") {
+      ctx.focusUid?.(item.uid);
+      return;
+    }
+    const entity = ctx.host?.entity?.(item.uid);
+    if (!entity) return;
+    const anchor = Number.isFinite(event?.clientX) && Number.isFinite(event?.clientY) && (event.clientX !== 0 || event.clientY !== 0) ? { x: event.clientX, y: event.clientY } : void 0;
+    ctx.features?.get?.("add")?.open?.({
+      side: zone,
+      target: entity,
+      anchor
+    });
   }
   ctx.lifecycle.event(doc, "dragstart", onDragStart, true);
   ctx.lifecycle.event(doc, "dragend", onDragEnd, true);
@@ -16621,7 +18334,7 @@ function createDrop(ctx) {
   ctx.lifecycle.add?.(() => cancelClear());
   function onClose() {
     cancelClear();
-    draggedUid = null;
+    draggedItem = null;
     hideHint();
   }
   return {
@@ -16795,6 +18508,7 @@ function createMore(ctx) {
 
 // src/view/features/index.js
 var FEATURES = Object.freeze([
+  createAdd,
   createTrail2,
   createPins,
   createViews,
@@ -16871,7 +18585,6 @@ function markHover(root, node) {
 var SVG_NS = "http://www.w3.org/2000/svg";
 var SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
 var ZONE_ADD_LABEL = { north: "Add a parent", south: "Add a child", west: "Add a friend", east: "Add a challenger" };
-var ZONE_NOUN = { north: "parent", south: "child", west: "friend", east: "challenger" };
 var ENTER_FROM = { north: [0, -36], south: [0, 36], west: [-36, 0], east: [36, 0], siblings: [36, 0] };
 var CLICK_DELAY = 230;
 var HISTORY_CAP = 100;
@@ -16879,7 +18592,7 @@ var THUMB_WIDTH = 160;
 var HOVER_WIDTH = 480;
 var BLOCK_REF = /^\(\(([^)]+)\)\)$/;
 var PAGE_REF = /^\[\[(.+)\]\]$/;
-function plexus() {
+function plexus2() {
   const api = globalThis.window?.RoamPlexus;
   return api && api.apiVersion >= 1 ? api : null;
 }
@@ -17196,21 +18909,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   hover.hidden = true;
   const related = el("div", "compass-related");
   related.hidden = true;
-  const zonePopEl = el("div", "compass-zone-pop");
-  zonePopEl.hidden = true;
-  zonePopEl.setAttribute("role", "dialog");
-  zonePopEl.setAttribute("aria-label", "Add a related page");
-  const zoneTitle = el("div", "compass-zone-title");
-  const zoneSub = el("div", "compass-zone-sub");
-  const zoneInput = el("input", "compass-zone-input");
-  zoneInput.type = "search";
-  zoneInput.autocomplete = "off";
-  zoneInput.placeholder = "Find a page";
-  zoneInput.setAttribute("aria-label", "Find a page");
-  const zoneResults = el("div", "compass-zone-results");
-  zoneResults.setAttribute("role", "listbox");
-  zonePopEl.append(zoneTitle, zoneSub, zoneInput, zoneResults);
-  root.append(bar, pinRow, urls, stage, menu, details, ghost, hover, related, zonePopEl);
+  root.append(bar, pinRow, urls, stage, menu, details, ghost, hover, related);
   const features = createFeatures();
   const nodeEls = /* @__PURE__ */ new Map();
   const chipEls = /* @__PURE__ */ new Map();
@@ -17265,10 +18964,6 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let emptyCounts = {};
   const pageAttrCache = /* @__PURE__ */ new Map();
   let linksMode = false;
-  let zoneTarget = null;
-  let zoneAnchor = null;
-  let zoneOpener = null;
-  let activeZoneResult = 0;
   let forceSidecar = false;
   const partUrls = /* @__PURE__ */ new Set();
   const rawOpenInMain = host.openInMain.bind(host);
@@ -17344,8 +19039,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       observedSidebar = sidebar || null;
     }
   }
-  function clampZonePop() {
-    if (zoneAnchor && !zonePopEl.hidden) placeFloating(zonePopEl, zoneAnchor.x, zoneAnchor.y);
+  function repositionAddPop() {
+    features.get("add")?.reposition?.();
   }
   function refitIfResized() {
     if (root.hidden || !geometry || typeof stage.getBoundingClientRect !== "function") return;
@@ -17356,7 +19051,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     lastStageW = w;
     lastStageH = h;
     if (autoFitted) fit(false);
-    clampZonePop();
+    repositionAddPop();
   }
   function placeFrame(force = true) {
     syncFrameObservers();
@@ -17372,7 +19067,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       root.style.right = `${inset}px`;
     }
     refitIfResized();
-    clampZonePop();
+    repositionAddPop();
   }
   function applyCamera(glide = false) {
     world.classList.toggle("compass-glide", glide);
@@ -17516,7 +19211,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         }
       }
     ];
-    if (plexus()?.isAvailable?.() === true) {
+    if (plexus2()?.isAvailable?.() === true) {
       builtIn.push({ id: "send", title: "Send to drawing", hint: "", run: () => sendToDrawing() });
     }
     const palette = features.get("palette");
@@ -17582,7 +19277,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     hood = buildNeighborhood(snapshot, settings.model, {
       expanded: expandedFor(current),
-      regionLabel: plexusRegionLabels(plexus()),
+      regionLabel: plexusRegionLabels(plexus2()),
       boards,
       cards
     });
@@ -17902,7 +19597,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       return;
     }
     const held = thumbUrls.get(node.uid);
-    const api = plexus();
+    const api = plexus2();
     if (!settings?.drawings || !isDrawingLike(node) || !api || typeof api.thumbnail !== "function") {
       dropThumb(node.uid);
       return;
@@ -17923,7 +19618,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const key = `${node.uid}|${node.string}`;
       if (blob || thumbRenderTried.has(key) || lifecycle.disposed) return;
       thumbRenderTried.add(key);
-      thumbRenderChain = thumbRenderChain.then(() => lifecycle.disposed ? null : requestThumb(plexus() ?? api, node.uid, true)).then(accept).catch((error) => console.error("[compass] thumbnail", error));
+      thumbRenderChain = thumbRenderChain.then(() => lifecycle.disposed ? null : requestThumb(plexus2() ?? api, node.uid, true)).then(accept).catch((error) => console.error("[compass] thumbnail", error));
     }).catch((error) => console.error("[compass] thumbnail", error));
   }
   function revokePartUrls() {
@@ -17948,7 +19643,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function centreRefs() {
     const refs = /* @__PURE__ */ new Set();
     if (current) refs.add(current);
-    const api = plexus();
+    const api = plexus2();
     if (typeof api?.linksOf === "function") {
       try {
         for (const row of api.linksOf(current) ?? []) {
@@ -17974,7 +19669,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     return refs;
   }
   function renderDrawingParts(element, box) {
-    const api = plexus();
+    const api = plexus2();
     revokePartUrls();
     const list = el("div", "compass-parts");
     list.style.top = `${box.h}px`;
@@ -18016,7 +19711,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
   function drawLinkEdges(boxes) {
-    const api = plexus();
+    const api = plexus2();
     if (typeof api?.linksOf !== "function" || !current || !geometry) return;
     let rows = [];
     try {
@@ -18111,7 +19806,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const strings = [];
     outlineStrings(snapshot?.outline, strings);
     if (hood?.center?.plexus === "drawing") {
-      const api = plexus();
+      const api = plexus2();
       if (typeof api?.linksOf === "function") {
         try {
           for (const row of api.linksOf(current) ?? []) {
@@ -18137,174 +19832,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       urls.append(block);
     }
   }
-  function hideZonePop() {
-    zonePopEl.hidden = true;
-    zoneInput.value = "";
-    zoneResults.replaceChildren();
-    zoneTarget = null;
-    zoneAnchor = null;
-    zoneOpener = null;
-    activeZoneResult = 0;
-  }
-  function closeZonePopToOpener() {
-    const opener = zoneOpener;
-    hideZonePop();
-    if (opener?.isConnected && !root.hidden) opener.focus?.({ preventScroll: true });
-  }
   function openZonePop(zone, clientX, clientY, opener = null) {
-    hideFloating();
-    zoneTarget = zone;
-    zoneOpener = opener ?? zoneAdds[zone] ?? null;
-    const heading = ZONE_ADD_LABEL[zone] ?? "Add a related page";
-    const attr = ZONE_ATTR[zone];
-    const centerName = hood?.center?.title || "this page";
-    const noun = ZONE_NOUN[zone] || "neighbor";
-    zoneTitle.textContent = heading;
-    zoneSub.textContent = attr ? `Writes ${attr}:: [[page]] on ${centerName}` : `Links it as a ${noun} of ${centerName}`;
-    zonePopEl.setAttribute("aria-label", heading);
-    zonePopEl.hidden = false;
-    const rect = stage.getBoundingClientRect();
-    const x = Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2;
-    const y = Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2;
-    zoneAnchor = { x, y };
-    activeZoneResult = 0;
-    placeFloating(zonePopEl, x, y);
-    zoneInput.focus();
-  }
-  function markZoneResult() {
-    const items = [...zoneResults.querySelectorAll(".compass-result")];
-    items.forEach((item, index) => item.classList.toggle("compass-result-active", index === activeZoneResult));
-    items[activeZoneResult]?.scrollIntoView?.({ block: "nearest" });
-  }
-  function paintZoneResults(text) {
-    const trimmed = String(text ?? "").trim();
-    zoneResults.replaceChildren();
-    activeZoneResult = 0;
-    if (trimmed) {
-      if (!titleCache) titleCache = host.titles();
-      const found = rankTitles(titleCache, trimmed, 20);
-      const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
-      const canLink = linkableTitle(trimmed);
-      for (const row of found) {
-        const item = button("compass-result", row.title);
-        item.tabIndex = -1;
-        item.dataset.action = "page";
-        item.dataset.uid = row.uid;
-        item.dataset.title = row.title;
-        item.setAttribute("role", "option");
-        zoneResults.append(item);
-      }
-      if (canLink && !exactMatch) {
-        const createPageRow = button("compass-result compass-zone-create-page", `Create page "${trimmed}"`);
-        createPageRow.tabIndex = -1;
-        createPageRow.dataset.action = "create-page";
-        createPageRow.dataset.title = trimmed;
-        createPageRow.setAttribute("role", "option");
-        zoneResults.append(createPageRow);
-      }
-      if (canLink && typeof plexus()?.create === "function") {
-        const drawRow = button("compass-result compass-result-drawing compass-zone-create-drawing", `Create drawing "${trimmed}"`);
-        drawRow.tabIndex = -1;
-        drawRow.dataset.action = "create-drawing";
-        drawRow.dataset.title = trimmed;
-        drawRow.setAttribute("role", "option");
-        zoneResults.append(drawRow);
-      }
-      if (!canLink && !found.length) {
-        zoneResults.append(el("div", "compass-result-none", "A page title cannot contain [ or ]."));
-      }
-      markZoneResult();
-    }
-    clampZonePop();
-  }
-  function chooseZoneItem(item) {
-    if (!item || !zoneTarget) return;
-    const zone = zoneTarget;
-    const action = item.dataset.action;
-    const title = item.dataset.title || item.textContent;
-    if (action === "create-drawing") {
-      void createDrawingHere(zone, title);
-      return;
-    }
-    hideZonePop();
-    titleCache = null;
-    void writeZone(zone, title);
-  }
-  function onZoneKey(event) {
-    const items = [...zoneResults.querySelectorAll(".compass-result")];
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!items.length) return;
-      activeZoneResult = clamp3(activeZoneResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
-      markZoneResult();
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (items[activeZoneResult]) chooseZoneItem(items[activeZoneResult]);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeZonePopToOpener();
-    } else if (event.key === "Tab") {
-      event.preventDefault();
-    }
-  }
-  async function writeZone(zone, title) {
-    if (!zone || !current || !title) return;
-    let result;
-    try {
-      result = await host.writeZoneAttribute({ centerUid: current, zone, title });
-    } catch (error) {
-      console.error("[compass] zone", error);
-      setStatus("The write failed.");
-      return;
-    }
-    if (!result?.ok) {
-      if (result?.reason === "have") setStatus("That relation is already there.");
-      else if (result?.reason === "title") setStatus("That title cannot be written as a link.");
-      else if (result?.reason === "unverified") {
-        setStatus(REASONS2.unverified);
-        load();
-      } else if (REASONS2[result?.reason]) {
-        setStatus(REASONS2[result.reason]);
-        if (result.reason === "changed") load();
-      } else setStatus("The write failed.");
-      return;
-    }
-    load();
-  }
-  async function createDrawingHere(zone = zoneTarget, name = zoneInput.value.trim()) {
-    const clean = String(name ?? "").trim();
-    hideZonePop();
-    if (!zone || !clean || !current) return;
-    if (!linkableTitle(clean)) {
-      setStatus("That title cannot be written as a link.");
-      return;
-    }
-    let existing = null;
-    try {
-      existing = host.findDrawingBlock(clean);
-    } catch (error) {
-      console.error("[compass] drawing lookup", error);
-    }
-    const plan = planZoneCreate({ existingDrawingUid: existing });
-    if (plan.create) {
-      const api = plexus();
-      if (typeof api?.create !== "function") {
-        setStatus("This needs the Roam Plexus extension.");
-        return;
-      }
-      try {
-        await api.create({ title: clean });
-      } catch (error) {
-        console.error("[compass] create drawing", error);
-        setStatus("Plexus could not create the drawing.");
-        return;
-      }
-    }
-    titleCache = null;
-    await writeZone(zone, `Drawings/${clean}`);
+    const anchor = Number.isFinite(clientX) && Number.isFinite(clientY) ? { x: clientX, y: clientY } : opener ?? zoneAdds[zone] ?? null;
+    features.get("add")?.open?.({
+      side: zone,
+      anchor,
+      opener: opener ?? zoneAdds[zone] ?? null
+    });
   }
   async function sendToDrawing() {
     if (!hood) return;
@@ -18314,7 +19848,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     ];
     const edges = hood.nodes.map((node) => ({ source: hood.center.uid, target: node.uid }));
     const mode = linksMode ? "links" : "plain";
-    const api = plexus();
+    const api = plexus2();
     if (typeof api?.dropSubgraph !== "function") {
       setStatus("This needs the Roam Plexus extension.");
       return;
@@ -18331,7 +19865,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function renderRelated() {
     related.replaceChildren();
     related.hidden = true;
-    const api = plexus();
+    const api = plexus2();
     if (!settings?.relatedDrawings || typeof api?.linksOf !== "function" || !current || typeof host.drawingRows !== "function") return;
     const refs = centreRefs();
     let rows = [];
@@ -18410,7 +19944,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function showHover(uid, clientX, clientY) {
     const node = uid === hood?.center?.uid ? snapshot?.center : nodeByUid.get(uid);
     const boardNode = node?.style === "board";
-    const api = boardNode ? diagramApi2() : plexus();
+    const api = boardNode ? diagramApi2() : plexus2();
     const allowed = boardNode ? settings?.boards !== false : Boolean(node && isDrawingLike(node));
     if (!node || !allowed || typeof api?.thumbnail !== "function") {
       if (hoverUid) clearHover();
@@ -18463,7 +19997,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     });
   }
   function subscribePlexus() {
-    const api = plexus();
+    const api = plexus2();
     if (plexusOff && plexusApi3 === api) return;
     if (plexusOff) plexusOff();
     if (!api || typeof api.addEventListener !== "function") return;
@@ -18844,7 +20378,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     details.hidden = true;
     details.replaceChildren();
     hideResults();
-    hideZonePop();
+    features.get("add")?.close?.();
   }
   function placeFloating(element, clientX, clientY) {
     const rect = root.getBoundingClientRect();
@@ -18864,7 +20398,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   const { openSidebar, openMain } = createPlexusOpener({
     plexus: () => {
-      const api = plexus();
+      const api = plexus2();
       if (!api || typeof api.open !== "function") return api;
       return {
         apiVersion: api.apiVersion,
@@ -19080,26 +20614,55 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     ghost.hidden = false;
     nodeEls.get(state2.uid)?.classList.add("compass-lifted");
   }
+  function nodeAtClientPoint(clientX, clientY, excludeUid) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+    for (const [uid, element] of nodeEls) {
+      if (uid === excludeUid || !element || element.hidden) continue;
+      if (element.dataset.kind === "group") continue;
+      if (typeof element.getBoundingClientRect !== "function") continue;
+      const r = element.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return uid;
+      }
+    }
+    return null;
+  }
+  function endpointForUid(uid) {
+    if (!uid || !hood) return null;
+    if (uid === hood.center.uid) {
+      return { uid: hood.center.uid, kind: hood.center.kind === "block" ? "block" : "page", title: hood.center.title };
+    }
+    const node = nodeByUid.get(uid);
+    if (!node || node.kind === "group") return null;
+    return { uid: node.uid, kind: node.kind === "block" ? "block" : "page", title: node.title };
+  }
   function endDrag() {
     root.classList.remove("compass-dragging");
     ghost.hidden = true;
     for (const hint of Object.values(hints)) hint.classList.remove("compass-hint-hot");
-    for (const element of nodeEls.values()) element.classList.remove("compass-lifted");
+    for (const element of nodeEls.values()) {
+      element.classList.remove("compass-lifted");
+      element.classList.remove("compass-drop-target");
+    }
   }
   function onPointerDown(event) {
     if (root.hidden || event.button !== 0 || pointer) return;
     const target = event.target;
-    if (!zonePopEl.hidden && !zonePopEl.contains(target) && !target.closest?.(".compass-zone-add")) hideZonePop();
+    const addFeature = features.get("add");
+    if (addFeature?.isOpen?.() && !addFeature.contains?.(target) && !target.closest?.(".compass-zone-add")) {
+      addFeature.close();
+    }
     if (!menu.hidden && !menu.contains(target)) hideFloating();
     if (!details.hidden && !details.contains(target)) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-handle")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
-    if (directionalView && element && !element.classList.contains("compass-node-center")) {
+    if (directionalView && element && !element.classList.contains("compass-node-center") && element.dataset.kind !== "group") {
       pointer = { type: "node", uid: element.dataset.uid, x: event.clientX, y: event.clientY, dragging: false };
       return;
     }
@@ -19123,7 +20686,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const rect = root.getBoundingClientRect();
     ghost.style.left = `${event.clientX - rect.left + 10}px`;
     ghost.style.top = `${event.clientY - rect.top + 10}px`;
-    const side = geometry ? sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true) : null;
+    const dropTargetUid = nodeAtClientPoint(event.clientX, event.clientY, pointer.uid);
+    for (const [uid, element] of nodeEls) {
+      element.classList.toggle("compass-drop-target", Boolean(dropTargetUid && uid === dropTargetUid));
+    }
+    const side = dropTargetUid ? null : geometry ? sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true) : null;
     for (const [name, hint] of Object.entries(hints)) hint.classList.toggle("compass-hint-hot", name === side);
   }
   function onPointerUp(event) {
@@ -19138,6 +20705,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (state2.type !== "node") return;
     endDrag();
     if (event.type === "pointercancel" || !geometry) return;
+    const dropTargetUid = nodeAtClientPoint(event.clientX, event.clientY, state2.uid);
+    if (dropTargetUid) {
+      const owner = endpointForUid(state2.uid);
+      const target = endpointForUid(dropTargetUid);
+      if (owner && target) {
+        features.get("add")?.open?.({
+          owner,
+          target,
+          anchor: { x: event.clientX, y: event.clientY }
+        });
+      }
+      return;
+    }
     handleDrop(state2.uid, sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true));
   }
   function onWheel(event) {
@@ -19157,7 +20737,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     applyCamera(false);
   }
   function openPart(part) {
-    const api = plexus();
+    const api = plexus2();
     if (typeof api?.open !== "function" || !part) return;
     compassNavUntil = Date.now() + 800;
     const work = part.dataset.kind === "frame" ? api.open(current, { frame: part.dataset.id }) : api.open(part.dataset.uid);
@@ -19170,7 +20750,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const add = target.closest?.(".compass-zone-add");
     if (add) {
       event.preventDefault();
-      openZonePop(add.dataset.zone, event.clientX, event.clientY, add);
+      openZonePop(add.dataset.zone, void 0, void 0, add);
       return;
     }
     const start = target.closest?.(".compass-start");
@@ -19352,7 +20932,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const found = rankTitles(titleCache, text, 20);
     results.replaceChildren();
     activeResult = 0;
-    const canDraw2 = Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus());
+    const canDraw2 = Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus2());
     if (!found.length) activeResult = -1;
     if (!found.length && !canDraw2) results.append(el("div", "compass-result-none", "No page by that name"));
     for (const [index, row] of found.entries()) {
@@ -19377,7 +20957,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     focusUid(uid);
   }
   async function newDrawing(title) {
-    const api = plexus();
+    const api = plexus2();
     if (!api || !title) return;
     hideResults();
     searchInput.value = "";
@@ -19422,9 +21002,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     if (!root.contains(event.target) && event.target !== document.body) return;
     const typing = isTypingTarget(event.target);
+    const addFeature = features.get("add");
+    const addOpen = Boolean(addFeature?.isOpen?.());
     if (event.key === "Escape") {
-      if (!zonePopEl.hidden) closeZonePopToOpener();
-      else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
+      if (pointer?.dragging) {
+        pointer = null;
+        endDrag();
+      } else if (addOpen) {
+        addFeature.onEscape?.(event);
+      } else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
       else if (features.any("onEscape", event)) {
       } else close();
       event.preventDefault();
@@ -19432,12 +21018,12 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
-      if (!zonePopEl.hidden) hideZonePop();
+      if (addOpen) addFeature.close();
       searchInput.focus();
       searchInput.select();
       return;
     }
-    if (!zonePopEl.hidden) return;
+    if (addOpen) return;
     if (typing) return;
     if (features.any("onKey", event)) {
       event.preventDefault();
@@ -19592,21 +21178,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   lifecycle.event(forwardButton, "click", () => goForward());
   lifecycle.event(pinButton, "click", guard(() => togglePin()));
   lifecycle.event(outlineButton, "click", guard(() => toggleOutline()));
-  lifecycle.event(zoneInput, "input", () => paintZoneResults(zoneInput.value));
-  lifecycle.event(zoneInput, "keydown", onZoneKey);
-  lifecycle.event(zonePopEl, "mousedown", (event) => {
-    if (event.target !== zoneInput) event.preventDefault();
-  });
-  lifecycle.event(zoneResults, "click", (event) => {
-    chooseZoneItem(event.target.closest?.(".compass-result"));
-  });
   lifecycle.event(related, "click", (event) => {
     const item = event.target.closest?.(".compass-related-item");
     if (!item?.dataset.uid) return;
     event.preventDefault();
     event.stopPropagation();
     const uid = item.dataset.uid;
-    const api = plexus();
+    const api = plexus2();
     if (typeof api?.open === "function") {
       compassNavUntil = Date.now() + 800;
       Promise.resolve(api.open(uid)).catch((error) => console.error("[compass] related open", error));
@@ -19676,7 +21254,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     stageObserver = new globalThis.ResizeObserver(() => {
       if (!root.hidden) {
         refitIfResized();
-        clampZonePop();
+        repositionAddPop();
       }
     });
     syncFrameObservers();

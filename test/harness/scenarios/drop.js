@@ -71,7 +71,10 @@ export const SCENARIOS = {
     root.dispatchEvent(over1);
     h.equal(over1.defaultPrevented, true, "dragover with bullet uid is prevented");
     h.assert(!hint.hidden, "drop hint is visible during dragover");
-    h.equal(h.text(".compass-drop-pill"), "Drop to center this block", "drop hint pill reads expected copy");
+    h.equal(h.text(".compass-drop-pill"), "Center", "drop hint center pill reads Center");
+    for (const [side, label] of [["north", "Parents"], ["south", "Children"], ["west", "Friends"], ["east", "Challengers"]]) {
+      h.equal(h.text(`.compass-drop-zone-${side}`), label, `drop hint ${side} reads ${label}`);
+    }
     h.equal(getComputedStyle(hint).pointerEvents, "none", "drop hint never takes pointer events");
 
     bullet.dispatchEvent(makeDragEvent("dragend"));

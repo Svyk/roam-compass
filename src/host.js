@@ -1,5 +1,5 @@
-import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity } from "./model/attrs.js";
-import { CROSS_QUERY, ZONE_ATTR, planAttributeWrite } from "./model/batch7.js";
+import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity, singleRefTarget } from "./model/attrs.js";
+import { CROSS_QUERY, ZONE_ATTR, linkableTitle, planAttributeWrite } from "./model/batch7.js";
 import { typedParentUids } from "./model/neighborhood.js";
 import { planMove } from "./model/rewrite.js";
 import { drawingTitle, parseAttribute, plainText, tailShape, tokenMatches } from "./model/text.js";
@@ -1150,12 +1150,11 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   return { pulled, assertions: mergeBySourceUid(harcs, derived) };
 }
 
-function sourceHasTitleRef(source, title) {
-  if (!source || typeof source.string !== "string" || !title) return false;
+function sourceHasRef(source, target) {
+  if (!source || typeof source.string !== "string" || !target) return false;
   const parsed = parseAttribute(source.string);
   if (!parsed) return false;
   const shape = tailShape(parsed.tail);
-  const target = { title };
   if (shape.kind === "refs") return shape.values.some((token) => tokenMatches(token, target));
   if (shape.kind === "bare") {
     for (const child of source.children ?? []) {
@@ -1167,13 +1166,14 @@ function sourceHasTitleRef(source, title) {
   return false;
 }
 
-function pickExistingAttribute(assertions, attrLower, title = null) {
+function pickExistingAttribute(assertions, attrLower, valueTarget = null) {
   const matches = assertions.filter(
     (item) => typeof item?.attribute === "string" && item.attribute.toLowerCase() === attrLower && item.source?.uid,
   );
   if (!matches.length) return null;
-  if (title) {
-    const already = matches.find((item) => sourceHasTitleRef(item.source, title));
+  if (valueTarget) {
+    const target = typeof valueTarget === "string" ? { title: valueTarget } : valueTarget;
+    const already = matches.find((item) => sourceHasRef(item.source, target));
     if (already) return already.source;
   }
   const nonText = matches.find((item) => {
@@ -1512,17 +1512,115 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     return null;
   }
 
-  function writeAttribute({ centerUid, attribute, title } = {}) {
+  function writeAttribute({ centerUid, attribute, title, targetUid, where = "page" } = {}) {
     if (typeof centerUid !== "string" || !centerUid) return Promise.resolve({ ok: false, reason: "missing" });
     const attrName = typeof attribute === "string" ? attribute.trim() : "";
     if (!attrName) return Promise.resolve({ ok: false, reason: "attribute" });
     const attrLower = attrName.toLowerCase();
+    const cleanTargetUid = typeof targetUid === "string" ? targetUid.trim() : "";
+    const valueTarget = cleanTargetUid ? { uid: cleanTargetUid } : { title };
     const task = () => withLock(`compass:${currentGraphName()}:${centerUid}`, async () => {
       const api = data();
       const proxyNames = proxyAttributeNames(api);
+
+      if (where === "today") {
+        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing: null });
+        if (!dryRun.ops.length) return { ok: false, reason: dryRun.reason };
+        if (dryRun.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
+
+        const today = dailyPage(new Date());
+        if (today.uid !== centerUid) {
+          const ownerPulled = pull(api, ENTITY_PULL, centerUid);
+          if (!ownerPulled) return { ok: false, reason: "missing" };
+          let ownerRefString = "";
+          if (typeof ownerPulled[":node/title"] === "string") {
+            if (!linkableTitle(ownerPulled[":node/title"])) return { ok: false, reason: "title" };
+            ownerRefString = `[[${ownerPulled[":node/title"]}]]`;
+          } else if (typeof ownerPulled[":block/string"] === "string") {
+            ownerRefString = `((${centerUid}))`;
+          } else {
+            return { ok: false, reason: "missing" };
+          }
+
+          let todayPulled = pull(api, OUTLINE_PULL, today.uid);
+          if (!todayPulled || typeof todayPulled[":block/uid"] !== "string") {
+            const createdUid = await createPage(today.title, today.uid);
+            if (!createdUid) return { ok: false, reason: "missing" };
+            todayPulled = pull(api, OUTLINE_PULL, createdUid);
+          }
+          const todayUid = typeof todayPulled?.[":block/uid"] === "string" ? todayPulled[":block/uid"] : today.uid;
+          const todayTree = rawToTreeNode(todayPulled) ?? { uid: todayUid, children: [] };
+          const holder = (todayTree.children ?? []).find((child) => singleRefTarget(child)?.uid === centerUid) ?? null;
+
+          let holderUid;
+          if (holder) {
+            holderUid = holder.uid;
+            const holderAssertions = deriveEntityAssertions(holder, { proxyNames });
+            const existing = pickExistingAttribute(holderAssertions, attrLower, valueTarget);
+            const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing });
+            if (!plan.ops.length) return { ok: false, reason: plan.reason };
+            if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
+            if (existing != null) {
+              const fresh = pull(api, GUARD_PULL, existing.uid);
+              if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== existing.string) {
+                return { ok: false, reason: "changed" };
+              }
+            }
+            let defaultParentUid = holder.uid;
+            if (existing == null) {
+              const metaChild = (holder.children ?? []).find(
+                (child) => typeof child?.uid === "string"
+                  && typeof child?.string === "string"
+                  && parseAttribute(child.string)?.name === "roam/meta",
+              );
+              if (metaChild) defaultParentUid = metaChild.uid;
+            }
+            for (const op of plan.ops) {
+              if (op.op === "create") {
+                await applyOp(api, {
+                  op: "create",
+                  string: op.string,
+                  parentUid: op.parentUid ?? defaultParentUid,
+                  order: op.order ?? "last",
+                });
+              } else {
+                await applyOp(api, op);
+              }
+            }
+          } else {
+            holderUid = currentApi()?.util?.generateUID?.();
+            if (typeof holderUid !== "string" || !holderUid) return { ok: false, reason: "no-uid" };
+            await applyOp(api, {
+              op: "create",
+              parentUid: todayUid,
+              order: "last",
+              uid: holderUid,
+              string: ownerRefString,
+            });
+            for (const op of dryRun.ops) {
+              await applyOp(api, {
+                op: "create",
+                string: op.string,
+                parentUid: holderUid,
+                order: "last",
+              });
+            }
+          }
+
+          const after = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
+          const verified = after.assertions.some(
+            (item) => item.attribute.toLowerCase() === attrLower
+              && assertionHasValue(item, valueTarget)
+              && (!Array.isArray(item.entitySources) || item.entitySources.includes(holderUid)),
+          );
+          if (!verified) return { ok: false, reason: "unverified" };
+          return { ok: true };
+        }
+      }
+
       const { pulled, assertions } = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: true });
-      const existing = pickExistingAttribute(assertions, attrLower, title);
-      const plan = planAttributeWrite({ attribute: attrName, title, existing });
+      const existing = pickExistingAttribute(assertions, attrLower, valueTarget);
+      const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing });
       if (!plan.ops.length) return { ok: false, reason: plan.reason };
       if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
 
@@ -1560,7 +1658,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
 
       const after = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
       const verified = after.assertions.some(
-        (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, { title }),
+        (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, valueTarget),
       );
       if (!verified) return { ok: false, reason: "unverified" };
       return { ok: true };
@@ -2050,6 +2148,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     applyPlan,
     attributeBlock,
     sourceBlock,
+    graphName: currentGraphName,
     blockContextMenu() {
       return currentApi()?.ui?.blockContextMenu ?? null;
     },

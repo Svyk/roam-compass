@@ -16,14 +16,67 @@
   display: none;
 }
 
-.compass-root .compass-drop-pill {
-  padding: 8px 16px;
-  border: 1px solid var(--compass-accent);
+.compass-root .compass-drop-zone {
+  position: absolute;
+  padding: 6px 14px;
+  border: 1px dashed var(--compass-line);
   border-radius: 999px;
   background: var(--compass-paper);
   color: var(--compass-ink);
-  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.14);
   font-size: 13px;
-  font-weight: 600;
+  font-weight: 500;
+  white-space: nowrap;
   pointer-events: none;
+}
+
+.compass-root .compass-drop-zone[hidden] {
+  display: none;
+}
+
+.compass-root .compass-drop-pill {
+  position: relative;
+  padding: 8px 18px;
+  border: 1px solid var(--compass-accent);
+  font-weight: 600;
+}
+
+.compass-root .compass-drop-zone-north {
+  top: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.compass-root .compass-drop-zone-south {
+  bottom: 14px;
+  left: 50%;
+  transform: translateX(-50%);
+}
+
+.compass-root .compass-drop-zone-west {
+  top: 50%;
+  left: 14px;
+  transform: translateY(-50%);
+}
+
+.compass-root .compass-drop-zone-east {
+  top: 50%;
+  right: 14px;
+  transform: translateY(-50%);
+}
+
+.compass-root[data-flip="true"] .compass-drop-zone-west {
+  left: auto;
+  right: 14px;
+}
+
+.compass-root[data-flip="true"] .compass-drop-zone-east {
+  right: auto;
+  left: 14px;
+}
+
+.compass-root .compass-drop-zone.compass-drop-zone-hot {
+  border: 2px solid var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 16%, var(--compass-paper));
+  font-weight: 600;
 }

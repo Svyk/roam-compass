@@ -4,8 +4,14 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+
+- Unified Add Relation popover (`add` feature) with a live `Owner · word · Target` sentence, paired-word swap, side word chips, inline **All words** search and **New word** creation, already-linked and empty-owner handling, **On the page** vs **In today's note** write destination, session-remembered **Stay / Go there / Open in sidebar** after-saving actions, and a **Show** status button when a filter hides the newly added node.
+- New entry points into the Add Relation popover: hover edge handles on the center card, dragging a node onto another node or the center, dropping a Roam block bullet or same-graph page/block link onto a side (with `Center` and side drop hints), dragging a pin onto a side, **Add relation…** in any page or block node's menu, and **Add another relation…** in "Why is this here?".
+
 ### Changed
 
+- `+` buttons and Ctrl/Cmd+Arrow no longer hardcode `Parent`/`Child`/`Friend`/`Challenger`; they default to the first writable word assigned to that side and open inline **New word** with the classic name suggested when a side has no words.
 - Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.
 
 ### Fixed

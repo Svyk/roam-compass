@@ -189,9 +189,11 @@ test("cross links default off", () => {
 
 test("overlay send path does not open a drawing", () => {
   const overlay = readFileSync(new URL("../src/view/overlay.js", import.meta.url), "utf8");
-  for (const phrase of ["Send to drawing", "Start writing", "Empty page", "Create drawing", "This needs the Roam Plexus extension.", "Open a drawing first", "dropSubgraph"]) {
+  const addFeature = readFileSync(new URL("../src/view/features/add.js", import.meta.url), "utf8");
+  for (const phrase of ["Send to drawing", "Start writing", "Empty page", "This needs the Roam Plexus extension.", "Open a drawing first", "dropSubgraph"]) {
     assert.equal(overlay.includes(phrase), true, phrase);
   }
+  assert.equal(addFeature.includes("Create drawing"), true, "Create drawing");
   const at = overlay.indexOf("async function sendToDrawing");
   assert.equal(at > 0, true);
   const slice = overlay.slice(at, at + 900);
