@@ -15,6 +15,7 @@ const REASONS = Object.freeze({
   locked: "Another Roam tab is writing this block. Compass reloaded.",
   forbidden: "Refused a write that touched derived attribute data. Compass reloaded.",
   empty: "Nothing needed to be written. Compass reloaded.",
+  unverified: "The block was saved, but the relation did not read back as expected. Check the block in Roam.",
 });
 
 const GENERIC_FAILURE = "The write failed. Compass reloaded.";
@@ -256,7 +257,17 @@ export function createEdit(ctx) {
         const guards = [{ uid: job.sourceUid, string: expected }];
         let result;
         try {
-          result = await ctx.host.applyPlan({ lockUid: job.sourceUid, guards, ops: plan.ops });
+          result = await ctx.host.applyPlan({
+            lockUid: job.sourceUid,
+            guards,
+            ops: plan.ops,
+            verify: {
+              kind: "unlink",
+              sourceUid: job.sourceUid,
+              attribute: job.attribute,
+              value: unlinkValueFor(job.value),
+            },
+          });
         } catch (error) {
           console.error("[compass] unlink", error);
           result = { ok: false, reason: "failed" };
@@ -287,7 +298,20 @@ export function createEdit(ctx) {
       ));
       let result;
       try {
-        result = await ctx.host.applyPlan({ lockUid: job.sourceUid, guards, ops: plan.ops });
+        result = await ctx.host.applyPlan({
+          lockUid: job.sourceUid,
+          guards,
+          ops: plan.ops,
+          verify: {
+            kind: "flip",
+            sourceUid: job.sourceUid,
+            attribute: job.attribute,
+            value: unlinkValueFor(job.value),
+            targetOwnerUid: job.value.uid,
+            inverse: job.inverse,
+            owner: unlinkValueFor(job.owner),
+          },
+        });
       } catch (error) {
         console.error("[compass] flip owner", error);
         result = { ok: false, reason: "failed" };

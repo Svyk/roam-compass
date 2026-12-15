@@ -1,6 +1,10 @@
+import { isReadOnlyAttribute } from "./neighborhood.js";
+import { parseAttribute, tailShape, tokenMatches } from "./text.js";
+
 const REGION_PREFIX = "{{[[plexus-region]]";
 const DRAWING_PREFIXES = ["{{[[excalidraw]]}}", "{{excalidraw}}"];
 const URL_RUN = /https?:\/\/[^\s)]+/gi;
+const FORBIDDEN_WRITE = [":harc", ":entity/attrs", ":attr/proxy"];
 
 function blockText(node) {
   return typeof node?.string === "string" ? node.string.trimStart() : "";
@@ -144,12 +148,52 @@ export function linkableTitle(title) {
   return !/[\[\]\r\n]/.test(title);
 }
 
+function safeWrite(ops) {
+  for (const op of ops) {
+    if (FORBIDDEN_WRITE.some((token) => String(op?.string ?? "").includes(token))) {
+      return refused("forbidden");
+    }
+  }
+  return { ops };
+}
+
 export function planAttributeWrite({ attribute, title, existing } = {}) {
-  if (typeof attribute !== "string" || attribute.trim() === "") return refused("attribute");
+  const attrName = typeof attribute === "string" ? attribute.trim() : "";
+  if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused("attribute");
+  if (isReadOnlyAttribute(attrName)) return refused("read-only");
   if (!linkableTitle(title)) return refused("title");
   const ref = `[[${title}]]`;
-  if (existing == null) return { ops: [{ op: "create", string: `${attribute}:: ${ref}` }] };
+  const target = { title };
+  if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${ref}` }]);
   const current = typeof existing.string === "string" ? existing.string : String(existing.string ?? "");
-  if (current.includes(ref)) return refused("have");
-  return { ops: [{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }] };
+  const parsed = parseAttribute(current);
+  if (!parsed || parsed.name.toLowerCase() !== attrName.toLowerCase()) return refused("changed");
+  if (isReadOnlyAttribute(parsed.name)) return refused("read-only");
+  const shape = tailShape(parsed.tail);
+
+  if (shape.kind === "refs") {
+    if (shape.values.some((token) => tokenMatches(token, target))) return refused("have");
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+  }
+
+  if (shape.kind === "bare") {
+    const children = Array.isArray(existing.children) ? existing.children : [];
+    const valueChildren = children.filter((child) => typeof child?.string === "string" && !parseAttribute(child.string));
+    if (valueChildren.length > 0) {
+      for (const child of valueChildren) {
+        const childShape = tailShape(child.string);
+        if (childShape.kind === "refs" && childShape.values.some((token) => tokenMatches(token, target))) {
+          return refused("have");
+        }
+      }
+      return safeWrite([{ op: "create", parentUid: existing.uid, order: "last", string: ref }]);
+    }
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+  }
+
+  const createOp = { op: "create", string: `${attrName}:: ${ref}` };
+  if (typeof existing.parentUid === "string" && existing.parentUid) createOp.parentUid = existing.parentUid;
+  if (Number.isFinite(existing.order)) createOp.order = existing.order + 1;
+  else if (createOp.parentUid) createOp.order = "last";
+  return safeWrite([createOp]);
 }

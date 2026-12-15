@@ -96,12 +96,19 @@ test("findDrawingBlock returns null for a normal block", () => {
 
 test("writeZoneAttribute creates Child:: on the center", async () => {
   const calls = [];
+  const children = [];
   install({
-    pull: () => ({ ":block/uid": "center", ":block/children": [] }),
+    pull: () => ({ ":block/uid": "center", ":node/title": "Center", ":block/children": children }),
     q: () => [],
     block: {
       create: async (args) => {
         calls.push(args);
+        children.push({
+          ":block/uid": "created-1",
+          ":block/string": args.block.string,
+          ":block/order": children.length,
+          ":block/refs": [{ ":block/uid": "p-draw", ":node/title": "Drawings/T" }],
+        });
       },
       update: async () => { throw new Error("no update"); },
     },
@@ -123,12 +130,23 @@ test("writeZoneAttribute creates Child:: on the center", async () => {
 
 test("writeZoneAttribute appends a ref onto the existing attribute", async () => {
   const calls = [];
+  const attr = {
+    ":block/uid": "attr",
+    ":block/string": "Parent:: [[Other]]",
+    ":block/order": 0,
+    ":block/refs": [{ ":block/uid": "p-other", ":node/title": "Other" }],
+  };
   install({
-    pull: () => ({
-      ":block/children": [{ ":block/uid": "attr", ":block/string": "Parent:: [[Other]]" }],
-    }),
+    pull: (_pattern, ref) => {
+      if (ref.includes('"attr"')) return attr;
+      return { ":block/uid": "center", ":node/title": "Center", ":block/children": [attr] };
+    },
     block: {
-      update: async (args) => { calls.push(args); },
+      update: async (args) => {
+        calls.push(args);
+        attr[":block/string"] = args.block.string;
+        attr[":block/refs"].push({ ":block/uid": "p-up", ":node/title": "Up" });
+      },
       create: async () => { throw new Error("no create"); },
     },
   });

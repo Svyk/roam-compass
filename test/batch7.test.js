@@ -129,10 +129,11 @@ test("planZoneCreate reuses and does not ask to create when a drawing uid is pre
   assert.deepEqual(planZoneCreate({}), { create: true, drawingUid: null });
 });
 
-test("planAttributeWrite creates, appends, skips a present ref, and refuses a bracket in the title", () => {
+test("planAttributeWrite creates, appends, skips a present ref, handles every block shape, and refuses bad inputs", () => {
   assert.deepEqual(planAttributeWrite({ attribute: "Parent", title: "Up", existing: null }).ops, [
     { op: "create", string: "Parent:: [[Up]]" },
   ]);
+  // Row 1: refs-only tail appends inline.
   assert.deepEqual(planAttributeWrite({
     attribute: "Child",
     title: "Down",
@@ -143,10 +144,59 @@ test("planAttributeWrite creates, appends, skips a present ref, and refuses a br
   const present = planAttributeWrite({
     attribute: "Friend",
     title: "Sam",
-    existing: { uid: "b2", string: "Friend:: [[Sam]] extra" },
+    existing: { uid: "b2", string: "Friend:: [[Other]] [[Sam]]" },
   });
   assert.deepEqual(present.ops, []);
   assert.equal(present.reason, "have");
+
+  // Row 2: blank tail with value children adds a child block last (and skips duplicates).
+  assert.deepEqual(planAttributeWrite({
+    attribute: "Owner",
+    title: "Bob",
+    existing: {
+      uid: "b-bare",
+      string: "Owner::",
+      children: [
+        { uid: "c1", string: "[[Jane]]", order: 0 },
+        { uid: "l1", string: "Role:: Lead", order: 1 },
+      ],
+    },
+  }).ops, [
+    { op: "create", parentUid: "b-bare", order: "last", string: "[[Bob]]" },
+  ]);
+  assert.equal(planAttributeWrite({
+    attribute: "Owner",
+    title: "Jane",
+    existing: {
+      uid: "b-bare",
+      string: "Owner:: #.tag",
+      children: [{ uid: "c1", string: "[[Jane]]", order: 0 }],
+    },
+  }).reason, "have");
+
+  // Row 3: blank tail with no value children (even with label children) writes inline.
+  assert.deepEqual(planAttributeWrite({
+    attribute: "Owner",
+    title: "Jane",
+    existing: {
+      uid: "b-empty",
+      string: "Owner::",
+      children: [{ uid: "l1", string: "Role:: Lead", order: 0 }],
+    },
+  }).ops, [
+    { op: "update", uid: "b-empty", string: "Owner:: [[Jane]]" },
+  ]);
+
+  // Row 4: text tail leaves that block alone and creates a new Name:: [[Page]] right after it.
+  assert.deepEqual(planAttributeWrite({
+    attribute: "Owner",
+    title: "Jane",
+    existing: { uid: "b-text", string: "Owner:: see notes", parentUid: "p-alpha", order: 3 },
+  }).ops, [
+    { op: "create", parentUid: "p-alpha", order: 4, string: "Owner:: [[Jane]]" },
+  ]);
+
+  // Refusals: bad titles, missing attribute, read-only, forbidden.
   const bracket = planAttributeWrite({ attribute: "Parent", title: "Bad]", existing: { uid: "b3", string: "Parent::" } });
   assert.deepEqual(bracket.ops, []);
   assert.equal(bracket.reason, "title");
@@ -154,6 +204,10 @@ test("planAttributeWrite creates, appends, skips a present ref, and refuses a br
   assert.equal(planAttributeWrite({ attribute: "Parent", title: "   ", existing: null }).reason, "title");
   assert.equal(planAttributeWrite({ attribute: "Parent", title: "Line\nBreak", existing: null }).reason, "title");
   assert.deepEqual(planAttributeWrite({ title: "Up", existing: null }), { ops: [], reason: "attribute" });
+  assert.equal(planAttributeWrite({ attribute: "BT_attrProject", title: "Up", existing: null }).reason, "read-only");
+  assert.equal(planAttributeWrite({ attribute: "Aliases", title: "Up", existing: null }).reason, "read-only");
+  assert.equal(planAttributeWrite({ attribute: "roam/meta", title: "Up", existing: null }).reason, "read-only");
+  assert.equal(planAttributeWrite({ attribute: "Parent", title: "Bad :harc/v", existing: null }).reason, "forbidden");
 });
 
 test("linkableTitle rejects blank strings, brackets, and line breaks", () => {

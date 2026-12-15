@@ -190,18 +190,45 @@ test("snapshot of a daily note with only nested links still has a neighborhood",
 });
 
 test("move plans against a fresh pull and applies the ops in order", async () => {
-  const calls = fakeRoam({
-    pulls: () => ({
+  const blocks = new Map([
+    ["page", { ":block/uid": "page", ":node/title": "Page" }],
+    ["src", {
       ":block/uid": "src",
       ":block/string": "Owner::",
       ":block/order": 1,
       ":block/_children": [{ ":block/uid": "page" }],
       ":block/children": [
-        { ":block/uid": "v1", ":block/string": "[[Jane]]", ":block/order": 0 },
-        { ":block/uid": "v2", ":block/string": "[[Bob]]", ":block/order": 1 },
+        { ":block/uid": "v1", ":block/string": "[[Jane]]", ":block/order": 0, ":block/refs": [{ ":block/uid": "jane", ":node/title": "Jane" }] },
+        { ":block/uid": "v2", ":block/string": "[[Bob]]", ":block/order": 1, ":block/refs": [{ ":block/uid": "bob", ":node/title": "Bob" }] },
       ],
-    }),
+    }],
+  ]);
+  const calls = fakeRoam({
+    pulls: (_pattern, ref) => {
+      const uid = /:block\/uid "([^"]+)"/.exec(ref)?.[1];
+      return blocks.get(uid) ?? null;
+    },
   });
+  const origCreate = globalThis.roamAlphaAPI.data.block.create;
+  const origMove = globalThis.roamAlphaAPI.data.block.move;
+  globalThis.roamAlphaAPI.data.block.create = async (args) => {
+    await origCreate(args);
+    blocks.set(args.block.uid, {
+      ":block/uid": args.block.uid,
+      ":block/string": args.block.string,
+      ":block/order": args.location.order,
+      ":block/_children": [{ ":block/uid": args.location["parent-uid"] }],
+      ":block/children": [],
+    });
+  };
+  globalThis.roamAlphaAPI.data.block.move = async (args) => {
+    await origMove(args);
+    const src = blocks.get("src");
+    const moved = src[":block/children"].find((c) => c[":block/uid"] === args.block.uid);
+    src[":block/children"] = src[":block/children"].filter((c) => c[":block/uid"] !== args.block.uid);
+    const dest = blocks.get(args.location["parent-uid"]);
+    if (dest && moved) dest[":block/children"].push(moved);
+  };
   const lifecycle = createLifecycle();
   try {
     const host = createHost({ lifecycle });

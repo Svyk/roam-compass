@@ -4,6 +4,14 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Changed
+
+- Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.
+
+### Fixed
+
+- Attributes (`Name::` blocks) are now derived and read on graphs that do not hold Roam's `:harc/*` attribute records, while still using harcs where they exist.
+
 ## [1.2.0] - 2026-11-26
 
 ### Added

@@ -19,6 +19,7 @@ function parseArgs(argv) {
   let theme = null;
   let allThemes = false;
   let settings = null;
+  let harcs = false;
 
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i];
@@ -26,6 +27,8 @@ function parseArgs(argv) {
       list = true;
     } else if (arg === "--all-themes") {
       allThemes = true;
+    } else if (arg === "--harcs") {
+      harcs = true;
     } else if (arg === "--out") {
       const next = argv[++i];
       if (!next) throw new Error("--out requires a directory path");
@@ -55,7 +58,7 @@ function parseArgs(argv) {
     throw new Error(`Unknown theme: ${theme} (expected "light" or "dark")`);
   }
 
-  return { scenarios, list, outDir, theme, allThemes, settings };
+  return { scenarios, list, outDir, theme, allThemes, settings, harcs };
 }
 
 async function fileExists(path) {
@@ -177,13 +180,14 @@ async function runChrome(chromeBin, extraArgs) {
   }
 }
 
-async function runScenario({ chromeBin, indexHtmlPath, outDir, name, theme, settings }) {
+async function runScenario({ chromeBin, indexHtmlPath, outDir, name, theme, settings, harcs }) {
   const effectiveTheme = theme === "dark" ? "dark" : "light";
-  const suffix = effectiveTheme === "dark" ? ".dark" : "";
+  const suffix = `${effectiveTheme === "dark" ? ".dark" : ""}${harcs ? ".harcs" : ""}`;
 
   const url = pathToFileURL(indexHtmlPath);
   url.searchParams.set("scenario", name);
   if (effectiveTheme === "dark") url.searchParams.set("theme", "dark");
+  if (harcs) url.searchParams.set("harcs", "1");
   if (settings) url.searchParams.set("settings", settings);
   const pageUrl = url.href;
 
@@ -298,7 +302,7 @@ function printFailureDetails(result) {
 }
 
 async function main() {
-  const { scenarios, list, outDir, theme, allThemes, settings } = parseArgs(process.argv.slice(2));
+  const { scenarios, list, outDir, theme, allThemes, settings, harcs } = parseArgs(process.argv.slice(2));
   const allNames = Object.keys(SCENARIOS);
 
   if (list) {
@@ -328,6 +332,7 @@ async function main() {
         name,
         theme: currentTheme,
         settings,
+        harcs,
       });
       if (!result.ok) anyFailed = true;
 

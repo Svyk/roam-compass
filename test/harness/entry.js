@@ -182,7 +182,8 @@ async function boot() {
 
   const lifecycle = createLifecycle();
   const graph = createGraph();
-  const host = createFakeHost(graph, { lifecycle });
+  const harcs = params.get("harcs") === "1";
+  const host = createFakeHost(graph, { lifecycle, harcs });
   const overlay = mountOverlay({ extensionAPI, lifecycle, host });
   await lifecycle.settingsPanel(extensionAPI, createSettingsPanel({
     extensionAPI,

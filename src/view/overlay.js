@@ -80,6 +80,7 @@ const REASONS = {
   missing: "The source block is gone. Compass reloaded.",
   same: "It is already on that side.",
   forbidden: "Refused a write that touched derived attribute data.",
+  unverified: "The block was saved, but the relation did not read back as expected. Check the block in Roam.",
 };
 
 function guard(work) {
@@ -1498,7 +1499,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (!result?.ok) {
       if (result?.reason === "have") setStatus("That relation is already there.");
       else if (result?.reason === "title") setStatus("That title cannot be written as a link.");
-      else setStatus("The write failed.");
+      else if (result?.reason === "unverified") {
+        setStatus(REASONS.unverified);
+        load();
+      } else if (REASONS[result?.reason]) {
+        setStatus(REASONS[result.reason]);
+        if (result.reason === "changed") load();
+      } else setStatus("The write failed.");
       return;
     }
     load();

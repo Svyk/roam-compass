@@ -1,21 +1,17 @@
 // Scenario graph helpers on `h.harness.graph` (safe to call before `h.open(...)` or live mid-scenario;
 // each mutates the in-memory graph, auto-creates any referenced `[[Page]]`s, and fires `watch`):
-//   graph.addPage(title, { uid } = {})                  -> pageUid (adds or updates a page)
+//   graph.addPage(title, { uid, proxy } = {})           -> pageUid (adds or updates a page)
 //   graph.addBlock(pageUid, string, { parentUid } = {}) -> blockUid (adds a plain or `Attr:: val` block under parentUid ?? pageUid)
 //   graph.setBlock(uid, string)                         -> blockUid (updates an existing block's string)
 
-import { adjacentDayUids, aliasFromBlock } from "../../src/host.js";
-import { ZONE_ATTR, planAttributeWrite } from "../../src/model/batch7.js";
-import { typedParentUids } from "../../src/model/neighborhood.js";
-import { planMove } from "../../src/model/rewrite.js";
-import { drawingTitle, parseAttribute, plainText, scanRefs, tailShape } from "../../src/model/text.js";
+import { createHost } from "../../src/host.js";
+import { createLifecycle } from "../../src/lifecycle.js";
+import { parseAttribute, removeToken, scanRefs, tailShape } from "../../src/model/text.js";
 
 const MONTHS = [
   "January", "February", "March", "April", "May", "June",
   "July", "August", "September", "October", "November", "December",
 ];
-
-const FORBIDDEN = [":harc", ":entity/attrs", ":attr/proxy"];
 
 function ordinal(day) {
   const mod100 = day % 100;
@@ -63,13 +59,14 @@ export function createGraph(now = new Date()) {
     return base - step * 60_000;
   };
   const b = (uid, string, children = []) => makeBlock(uid, string, children, stamp());
-  const p = (uid, title, children = []) => {
+  const p = (uid, title, children = [], extra = {}) => {
     const t = stamp();
     return {
       uid,
       title,
       editTime: t,
       createTime: t - 86_400_000,
+      ...extra,
       children: children.map((child, idx) => ({ ...child, order: idx })),
     };
   };
@@ -172,6 +169,45 @@ export function createGraph(now = new Date()) {
         b("b-tb-slot", "19:15 - 19:45 (30') ((b-sb-note))"),
       ]),
     ]),
+    // Attribute-model coverage pages (kept separate from Project Alpha so existing scenarios stay clean).
+    p("p-custom-proxy", "CustomProxy", [], { proxy: true }),
+    p("p-bob", "Bob", [
+      b("b-bob-note", "Staff reviewer"),
+    ]),
+    p("p-tag-a", "Tag Alpha", []),
+    p("p-tag-b", "Tag Beta", []),
+    p("p-world", "world", []),
+    p("p-hello-world", "hello [[world]]", []),
+    p("p-meta-demo", "Meta Demo", [
+      b("b-meta-wrap", "roam/meta:: ignored annotation", [
+        b("b-meta-status", "Status:: Active #.draft"),
+        b("b-meta-proxy", "CustomProxy:: also ignored", [
+          b("b-meta-priority", "Priority:: High"),
+        ]),
+      ]),
+      b("b-meta-owner", "Owner:: [[Bob]] [[Tag Alpha]]", [
+        b("b-meta-owner-role", "Role:: Lead"),
+      ]),
+      b("b-meta-empty", "EmptyAttr::"),
+      b("b-meta-tagged", "Tagged:: #.hidden", [
+        b("b-meta-plain", "Plain note value"),
+        b("b-meta-two", "[[Tag Alpha]] [[Tag Beta]]"),
+        b("b-meta-label", "Note:: Nested label"),
+      ]),
+      b("b-meta-summary", "Summary:: Brief text #.tag", [
+        b("b-meta-sub", "Sub-bullet not a value"),
+        b("b-meta-author", "Author:: [[Bob]]"),
+      ]),
+      b("b-meta-nested-name", "[[hello [[world]]]]:: [[Tag Alpha]]"),
+    ]),
+    p("p-meta-log", "Meta Log", [
+      b("b-log-ref", "[[Meta Demo]] #.daily", [
+        b("b-log-rev", "Reviewer:: [[Bob]]"),
+      ]),
+      b("b-log-blk-ref", "((b-meta-plain))", [
+        b("b-log-chk", "Checked:: Yes"),
+      ]),
+    ]),
   ];
 
   const watchers = new Set();
@@ -184,16 +220,17 @@ export function createGraph(now = new Date()) {
     nextId: 1,
     pages,
 
-    addPage(title, { uid } = {}) {
+    addPage(title, { uid, proxy } = {}) {
       const clean = String(title ?? "").trim();
       if (!clean) throw new Error("addPage requires a non-empty title");
-      const index = buildIndex(graph);
-      const now = Date.now();
+      const index = buildGraphIndex(graph, false);
+      const nowMs = Date.now();
 
       if (uid && index.pagesByUid.has(uid)) {
         const page = index.pagesByUid.get(uid);
         page.title = clean;
-        page.editTime = now;
+        if (proxy != null) page.proxy = Boolean(proxy);
+        page.editTime = nowMs;
         notifyGraph();
         return page.uid;
       }
@@ -206,7 +243,8 @@ export function createGraph(now = new Date()) {
           }
           existing.uid = uid;
         }
-        existing.editTime = now;
+        if (proxy != null) existing.proxy = Boolean(proxy);
+        existing.editTime = nowMs;
         notifyGraph();
         return existing.uid;
       }
@@ -215,20 +253,22 @@ export function createGraph(now = new Date()) {
       if (index.blocksByUid.has(pageUid)) {
         throw new Error(`UID already in use: ${pageUid}`);
       }
-      graph.pages.push({
+      const created = {
         uid: pageUid,
         title: clean,
-        editTime: now,
-        createTime: now,
+        editTime: nowMs,
+        createTime: nowMs,
         children: [],
-      });
+      };
+      if (proxy) created.proxy = true;
+      graph.pages.push(created);
       notifyGraph();
       return pageUid;
     },
 
     addBlock(pageUid, string, { parentUid, uid, order } = {}) {
       const targetUid = parentUid || pageUid;
-      const index = buildIndex(graph);
+      const index = buildGraphIndex(graph, false);
       const parent = index.pagesByUid.get(targetUid) ?? index.blocksByUid.get(targetUid)?.block;
       if (!parent) throw new Error(`Unknown parent uid: ${String(targetUid)}`);
       if (uid && (index.pagesByUid.has(uid) || index.blocksByUid.has(uid))) {
@@ -236,25 +276,25 @@ export function createGraph(now = new Date()) {
       }
       if (!Array.isArray(parent.children)) parent.children = [];
       const blockUid = uid || nextUid(graph);
-      const now = Date.now();
+      const nowMs = Date.now();
       const text = String(string ?? "");
       const block = {
         uid: blockUid,
         string: text,
         order: 0,
-        editTime: now,
-        createTime: now,
+        editTime: nowMs,
+        createTime: nowMs,
         children: [],
       };
       insertAtOrder(parent.children, block, order ?? "last");
-      parent.editTime = now;
+      parent.editTime = nowMs;
       ensureReferencedPages(graph, text);
       notifyGraph();
       return blockUid;
     },
 
     setBlock(uid, string) {
-      const index = buildIndex(graph);
+      const index = buildGraphIndex(graph, false);
       const hit = index.blocksByUid.get(uid);
       if (!hit) throw new Error(`Unknown block uid: ${String(uid)}`);
       const text = String(string ?? "");
@@ -267,6 +307,7 @@ export function createGraph(now = new Date()) {
   };
 
   Object.defineProperty(graph, "_watchers", { value: watchers });
+  Object.defineProperty(graph, "_notify", { value: notifyGraph });
   return graph;
 }
 
@@ -291,237 +332,15 @@ function nextUid(graph) {
   return candidate;
 }
 
-function pageEntity(page) {
-  if (!page) return null;
-  const out = { uid: page.uid, title: page.title };
-  if (Number.isFinite(page.editTime)) out.editTime = page.editTime;
-  if (Number.isFinite(page.createTime)) out.createTime = page.createTime;
-  return out;
-}
-
-function blockEntity(block, blocksByUid = null, maxDepth = 0) {
-  if (!block) return null;
-  const out = { uid: block.uid, string: block.string ?? "", order: block.order ?? 0 };
-  if (Number.isFinite(block.editTime)) out.editTime = block.editTime;
-  if (Number.isFinite(block.createTime)) out.createTime = block.createTime;
-  if (blocksByUid && maxDepth > 0 && typeof block.string === "string" && block.string.includes("((")) {
-    const refs = [];
-    const seen = new Set();
-    for (const token of scanRefs(block.string)) {
-      if (token.type !== "block" || seen.has(token.uid)) continue;
-      const hit = blocksByUid.get(token.uid);
-      if (!hit) continue;
-      seen.add(token.uid);
-      refs.push(blockEntity(hit.block, blocksByUid, maxDepth - 1));
-    }
-    if (refs.length) out.refs = refs;
-  }
-  return out;
-}
-
-function collectRefMap(entity, map = new Map()) {
-  if (!entity || typeof entity !== "object") return map;
-  for (const ref of entity.refs ?? []) {
-    if (typeof ref?.uid === "string" && typeof ref?.string === "string" && !map.has(ref.uid)) {
-      map.set(ref.uid, ref.string);
-    }
-    collectRefMap(ref, map);
-  }
-  return map;
-}
-
-function buildIndex(graph) {
-  const pagesByUid = new Map();
-  const pagesByTitle = new Map();
-  const blocksByUid = new Map();
-
-  for (const page of graph.pages ?? []) {
-    if (!page?.uid) continue;
-    pagesByUid.set(page.uid, page);
-    if (typeof page.title === "string") pagesByTitle.set(page.title, page);
-    const walk = (children, parent) => {
-      const sorted = [...(children ?? [])].sort(byOrder);
-      for (const block of sorted) {
-        if (!block?.uid) continue;
-        blocksByUid.set(block.uid, { block, parent, page });
-        walk(block.children, block);
-      }
-    };
-    walk(page.children, page);
-  }
-
-  function resolveToken(token, maxDepth = 1) {
-    if (!token) return null;
-    if (token.type === "block") {
-      const hit = blocksByUid.get(token.uid);
-      return hit ? blockEntity(hit.block, blocksByUid, maxDepth) : null;
-    }
-    if (token.type === "page") {
-      const hit = pagesByTitle.get(token.title);
-      return hit ? pageEntity(hit) : null;
-    }
-    return null;
-  }
-
-  function refsOfString(string, maxDepth = 1) {
-    const refs = [];
-    const seen = new Set();
-    for (const token of scanRefs(string)) {
-      const entity = resolveToken(token, maxDepth);
-      if (entity && !seen.has(entity.uid)) {
-        seen.add(entity.uid);
-        refs.push(entity);
-      }
-    }
-    return refs;
-  }
-
-  function sourceSnapshot(block, parent) {
-    const out = {
-      uid: block.uid,
-      string: block.string ?? "",
-      order: Number.isFinite(block.order) ? block.order : 0,
-      parentUid: parent?.uid ?? null,
-      children: [...(block.children ?? [])]
-        .map((child) => blockEntity(child, blocksByUid, 2))
-        .filter(Boolean)
-        .sort(byOrder),
-    };
-    const refs = refsOfString(block.string ?? "", 2);
-    if (refs.length) out.refs = refs;
-    return out;
-  }
-
-  function extractAttributeValues(block) {
-    const parsed = parseAttribute(block.string);
-    if (!parsed) return null;
-    const shape = tailShape(parsed.tail);
-    const values = [];
-    const valueSources = new Map();
-
-    const addTarget = (entity, srcUid) => {
-      if (!entity) return;
-      values.push(entity);
-      if (entity.uid && srcUid) {
-        const list = valueSources.get(entity.uid) ?? [];
-        if (!list.includes(srcUid)) list.push(srcUid);
-        valueSources.set(entity.uid, list);
-      }
-    };
-
-    if (shape.kind === "refs") {
-      for (const token of shape.values) {
-        addTarget(resolveToken(token, 2), block.uid);
-      }
-    } else if (shape.kind === "bare") {
-      const sortedChildren = [...(block.children ?? [])].sort(byOrder);
-      for (const child of sortedChildren) {
-        if (parseAttribute(child.string)) continue;
-        const childShape = tailShape(child.string);
-        if (childShape.kind === "refs") {
-          for (const token of childShape.values) {
-            addTarget(resolveToken(token, 2), child.uid);
-          }
-        } else {
-          const refs = scanRefs(child.string).filter((t) => !t.classTag);
-          if (refs.length) {
-            for (const token of refs) addTarget(resolveToken(token, 2), child.uid);
-          } else {
-            const text = (child.string ?? "").trim();
-            if (text) values.push({ uid: `v-${child.uid}`, text });
-          }
-        }
-      }
-    } else {
-      const refs = scanRefs(parsed.tail).filter((t) => !t.classTag);
-      if (refs.length) {
-        for (const token of refs) addTarget(resolveToken(token, 2), block.uid);
-      } else {
-        const text = parsed.tail.trim();
-        if (text) values.push({ uid: `v-${block.uid}`, text });
-      }
-    }
-
-    const labels = [];
-    for (const child of [...(block.children ?? [])].sort(byOrder)) {
-      const nestedParsed = parseAttribute(child.string);
-      if (!nestedParsed) continue;
-      const nested = extractAttributeValues(child);
-      if (!nested) continue;
-      const labelText = nested.values
-        .map((val) => val.text ?? val.title ?? val.string ?? "")
-        .filter(Boolean)
-        .join(", ");
-      labels.push({ attribute: nestedParsed.name, text: labelText });
-    }
-
-    return {
-      attribute: parsed.name,
-      values,
-      valueSources,
-      labels,
-    };
-  }
-
-  const harcsByEntityUid = new Map();
-  const harcsByTargetUid = new Map();
-
-  for (const { block, parent, page } of blocksByUid.values()) {
-    // Nested attributes under another attribute block become labels on that harc, not standalone harcs.
-    if (parent !== page && parseAttribute(parent.string)) continue;
-    const extracted = extractAttributeValues(block);
-    if (!extracted) continue;
-    const ownerEntity = parent === page ? pageEntity(page) : blockEntity(parent, blocksByUid, 2);
-    const harc = {
-      uid: `h-${block.uid}`,
-      attribute: extracted.attribute,
-      owner: ownerEntity,
-      source: sourceSnapshot(block, parent),
-      values: extracted.values,
-      valueSources: extracted.valueSources,
-      labels: extracted.labels,
-    };
-    const outList = harcsByEntityUid.get(ownerEntity.uid) ?? [];
-    outList.push(harc);
-    harcsByEntityUid.set(ownerEntity.uid, outList);
-
-    const seenTargets = new Set();
-    for (const val of extracted.values) {
-      if (!val?.uid || val.text != null || seenTargets.has(val.uid)) continue;
-      seenTargets.add(val.uid);
-      const inList = harcsByTargetUid.get(val.uid) ?? [];
-      inList.push({
-        uid: harc.uid,
-        attribute: harc.attribute,
-        entity: ownerEntity,
-        source: harc.source,
-        valueSourceUids: extracted.valueSources.get(val.uid) ?? [],
-        labels: harc.labels,
-      });
-      harcsByTargetUid.set(val.uid, inList);
-    }
-  }
-
-  return {
-    pagesByUid,
-    pagesByTitle,
-    blocksByUid,
-    refsOfString,
-    sourceSnapshot,
-    harcsByEntityUid,
-    harcsByTargetUid,
-  };
-}
-
 function ensureReferencedPages(graph, string) {
-  const index = buildIndex(graph);
+  const index = buildGraphIndex(graph, false);
   for (const token of scanRefs(string)) {
     if (token.type !== "page" || token.classTag) continue;
     const title = token.title.trim();
     if (!title || index.pagesByTitle.has(title)) continue;
-    const now = Date.now();
+    const nowMs = Date.now();
     const uid = nextUid(graph);
-    const created = { uid, title, editTime: now, createTime: now, children: [] };
+    const created = { uid, title, editTime: nowMs, createTime: nowMs, children: [] };
     graph.pages.push(created);
     index.pagesByTitle.set(title, created);
     index.pagesByUid.set(uid, created);
@@ -548,743 +367,803 @@ function insertAtOrder(children, block, order) {
   normalizeOrders(children);
 }
 
-function collectPageUidsOnSnap(snap) {
-  const uids = [];
-  const seen = new Set();
-  const add = (entity) => {
-    if (typeof entity?.title !== "string" || typeof entity.uid !== "string" || !entity.uid || seen.has(entity.uid)) return;
-    seen.add(entity.uid);
-    uids.push(entity.uid);
-  };
-  for (const harc of snap.out ?? []) {
-    for (const val of harc.values ?? []) add(val);
-  }
-  for (const harc of snap.in ?? []) add(harc.entity);
-  for (const mention of snap.mentions ?? []) {
-    add(mention.page);
-    for (const ref of mention.refs ?? []) add(ref);
-  }
-  if (snap.namespace) {
-    add(snap.namespace.parent);
-    for (const page of snap.namespace.children ?? []) add(page);
-    for (const page of snap.namespace.siblings ?? []) add(page);
-  }
-  if (snap.days) {
-    add(snap.days.previous);
-    add(snap.days.next);
-  }
-  const walk = (blocks) => {
-    for (const block of blocks ?? []) {
-      for (const ref of block?.refs ?? []) add(ref);
-      walk(block?.children);
-    }
-  };
-  walk(snap.outline);
-  for (const ref of snap.center?.refs ?? []) add(ref);
-  add(snap.center?.page);
-  for (const peer of snap.peers ?? []) {
-    for (const row of peer?.incoming ?? []) add(row?.entity);
-    for (const row of peer?.outgoing ?? []) add(row?.value);
-  }
-  if (snap.center?.kind === "page") add(snap.center);
-  return uids;
+function stripClassTagsRaw(input) {
+  let text = String(input ?? "");
+  const tags = scanRefs(text, { nested: false })
+    .filter((token) => token.classTag)
+    .sort((a, b) => b.start - a.start);
+  for (const tag of tags) text = removeToken(text, tag);
+  return text.trim();
 }
 
-export function createFakeHost(graph = createGraph(), { lifecycle } = {}) {
-  const calls = [];
-  let watchState = null;
-  let sidecar = null;
-  let sidebarWindows = [];
+// Independent DataScript-like graph index + harc fabrication (only built when `includeHarcs` is true).
+function buildGraphIndex(graph, includeHarcs = false) {
+  const pagesByUid = new Map();
+  const pagesByTitle = new Map();
+  const blocksByUid = new Map();
+  const proxyTitles = new Set(["roam/meta"]);
+
+  for (const page of graph.pages ?? []) {
+    if (!page?.uid) continue;
+    pagesByUid.set(page.uid, page);
+    if (typeof page.title === "string") {
+      pagesByTitle.set(page.title, page);
+      if (page.proxy === true) proxyTitles.add(page.title);
+    }
+    const walk = (children, parent) => {
+      const sorted = [...(children ?? [])].sort(byOrder);
+      for (const block of sorted) {
+        if (!block?.uid) continue;
+        blocksByUid.set(block.uid, { block, parent, page });
+        walk(block.children, block);
+      }
+    };
+    walk(page.children, page);
+  }
+
+  const pageRef = (page) => ({ _type: "page", page });
+  const blockRef = (uid) => {
+    const hit = blocksByUid.get(uid);
+    return hit ? { _type: "block", ...hit } : null;
+  };
+  const entityByUid = (uid) => {
+    const page = pagesByUid.get(uid);
+    if (page) return pageRef(page);
+    return blockRef(uid);
+  };
+
+  function resolveTokenEntity(token) {
+    if (!token) return null;
+    if (token.type === "block") return blockRef(token.uid);
+    if (token.type === "page") {
+      const page = pagesByTitle.get(token.title);
+      return page ? pageRef(page) : null;
+    }
+    return null;
+  }
+
+  // :block/refs and reverse :block/_refs
+  const refsByBlockUid = new Map();
+  const backlinksByTargetUid = new Map();
+
+  for (const hit of blocksByUid.values()) {
+    const refs = [];
+    const seen = new Set();
+    const addRef = (ent) => {
+      if (!ent) return;
+      const uid = ent._type === "page" ? ent.page.uid : ent.block.uid;
+      if (seen.has(uid)) return;
+      seen.add(uid);
+      refs.push(ent);
+      let back = backlinksByTargetUid.get(uid);
+      if (!back) {
+        back = [];
+        backlinksByTargetUid.set(uid, back);
+      }
+      back.push({ _type: "block", ...hit });
+    };
+    const parsedAttr = parseAttribute(hit.block.string ?? "");
+    if (parsedAttr) {
+      const attrPage = pagesByTitle.get(parsedAttr.name);
+      if (attrPage) addRef(pageRef(attrPage));
+    }
+    for (const token of scanRefs(hit.block.string ?? "")) {
+      addRef(resolveTokenEntity(token));
+    }
+    refsByBlockUid.set(hit.block.uid, refs);
+  }
+
+  const harcsByUid = new Map();
+  const harcsByEntityUid = new Map();
+  const harcsByTargetUid = new Map();
+
+  if (includeHarcs) {
+    // Fabricate harc entities strictly following Roam's Attributes Data Model (new).
+    const isProxy = (name) => proxyTitles.has(name);
+
+    const resolveHarcEntity = (startParent, ownerPage) => {
+      const eSources = [];
+      let cursor = startParent;
+      const seen = new Set();
+      while (cursor && !seen.has(cursor.uid)) {
+        seen.add(cursor.uid);
+        if (cursor === ownerPage) {
+          const ent = pageRef(ownerPage);
+          eSources.push(ent);
+          return { entity: ent, entityUid: ownerPage.uid, eSources, external: false };
+        }
+        const hit = blocksByUid.get(cursor.uid);
+        if (!hit) return null;
+        const parsed = parseAttribute(hit.block.string ?? "");
+        if (parsed && isProxy(parsed.name)) {
+          eSources.push({ _type: "block", ...hit });
+          cursor = hit.parent;
+          continue;
+        }
+        if (parsed) {
+          const parentHarcUid = `h-${hit.block.uid}`;
+          eSources.push({ _type: "block", ...hit });
+          return { entity: { _type: "harc-ref", uid: parentHarcUid }, entityUid: parentHarcUid, eSources, external: false };
+        }
+        const blockEnt = { _type: "block", ...hit };
+        eSources.push(blockEnt);
+        const shape = tailShape(hit.block.string ?? "");
+        if (shape.kind === "refs" && shape.values.length === 1) {
+          const target = resolveTokenEntity(shape.values[0]);
+          if (target) {
+            const tUid = target._type === "page" ? target.page.uid : target.block.uid;
+            return { entity: target, entityUid: tUid, eSources, external: true };
+          }
+        }
+        return { entity: blockEnt, entityUid: hit.block.uid, eSources, external: false };
+      }
+      return null;
+    };
+
+    const rawHarcs = [];
+
+    // Walk every page in outline order so direct harcs naturally preserve document order.
+    for (const page of graph.pages ?? []) {
+      const visit = (children, parent) => {
+        for (const block of [...(children ?? [])].sort(byOrder)) {
+          const hit = blocksByUid.get(block.uid);
+          if (!hit) continue;
+          const parsed = parseAttribute(block.string ?? "");
+          if (parsed && !isProxy(parsed.name)) {
+            const resolved = resolveHarcEntity(parent, page);
+            if (resolved) {
+              const harcUid = `h-${block.uid}`;
+              const shape = tailShape(parsed.tail);
+              const values = [];
+              const seenValUids = new Set();
+              const vSources = [];
+              const seenVSrc = new Set();
+              const addVal = (ent, srcHit) => {
+                if (!ent) return;
+                const vUid = ent._type === "page" ? ent.page.uid : ent._type === "block" ? ent.block.uid : ent.uid;
+                if (!seenValUids.has(vUid)) {
+                  seenValUids.add(vUid);
+                  values.push(ent);
+                }
+                if (srcHit && !seenVSrc.has(srcHit.block.uid)) {
+                  seenVSrc.add(srcHit.block.uid);
+                  vSources.push({ _type: "block", ...srcHit });
+                }
+              };
+
+              if (shape.kind === "refs") {
+                for (const token of shape.values) addVal(resolveTokenEntity(token), hit);
+              } else if (shape.kind === "text") {
+                const text = stripClassTagsRaw(parsed.tail);
+                if (text) addVal({ _type: "text", uid: `v-${harcUid}`, text }, hit);
+              } else {
+                for (const child of [...(block.children ?? [])].sort(byOrder)) {
+                  const cHit = blocksByUid.get(child.uid);
+                  if (!cHit) continue;
+                  if (parseAttribute(child.string ?? "")) continue;
+                  const cShape = tailShape(child.string ?? "");
+                  if (cShape.kind === "refs") {
+                    for (const token of cShape.values) addVal(resolveTokenEntity(token), cHit);
+                  } else {
+                    addVal({ _type: "block", ...cHit }, cHit);
+                  }
+                }
+              }
+
+              const existingAttrPage = pagesByTitle.get(parsed.name);
+              const attrPage = existingAttrPage
+                ? pageRef(existingAttrPage)
+                : { _type: "page", page: { uid: `attr-${parsed.name}`, title: parsed.name, children: [] } };
+
+              const harc = {
+                _type: "harc",
+                uid: harcUid,
+                attributePage: attrPage,
+                entity: resolved.entity,
+                entityUid: resolved.entityUid,
+                external: resolved.external,
+                eSources: resolved.eSources,
+                aSource: { _type: "block", ...hit },
+                values,
+                vSources,
+                nestedHarcs: [],
+              };
+              harcsByUid.set(harcUid, harc);
+              rawHarcs.push(harc);
+            }
+          }
+          visit(block.children, block);
+        }
+      };
+      visit(page.children, page);
+    }
+
+    // Link harc-on-harc entities and index :harc/_e and :harc/_v.
+    const directByEntity = new Map();
+    const extByEntity = new Map();
+    for (const harc of rawHarcs) {
+      if (harc.entity._type === "harc-ref") {
+        const parentHarc = harcsByUid.get(harc.entity.uid);
+        if (parentHarc) {
+          harc.entity = parentHarc;
+          parentHarc.nestedHarcs.push(harc);
+        }
+      } else {
+        const bucket = harc.external ? extByEntity : directByEntity;
+        let list = bucket.get(harc.entityUid);
+        if (!list) {
+          list = [];
+          bucket.set(harc.entityUid, list);
+        }
+        list.push(harc);
+      }
+
+      const seenTargets = new Set();
+      for (const val of harc.values) {
+        if (val._type === "text") continue;
+        const tUid = val._type === "page" ? val.page.uid : val.block.uid;
+        if (seenTargets.has(tUid)) continue;
+        seenTargets.add(tUid);
+        let inList = harcsByTargetUid.get(tUid);
+        if (!inList) {
+          inList = [];
+          harcsByTargetUid.set(tUid, inList);
+        }
+        inList.push(harc);
+      }
+    }
+
+    const allEntityUids = new Set([...directByEntity.keys(), ...extByEntity.keys()]);
+    for (const eUid of allEntityUids) {
+      const direct = directByEntity.get(eUid) ?? [];
+      const ext = (extByEntity.get(eUid) ?? []).sort((a, b) => (
+        a.aSource.block.uid < b.aSource.block.uid ? -1 : a.aSource.block.uid > b.aSource.block.uid ? 1 : 0
+      ));
+      harcsByEntityUid.set(eUid, [...direct, ...ext]);
+    }
+    for (const [tUid, list] of harcsByTargetUid) {
+      list.sort((a, b) => (
+        a.aSource.block.uid < b.aSource.block.uid ? -1 : a.aSource.block.uid > b.aSource.block.uid ? 1 : 0
+      ));
+      harcsByTargetUid.set(tUid, list);
+    }
+  }
+
+  return {
+    pagesByUid,
+    pagesByTitle,
+    blocksByUid,
+    proxyTitles,
+    refsByBlockUid,
+    backlinksByTargetUid,
+    harcsByUid,
+    harcsByEntityUid,
+    harcsByTargetUid,
+    entityByUid,
+    pageRef,
+    blockRef,
+  };
+}
+
+// ---- Minimal DataScript Pull parser & evaluator ----
+
+const pullSpecCache = new Map();
+
+function tokenizePull(pattern) {
+  const tokens = [];
+  let i = 0;
+  while (i < pattern.length) {
+    const ch = pattern[i];
+    if (/\s|,/.test(ch)) {
+      i += 1;
+      continue;
+    }
+    if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+      tokens.push(ch);
+      i += 1;
+      continue;
+    }
+    if (pattern.startsWith("...", i)) {
+      tokens.push("...");
+      i += 3;
+      continue;
+    }
+    if (ch === ":") {
+      let end = i + 1;
+      while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
+      tokens.push(pattern.slice(i, end));
+      i = end;
+      continue;
+    }
+    let end = i + 1;
+    while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
+    tokens.push(pattern.slice(i, end));
+    i = end;
+  }
+  return tokens;
+}
+
+function parsePullPattern(pattern) {
+  if (pullSpecCache.has(pattern)) return pullSpecCache.get(pattern);
+  const tokens = tokenizePull(pattern);
+  let pos = 0;
+
+  const parseVector = () => {
+    if (tokens[pos] !== "[") throw new Error(`Invalid pull pattern: ${pattern}`);
+    pos += 1;
+    const entries = [];
+    while (pos < tokens.length && tokens[pos] !== "]") {
+      const tok = tokens[pos];
+      if (tok === "{") {
+        pos += 1;
+        while (pos < tokens.length && tokens[pos] !== "}") {
+          const key = tokens[pos++];
+          if (tokens[pos] === "...") {
+            pos += 1;
+            entries.push({ kind: "recurse", key });
+          } else {
+            entries.push({ kind: "join", key, spec: parseVector() });
+          }
+        }
+        if (tokens[pos] === "}") pos += 1;
+      } else {
+        pos += 1;
+        entries.push({ kind: "attr", key: tok });
+      }
+    }
+    if (tokens[pos] === "]") pos += 1;
+    return entries;
+  };
+
+  const parsed = parseVector();
+  pullSpecCache.set(pattern, parsed);
+  return parsed;
+}
+
+function resolveLookupRef(eid, index) {
+  let attr = null;
+  let value = null;
+  if (Array.isArray(eid) && eid.length === 2) {
+    [attr, value] = eid;
+  } else if (typeof eid === "string") {
+    const match = /^\[\s*(:[a-zA-Z0-9_/-]+)\s+"((?:\\.|[^"\\])*)"\s*\]$/.exec(eid.trim());
+    if (match) {
+      attr = match[1];
+      value = match[2].replace(/\\"/g, '"').replace(/\\\\/g, "\\");
+    }
+  }
+  if (attr === ":block/uid" && typeof value === "string") {
+    return index.entityByUid(value) ?? index.harcsByUid.get(value) ?? null;
+  }
+  if (attr === ":node/title" && typeof value === "string") {
+    const page = index.pagesByTitle.get(value);
+    return page ? index.pageRef(page) : null;
+  }
+  return null;
+}
+
+function readScalar(ent, key) {
+  if (ent._type === "page") {
+    const p = ent.page;
+    if (key === ":block/uid") return p.uid;
+    if (key === ":node/title") return p.title;
+    if (key === ":edit/time" && Number.isFinite(p.editTime)) return p.editTime;
+    if (key === ":create/time" && Number.isFinite(p.createTime)) return p.createTime;
+    if (key === ":attr/proxy" && p.proxy === true) return true;
+    return undefined;
+  }
+  if (ent._type === "block") {
+    const b = ent.block;
+    if (key === ":block/uid") return b.uid;
+    if (key === ":block/string") return b.string ?? "";
+    if (key === ":block/order" && Number.isFinite(b.order)) return b.order;
+    if (key === ":edit/time" && Number.isFinite(b.editTime)) return b.editTime;
+    if (key === ":create/time" && Number.isFinite(b.createTime)) return b.createTime;
+    return undefined;
+  }
+  if (ent._type === "harc") {
+    if (key === ":block/uid") return ent.uid;
+    return undefined;
+  }
+  if (ent._type === "text") {
+    if (key === ":block/uid") return ent.uid;
+    if (key === ":harc/v-string") return ent.text;
+    return undefined;
+  }
+  return undefined;
+}
+
+function readRelation(ent, key, index) {
+  if (ent._type === "page") {
+    const p = ent.page;
+    if (key === ":block/children") {
+      return [...(p.children ?? [])].sort(byOrder).map((c) => index.blockRef(c.uid)).filter(Boolean);
+    }
+    if (key === ":block/_refs") return index.backlinksByTargetUid.get(p.uid) ?? [];
+    if (key === ":harc/_e") return index.harcsByEntityUid.get(p.uid) ?? [];
+    if (key === ":harc/_v") return index.harcsByTargetUid.get(p.uid) ?? [];
+    return null;
+  }
+  if (ent._type === "block") {
+    const b = ent.block;
+    if (key === ":block/children") {
+      return [...(b.children ?? [])].sort(byOrder).map((c) => index.blockRef(c.uid)).filter(Boolean);
+    }
+    if (key === ":block/_children") {
+      if (ent.parent === ent.page) return [index.pageRef(ent.page)];
+      const pRef = ent.parent ? index.blockRef(ent.parent.uid) : null;
+      return pRef ? [pRef] : [];
+    }
+    if (key === ":block/page") return index.pageRef(ent.page);
+    if (key === ":block/refs") return index.refsByBlockUid.get(b.uid) ?? [];
+    if (key === ":block/_refs") return index.backlinksByTargetUid.get(b.uid) ?? [];
+    if (key === ":harc/_e") return index.harcsByEntityUid.get(b.uid) ?? [];
+    if (key === ":harc/_v") return index.harcsByTargetUid.get(b.uid) ?? [];
+    return null;
+  }
+  if (ent._type === "harc") {
+    if (key === ":harc/a") return [ent.attributePage];
+    if (key === ":harc/e") return [ent.entity];
+    if (key === ":harc/v") return ent.values;
+    if (key === ":harc/a-source") return [ent.aSource];
+    if (key === ":harc/e-source") return ent.eSources;
+    if (key === ":harc/v-source") return ent.vSources;
+    if (key === ":harc/_e") return ent.nestedHarcs;
+    return null;
+  }
+  return null;
+}
+
+function evalPull(ent, spec, index, harcs, visited = new Set()) {
+  if (!ent) return null;
+  const out = {};
+  for (const entry of spec) {
+    if (!harcs && entry.key.startsWith(":harc/")) continue;
+    if (entry.kind === "attr") {
+      const val = readScalar(ent, entry.key);
+      if (val !== undefined) out[entry.key] = val;
+    } else if (entry.kind === "recurse") {
+      const targets = readRelation(ent, entry.key, index);
+      if (Array.isArray(targets) && targets.length) {
+        const mapped = [];
+        for (const target of targets) {
+          const uid = readScalar(target, ":block/uid");
+          if (uid && visited.has(uid)) continue;
+          const nextVisited = new Set(visited);
+          if (uid) nextVisited.add(uid);
+          const item = evalPull(target, spec, index, harcs, nextVisited);
+          if (item) mapped.push(item);
+        }
+        if (mapped.length) out[entry.key] = mapped;
+      }
+    } else if (entry.kind === "join") {
+      const targets = readRelation(ent, entry.key, index);
+      if (targets == null) continue;
+      if (Array.isArray(targets)) {
+        const mapped = targets.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
+        if (mapped.length) out[entry.key] = mapped;
+      } else {
+        const item = evalPull(targets, entry.spec, index, harcs);
+        if (item) out[entry.key] = item;
+      }
+    }
+  }
+  return out;
+}
+
+export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {}) {
+  const counts = { pull: 0, pull_many: 0, q: 0 };
   let currentMainUid = graph.defaultCenterUid ?? "p-alpha";
   let currentFocusedBlock = null;
-  let alive = true;
-  let queue = Promise.resolve();
+  let sidebarWindows = [];
+  const watchMap = new Map();
 
-  function record(name, args) {
-    calls.push([name, ...args]);
-  }
-
-  function notifyWatch() {
-    if (alive && typeof watchState?.onChange === "function") {
-      watchState.onChange();
-    }
-  }
-
+  let cachedIndex = null;
+  const invalidate = () => {
+    cachedIndex = null;
+  };
+  const getIndex = () => {
+    if (!cachedIndex) cachedIndex = buildGraphIndex(graph, harcs);
+    return cachedIndex;
+  };
   if (graph?._watchers instanceof Set) {
-    graph._watchers.add(notifyWatch);
+    graph._watchers.add(invalidate);
   }
 
-  function outlineTree(children, index) {
-    return [...(children ?? [])]
-      .sort(byOrder)
-      .map((child) => ({
-        uid: child.uid,
-        string: child.string ?? "",
-        order: child.order ?? 0,
-        refs: index.refsOfString(child.string ?? "", 2),
-        children: outlineTree(child.children, index),
-      }));
+  function notify() {
+    invalidate();
+    if (typeof graph?._notify === "function") graph._notify();
   }
 
-  function namespaceFor(page, index) {
-    const title = page.title ?? "";
-    const mark = title.lastIndexOf("/");
-    const prefix = mark > 0 ? title.slice(0, mark) : "";
-    const parentPage = prefix ? index.pagesByTitle.get(prefix) : null;
-    const directChildren = (nsPrefix) => {
-      const found = [];
-      for (const candidate of graph.pages ?? []) {
-        if (!candidate?.title?.startsWith(nsPrefix)) continue;
-        const rest = candidate.title.slice(nsPrefix.length);
-        if (!rest || rest.includes("/")) continue;
-        found.push(pageEntity(candidate));
-      }
-      found.sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-      return found.slice(0, 200);
-    };
-    return {
-      parent: parentPage ? pageEntity(parentPage) : null,
-      children: directChildren(`${title}/`),
-      siblings: parentPage ? directChildren(`${prefix}/`).filter((item) => item.uid !== page.uid) : [],
-    };
+  function pullImpl(pattern, eid, index) {
+    const ent = resolveLookupRef(eid, index);
+    if (!ent) return null;
+    const spec = parsePullPattern(pattern);
+    return evalPull(ent, spec, index, harcs);
   }
 
-  function daysFor(uid, index) {
-    const around = adjacentDayUids(uid);
-    if (!around) return null;
-    const prev = index.pagesByUid.get(around.previous);
-    const next = index.pagesByUid.get(around.next);
-    return {
-      previous: prev ? pageEntity(prev) : null,
-      next: next ? pageEntity(next) : null,
-    };
+  function pull(pattern, eid) {
+    counts.pull += 1;
+    return pullImpl(pattern, eid, getIndex());
   }
 
-  function mentionsFor(targetUid, index) {
-    const mentions = [];
-    for (const { block, page } of index.blocksByUid.values()) {
-      const refs = index.refsOfString(block.string ?? "", 1);
-      if (!refs.some((ref) => ref.uid === targetUid)) continue;
-      mentions.push({
-        uid: block.uid,
-        string: block.string ?? "",
-        page: pageEntity(page),
-        refs,
-      });
+  function pull_many(pattern, eids) {
+    counts.pull_many += 1;
+    const index = getIndex();
+    const spec = parsePullPattern(pattern);
+    return (Array.isArray(eids) ? eids : []).map((eid) => {
+      const ent = resolveLookupRef(eid, index);
+      return ent ? evalPull(ent, spec, index, harcs) : null;
+    });
+  }
+
+  function q(query, ...args) {
+    counts.q += 1;
+    const text = String(query ?? "");
+    const index = getIndex();
+
+    if (text.includes(":harc/")) {
+      if (!harcs) return [];
+      if (text.includes("(count ?h)")) return index.harcsByUid.size || null;
+      return [...index.harcsByUid.values()].map((h) => [h.uid]);
     }
-    mentions.sort((a, b) => (a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0));
-    return mentions.slice(0, 500);
-  }
 
-  function peerFor(parentUid, index) {
-    const incoming = (index.harcsByTargetUid.get(parentUid) ?? []).map((harc) => ({
-      attribute: harc.attribute,
-      entity: harc.entity,
-    }));
-    const outgoing = (index.harcsByEntityUid.get(parentUid) ?? []).flatMap((harc) => (
-      (harc.values ?? []).map((value) => ({ attribute: harc.attribute, value }))
-    ));
-    return { parentUid, incoming, outgoing };
-  }
+    if (text.includes(":attr/proxy")) {
+      const rows = [];
+      for (const page of graph.pages ?? []) {
+        if (page?.proxy === true && typeof page.title === "string") rows.push([page.title]);
+      }
+      return rows;
+    }
 
-  function aliasesFor(snap, index) {
-    const aliases = {};
-    for (const uid of collectPageUidsOnSnap(snap)) {
-      const page = index.pagesByUid.get(uid);
-      if (!page) continue;
-      for (const child of [...(page.children ?? [])].sort(byOrder)) {
-        const text = aliasFromBlock(child.string ?? "");
-        if (text) {
-          aliases[uid] = text;
-          break;
+    if (text.includes("starts-with?") && args.length >= 1) {
+      const prefix = String(args[0] ?? "");
+      const rows = [];
+      for (const page of graph.pages ?? []) {
+        if (typeof page?.title === "string" && page.title.startsWith(prefix)) {
+          rows.push([page.uid, page.title, page.editTime, page.createTime]);
         }
       }
+      return rows;
     }
-    return aliases;
+
+    if (text.includes('includes? ?s "Name::"') && Array.isArray(args[0])) {
+      const rows = [];
+      for (const uid of args[0]) {
+        const page = index.pagesByUid.get(uid);
+        if (!page) continue;
+        for (const child of [...(page.children ?? [])].sort(byOrder)) {
+          if (typeof child.string === "string" && child.string.includes("Name::")) {
+            rows.push([uid, child.string]);
+          }
+        }
+      }
+      return rows;
+    }
+
+    if (text.includes("(count ?c)") && Array.isArray(args[0])) {
+      const rows = [];
+      for (const uid of args[0]) {
+        const node = index.pagesByUid.get(uid) ?? index.blocksByUid.get(uid)?.block;
+        if (node && (node.children?.length ?? 0) > 0) rows.push([uid, node.children.length]);
+      }
+      return rows;
+    }
+
+    if (text.includes("?suid ?duid") && Array.isArray(args[0])) {
+      const rows = [];
+      for (const suid of args[0]) {
+        const node = index.pagesByUid.get(suid) ?? index.blocksByUid.get(suid)?.block;
+        if (!node) continue;
+        for (const child of node.children ?? []) {
+          for (const ref of index.refsByBlockUid.get(child.uid) ?? []) {
+            const duid = ref._type === "page" ? ref.page.uid : ref.block.uid;
+            rows.push([suid, duid]);
+          }
+        }
+      }
+      return rows;
+    }
+
+    if (text.includes("?uid ?want ?time") && Array.isArray(args[0])) {
+      const wants = new Set(args[0]);
+      const rows = [];
+      for (const hit of index.blocksByUid.values()) {
+        if (!(hit.block.string ?? "").includes("excalidraw")) continue;
+        for (const ref of index.refsByBlockUid.get(hit.block.uid) ?? []) {
+          const rUid = ref._type === "page" ? ref.page.uid : ref.block.uid;
+          if (wants.has(rUid)) rows.push([hit.block.uid, rUid, hit.block.editTime ?? 0]);
+        }
+      }
+      return rows;
+    }
+
+    if (text.includes(":node/title ?title") && text.includes(":block/children ?b") && typeof args[0] === "string") {
+      const page = index.pagesByTitle.get(args[0]);
+      if (!page) return [];
+      return [...(page.children ?? [])].sort(byOrder).map((c) => [c.uid, c.string ?? ""]);
+    }
+
+    if (text.includes('includes? ?s "excalidraw"') && text.includes("?uid ?edit")) {
+      const rows = [];
+      for (const hit of index.blocksByUid.values()) {
+        if ((hit.block.string ?? "").includes("excalidraw") && Number.isFinite(hit.block.editTime)) {
+          rows.push([hit.block.uid, hit.block.editTime]);
+        }
+      }
+      return rows;
+    }
+
+    if (text.includes("?uid ?title ?edit ?create")) {
+      return (graph.pages ?? [])
+        .filter((p) => Number.isFinite(p.editTime) && Number.isFinite(p.createTime))
+        .map((p) => [p.uid, p.title, p.editTime, p.createTime]);
+    }
+
+    if (text.includes("?uid ?title")) {
+      return (graph.pages ?? []).map((p) => [p.uid, p.title]);
+    }
+
+    return [];
   }
 
-  function computeSnapshot(uid, modelSettings) {
-    const index = buildIndex(graph);
-    const page = index.pagesByUid.get(uid);
-    const blockHit = page ? null : index.blocksByUid.get(uid);
-    if (!page && !blockHit) {
-      return { center: { uid, kind: "page", title: uid }, missing: true };
-    }
-
-    let center;
-    let rawChildren;
-    if (page) {
-      center = { uid: page.uid, kind: "page", title: page.title };
-      rawChildren = page.children;
-    } else {
-      const { block, parent, page: ownerPage } = blockHit;
-      center = {
-        uid: block.uid,
-        kind: "block",
-        string: block.string ?? "",
-        page: pageEntity(ownerPage),
-        parent: parent === ownerPage ? pageEntity(ownerPage) : blockEntity(parent, index.blocksByUid, 2),
-        siblings: [...(parent.children ?? [])]
-          .filter((sib) => sib.uid !== block.uid)
-          .map((sib) => blockEntity(sib, index.blocksByUid, 2))
-          .sort(byOrder),
-        refs: index.refsOfString(block.string ?? "", 2),
+  const blockApi = {
+    async update({ block }) {
+      const index = getIndex();
+      const hit = index.blocksByUid.get(block?.uid);
+      if (!hit) throw new Error(`Unknown block uid: ${String(block?.uid)}`);
+      hit.block.string = String(block.string ?? "");
+      hit.block.editTime = Date.now();
+      ensureReferencedPages(graph, hit.block.string);
+      notify();
+    },
+    async create({ location, block }) {
+      const index = getIndex();
+      const parentUid = location?.["parent-uid"];
+      const parent = index.pagesByUid.get(parentUid) ?? index.blocksByUid.get(parentUid)?.block;
+      if (!parent) throw new Error(`Unknown parent uid: ${String(parentUid)}`);
+      if (!Array.isArray(parent.children)) parent.children = [];
+      const uid = block?.uid || nextUid(graph);
+      const nowMs = Date.now();
+      const text = String(block?.string ?? "");
+      const created = {
+        uid,
+        string: text,
+        order: 0,
+        editTime: nowMs,
+        createTime: nowMs,
+        children: [],
       };
-      rawChildren = block.children;
-    }
+      insertAtOrder(parent.children, created, location?.order ?? "last");
+      ensureReferencedPages(graph, text);
+      notify();
+    },
+    async move({ location, block }) {
+      const index = getIndex();
+      const hit = index.blocksByUid.get(block?.uid);
+      const destUid = location?.["parent-uid"];
+      const dest = index.pagesByUid.get(destUid) ?? index.blocksByUid.get(destUid)?.block;
+      if (!hit || !dest) throw new Error(`Move failed: ${String(block?.uid)} -> ${String(destUid)}`);
+      if (!Array.isArray(dest.children)) dest.children = [];
+      hit.parent.children = (hit.parent.children ?? []).filter((item) => item.uid !== block.uid);
+      normalizeOrders(hit.parent.children);
+      hit.block.editTime = Date.now();
+      insertAtOrder(dest.children, hit.block, location?.order ?? "last");
+      notify();
+    },
+    async delete({ block }) {
+      const index = getIndex();
+      const hit = index.blocksByUid.get(block?.uid);
+      if (!hit) throw new Error(`Unknown block uid: ${String(block?.uid)}`);
+      hit.parent.children = (hit.parent.children ?? []).filter((item) => item.uid !== block.uid);
+      normalizeOrders(hit.parent.children);
+      notify();
+    },
+  };
 
-    const out = (index.harcsByEntityUid.get(uid) ?? []).map((harc) => ({
-      uid: harc.uid,
-      attribute: harc.attribute,
-      source: harc.source,
-      values: harc.values,
-      labels: harc.labels,
-    }));
-    const inbound = index.harcsByTargetUid.get(uid) ?? [];
-
-    const snap = {
-      center,
-      outline: outlineTree(rawChildren, index),
-      out,
-      in: inbound,
-      mentions: mentionsFor(uid, index),
-      namespace: center.kind === "page" ? namespaceFor(page, index) : null,
-      days: center.kind === "page" ? daysFor(uid, index) : null,
-      peers: [],
-      aliases: {},
-    };
-    snap.peers = typedParentUids(snap, modelSettings).map((parentUid) => peerFor(parentUid, index));
-    snap.aliases = aliasesFor(snap, index);
-    return snap;
-  }
-
-  function executeOps(ops) {
-    const applied = [];
-    for (const op of ops) {
-      if (!op || typeof op !== "object") throw new Error("Invalid op");
-      if (op.string != null && FORBIDDEN.some((token) => String(op.string).includes(token))) {
-        return { ok: false, reason: "forbidden" };
-      }
-    }
-    for (const op of ops) {
-      const index = buildIndex(graph);
-      const now = Date.now();
-      if (op.op === "update") {
-        const hit = index.blocksByUid.get(op.uid);
-        if (!hit) return { ok: false, reason: "missing" };
-        hit.block.string = String(op.string ?? "");
-        hit.block.editTime = now;
-        ensureReferencedPages(graph, hit.block.string);
-        applied.push({ ...op });
-      } else if (op.op === "create") {
-        const parent = index.pagesByUid.get(op.parentUid) ?? index.blocksByUid.get(op.parentUid)?.block;
-        if (!parent) return { ok: false, reason: "missing" };
-        if (!Array.isArray(parent.children)) parent.children = [];
-        const uid = op.uid || nextUid(graph);
-        const string = String(op.string ?? "");
-        const block = {
-          uid,
-          string,
-          order: 0,
-          editTime: now,
-          createTime: now,
-          children: [],
-        };
-        insertAtOrder(parent.children, block, op.order);
-        ensureReferencedPages(graph, string);
-        applied.push({ ...op, uid });
-      } else if (op.op === "move") {
-        const hit = index.blocksByUid.get(op.uid);
-        const dest = index.pagesByUid.get(op.parentUid) ?? index.blocksByUid.get(op.parentUid)?.block;
-        if (!hit || !dest) return { ok: false, reason: "missing" };
-        if (!Array.isArray(dest.children)) dest.children = [];
-        hit.parent.children = (hit.parent.children ?? []).filter((item) => item.uid !== op.uid);
-        normalizeOrders(hit.parent.children);
-        hit.block.editTime = now;
-        insertAtOrder(dest.children, hit.block, op.order);
-        applied.push({ ...op });
-      } else if (op.op === "delete") {
-        const hit = index.blocksByUid.get(op.uid);
-        if (!hit) return { ok: false, reason: "missing" };
-        hit.parent.children = (hit.parent.children ?? []).filter((item) => item.uid !== op.uid);
-        normalizeOrders(hit.parent.children);
-        applied.push({ ...op });
-      } else {
-        return { ok: false, reason: `unknown-op:${String(op.op)}` };
-      }
-    }
-    return { ok: true, ops: applied };
-  }
-
-  function checkGuards(guards) {
-    if (!guards) return null;
-    const index = buildIndex(graph);
-    const list = Array.isArray(guards)
-      ? guards
-      : typeof guards === "object"
-        ? Object.entries(guards).map(([uid, val]) => (
-          val && typeof val === "object" ? { uid, ...val } : { uid, expectedString: val }
-        ))
-        : [];
-    for (const guard of list) {
-      if (!guard || typeof guard !== "object") continue;
-      const uid = guard.uid ?? guard.sourceUid;
-      if (typeof uid !== "string" || !uid) return "missing";
-      const page = index.pagesByUid.get(uid);
-      const blockHit = index.blocksByUid.get(uid);
-      if (!page && !blockHit) return "missing";
-      const expected = guard.expectedString !== undefined ? guard.expectedString : guard.string;
-      if (expected != null) {
-        if (!blockHit) return "missing";
-        if (blockHit.block.string !== expected) return "changed";
-      }
-    }
-    return null;
-  }
-
-  function enqueue(task) {
-    const run = queue.then(task, task);
-    queue = run.then(() => undefined, () => undefined);
-    return run;
-  }
-
-  function snapshot(...args) {
-    record("snapshot", args);
-    const [uid, modelSettings] = args;
-    return computeSnapshot(uid, modelSettings);
-  }
-
-  function watch(...args) {
-    record("watch", args);
-    const [uid, onChange] = args;
-    watchState = uid && typeof onChange === "function" ? { uid, onChange } : null;
-  }
-
-  function unwatch(...args) {
-    record("unwatch", args);
-    watchState = null;
-  }
-
-  function titles(...args) {
-    record("titles", args);
-    return (graph.pages ?? []).map((page) => ({ uid: page.uid, title: page.title }));
-  }
-
-  function recents(...args) {
-    record("recents", args);
-    const index = buildIndex(graph);
-    const pages = (graph.pages ?? [])
-      .filter((page) => Number.isFinite(page.editTime) && Number.isFinite(page.createTime))
-      .map((page) => ({
-        uid: page.uid,
-        title: page.title,
-        editTime: page.editTime,
-        createTime: page.createTime,
-      }));
-    const candidates = [];
-    for (const { block } of index.blocksByUid.values()) {
-      if (typeof block.string === "string" && block.string.includes("excalidraw") && Number.isFinite(block.editTime)) {
-        candidates.push({
-          uid: block.uid,
-          editTime: block.editTime,
-          title: drawingTitle(block.string) || "Drawing",
-        });
-      }
-    }
-    candidates.sort((a, b) => b.editTime - a.editTime);
-    return { pages, drawings: candidates.slice(0, 8) };
-  }
-
-  async function openPageUid(...args) {
-    record("openPageUid", args);
-    if (currentMainUid) return currentMainUid;
-    return formatDailyPage(new Date())?.uid ?? null;
-  }
-
-  async function mainUid(...args) {
-    record("mainUid", args);
-    return currentMainUid;
-  }
-
-  function focusedBlock(...args) {
-    record("focusedBlock", args);
-    return currentFocusedBlock;
-  }
-
-  async function openInSidebar(...args) {
-    record("openInSidebar", args);
-    const [uid, kind] = args;
-    if (!uid) return;
-    if (!sidebarWindows.some((item) => item["block-uid"] === uid)) {
-      sidebarWindows.push({ type: kind === "block" ? "block" : "outline", "block-uid": uid });
-    }
-  }
-
-  async function openInMain(...args) {
-    record("openInMain", args);
-    const [uid] = args;
-    if (uid) currentMainUid = uid;
-  }
-
-  async function closeSidecarInternal() {
-    const current = sidecar;
-    sidecar = null;
-    if (current?.owned) {
-      sidebarWindows = sidebarWindows.filter((item) => item["block-uid"] !== current.uid);
-    }
-  }
-
-  async function closeSidecar(...args) {
-    record("closeSidecar", args);
-    await closeSidecarInternal();
-  }
-
-  async function syncSidecar(...args) {
-    record("syncSidecar", args);
-    const [uid, enabled] = args;
-    if (!alive) return;
-    if (!enabled || !uid) {
-      await closeSidecarInternal();
-      return;
-    }
-    if (sidecar?.uid === uid) return;
-    await closeSidecarInternal();
-    if (sidebarWindows.some((item) => item["block-uid"] === uid)) {
-      sidecar = { uid, owned: false };
-      return;
-    }
-    sidebarWindows.push({ type: "outline", "block-uid": uid });
-    sidecar = { uid, owned: true };
-  }
-
-  function releaseSidecar(...args) {
-    record("releaseSidecar", args);
-    sidecar = null;
-  }
-
-  function move(...args) {
-    record("move", args);
-    const [{ sourceUid, fromAttribute, toAttribute, value, expectedString } = {}] = args;
-    return enqueue(async () => {
-      const index = buildIndex(graph);
-      const hit = index.blocksByUid.get(sourceUid);
-      if (!hit) return { ok: false, reason: "missing" };
-      const source = index.sourceSnapshot(hit.block, hit.parent);
-      if (expectedString != null && source.string !== expectedString) return { ok: false, reason: "changed" };
-      const newUid = nextUid(graph);
-      const plan = planMove({ source, fromAttribute, toAttribute, value, newUid });
-      if (!plan.ops.length) return { ok: false, reason: plan.reason };
-      const applied = executeOps(plan.ops);
-      if (!applied.ok) return applied;
-      notifyWatch();
-      return { ok: true, ops: applied.ops };
-    });
-  }
-
-  function childCounts(...args) {
-    record("childCounts", args);
-    const [uids] = args;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length) return {};
-    const index = buildIndex(graph);
-    const counts = {};
-    for (const uid of list) {
-      const entityNode = index.pagesByUid.get(uid) ?? index.blocksByUid.get(uid)?.block;
-      counts[uid] = entityNode ? (entityNode.children?.length ?? 0) : 0;
-    }
-    return counts;
-  }
-
-  function crossRows(...args) {
-    record("crossRows", args);
-    const [uids] = args;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length) return [];
-    const index = buildIndex(graph);
-    const rows = [];
-    for (const suid of list) {
-      const src = index.pagesByUid.get(suid) ?? index.blocksByUid.get(suid)?.block;
-      if (!src) continue;
-      for (const child of src.children ?? []) {
-        for (const ref of index.refsOfString(child.string ?? "")) {
-          rows.push([suid, ref.uid]);
-        }
-      }
-    }
-    return rows;
-  }
-
-  function findDrawingBlock(...args) {
-    record("findDrawingBlock", args);
-    const [title] = args;
-    if (typeof title !== "string" || !title.trim()) return null;
-    const index = buildIndex(graph);
-    const page = index.pagesByTitle.get(`Drawings/${title}`);
-    if (!page) return null;
-    for (const child of [...(page.children ?? [])].sort(byOrder)) {
-      const text = (child.string ?? "").trimStart();
-      if (text.startsWith("{{[[plexus-region]]")) continue;
-      if (text.startsWith("{{[[excalidraw]]}}") || text.startsWith("{{excalidraw}}")) return child.uid;
-    }
-    return null;
-  }
-
-  function writeZoneAttribute(...args) {
-    record("writeZoneAttribute", args);
-    const [{ centerUid, zone, title } = {}] = args;
-    const attribute = ZONE_ATTR[zone];
-    if (!attribute) return Promise.resolve({ ok: false, reason: "zone" });
-    if (typeof centerUid !== "string" || !centerUid) return Promise.resolve({ ok: false, reason: "missing" });
-    return enqueue(async () => {
-      const index = buildIndex(graph);
-      const center = index.pagesByUid.get(centerUid) ?? index.blocksByUid.get(centerUid)?.block;
-      if (!center) return { ok: false, reason: "missing" };
-      let existing = null;
-      for (const child of [...(center.children ?? [])].sort(byOrder)) {
-        const parsed = parseAttribute(child.string);
-        if (parsed?.name === attribute) {
-          existing = { uid: child.uid, string: child.string };
-          break;
-        }
-      }
-      const plan = planAttributeWrite({ attribute, title, existing });
-      if (!plan.ops.length) return { ok: false, reason: plan.reason };
-      const mapped = plan.ops.map((op) => (
-        op.op === "create" ? { op: "create", string: op.string, parentUid: centerUid, order: "last" } : op
-      ));
-      const applied = executeOps(mapped);
-      if (!applied.ok) return applied;
-      notifyWatch();
-      return { ok: true };
-    });
-  }
-
-  function drawingRows(...args) {
-    record("drawingRows", args);
-    const [centreUid, refUids] = args;
-    const wants = new Set();
-    if (typeof centreUid === "string" && centreUid) wants.add(centreUid);
-    for (const uid of refUids ?? []) {
-      if (typeof uid === "string" && uid) wants.add(uid);
-    }
-    if (!wants.size) return [];
-    const index = buildIndex(graph);
-    const out = [];
-    for (const { block } of index.blocksByUid.values()) {
-      if (block.uid === centreUid || !(block.string ?? "").includes("excalidraw")) continue;
-      const refs = index.refsOfString(block.string ?? "")
-        .map((ref) => ref.uid)
-        .filter((uid) => wants.has(uid));
-      if (!refs.length) continue;
-      out.push({
-        uid: block.uid,
-        refs,
-        editTime: Number(block.editTime) || 0,
-        title: block.uid,
+  const pageApi = {
+    async create({ page }) {
+      const clean = String(page?.title ?? "").trim();
+      if (!clean) return;
+      const index = getIndex();
+      if (index.pagesByTitle.has(clean)) return;
+      const uid = page?.uid || nextUid(graph);
+      const nowMs = Date.now();
+      graph.pages.push({
+        uid,
+        title: clean,
+        editTime: nowMs,
+        createTime: nowMs,
+        children: [],
       });
-    }
-    return out.slice(0, 80);
-  }
+      notify();
+    },
+  };
 
   const menuApi = {
     async addCommand() {},
     async removeCommand() {},
   };
 
-  function blockContextMenu(...args) {
-    record("blockContextMenu", args);
-    return menuApi;
-  }
-
-  function entity(...args) {
-    record("entity", args);
-    const [uid] = args;
-    if (typeof uid !== "string" || !uid) return null;
-    const index = buildIndex(graph);
-    const page = index.pagesByUid.get(uid);
-    if (page) return { uid: page.uid, kind: "page", title: page.title };
-    const blockHit = index.blocksByUid.get(uid);
-    if (!blockHit) return null;
-    const raw = blockHit.block.string ?? "";
-    const refs = collectRefMap(blockEntity(blockHit.block, index.blocksByUid, 2));
-    const title = drawingTitle(raw, 90) ?? (plainText(raw, 90, { refs, selfUid: blockHit.block.uid }) || blockHit.block.uid);
-    return { uid: blockHit.block.uid, kind: "block", title };
-  }
-
-  function pageByTitle(...args) {
-    record("pageByTitle", args);
-    const [title] = args;
-    if (typeof title !== "string" || !title.trim()) return null;
-    const index = buildIndex(graph);
-    const found = index.pagesByTitle.get(title) ?? index.pagesByTitle.get(title.trim());
-    return found ? { uid: found.uid, title: found.title } : null;
-  }
-
-  function createPage(...args) {
-    record("createPage", args);
-    const [title, requestedUid] = args;
-    return enqueue(async () => {
-      if (typeof title !== "string") return null;
-      const clean = title.trim();
-      if (!clean) return null;
-      const index = buildIndex(graph);
-      const existing = index.pagesByTitle.get(clean);
-      if (existing) return existing.uid;
-      const explicitUid = typeof requestedUid === "string" ? requestedUid.trim() : "";
-      const uid = explicitUid || nextUid(graph);
-      const now = Date.now();
-      graph.pages.push({
-        uid,
-        title: clean,
-        editTime: now,
-        createTime: now,
-        children: [],
-      });
-      notifyWatch();
-      return uid;
-    });
-  }
-
-  function dailyPage(...args) {
-    record("dailyPage", args);
-    const [date] = args;
-    return formatDailyPage(date ?? new Date());
-  }
-
-  function pageAttributes(...args) {
-    record("pageAttributes", args);
-    const [uids] = args;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length) return {};
-    const index = buildIndex(graph);
-    const out = {};
-    for (const uid of list) {
-      out[uid] = {};
-      if (!index.pagesByUid.has(uid)) continue;
-      for (const harc of index.harcsByEntityUid.get(uid) ?? []) {
-        const key = harc.attribute.toLowerCase();
-        if (!out[uid][key]) out[uid][key] = { name: harc.attribute, values: [] };
-        const sourceRefs = collectRefMap(harc.source);
-        for (const val of harc.values ?? []) {
-          if (typeof val?.title === "string") {
-            out[uid][key].values.push({ uid: val.uid, title: val.title });
-          } else if (val?.text != null) {
-            const rawText = String(val.text);
-            const text = /\(\([\w-]+\)\)/.test(rawText) && sourceRefs.size > 0
-              ? plainText(rawText, 90, { refs: sourceRefs, selfUid: harc.source?.uid })
-              : rawText;
-            out[uid][key].values.push({ text });
-          } else if (typeof val?.string === "string") {
-            const refs = collectRefMap(val);
-            out[uid][key].values.push({ text: plainText(val.string, 90, { refs, selfUid: val.uid }) || val.uid });
-          }
-        }
-      }
-    }
-    return out;
-  }
-
-  function applyPlan(...args) {
-    record("applyPlan", args);
-    const [{ guards, ops } = {}] = args;
-    return enqueue(async () => {
-      const guardFailure = checkGuards(guards);
-      if (guardFailure) return { ok: false, reason: guardFailure };
-      if (!Array.isArray(ops)) return { ok: false, reason: "invalid" };
-      const applied = executeOps(ops);
-      if (!applied.ok) return applied;
-      notifyWatch();
-      return { ok: true, ops: applied.ops };
-    });
-  }
-
-  function attributeBlock(...args) {
-    record("attributeBlock", args);
-    const [pageUid, attribute] = args;
-    const target = typeof attribute === "string" ? attribute.trim().toLowerCase() : "";
-    if (typeof pageUid !== "string" || !pageUid || !target) return null;
-    const index = buildIndex(graph);
-    const page = index.pagesByUid.get(pageUid);
-    if (!page) return null;
-    for (const child of [...(page.children ?? [])].sort(byOrder)) {
-      const parsed = parseAttribute(child.string);
-      if (parsed && parsed.name.toLowerCase() === target) {
-        const children = [...(child.children ?? [])]
-          .sort(byOrder)
-          .map((item) => ({
-            uid: item.uid,
-            string: item.string ?? "",
-            order: Number.isFinite(item.order) ? item.order : 0,
-          }));
-        return { uid: child.uid, string: child.string ?? "", children };
-      }
-    }
-    return null;
-  }
-
-  function sourceBlock(...args) {
-    record("sourceBlock", args);
-    const [uid] = args;
-    if (typeof uid !== "string" || !uid) return null;
-    const index = buildIndex(graph);
-    const hit = index.blocksByUid.get(uid);
-    if (!hit) return null;
-    const { block, parent } = hit;
-    const children = [...(block.children ?? [])]
-      .sort(byOrder)
-      .map((child) => ({
-        uid: child.uid,
-        string: child.string ?? "",
-        order: Number.isFinite(child.order) ? child.order : 0,
-        childCount: (child.children ?? []).filter((grand) => grand?.uid).length,
-      }));
-    return {
-      uid: block.uid,
-      string: block.string ?? "",
-      order: Number.isFinite(block.order) ? block.order : null,
-      parentUid: parent?.uid ?? null,
-      children,
-    };
-  }
-
-  if (lifecycle?.add) {
-    lifecycle.add(() => closeSidecarInternal());
-    lifecycle.add(() => { watchState = null; });
-    lifecycle.add(() => {
-      alive = false;
-      if (graph?._watchers instanceof Set) graph._watchers.delete(notifyWatch);
-    });
-  }
-
   return {
-    calls,
-    snapshot,
-    watch,
-    unwatch,
-    titles,
-    recents,
-    openPageUid,
-    mainUid,
-    focusedBlock,
-    openInSidebar,
-    openInMain,
-    syncSidecar,
-    releaseSidecar,
-    closeSidecar,
-    move,
-    childCounts,
-    crossRows,
-    findDrawingBlock,
-    writeZoneAttribute,
-    drawingRows,
-    blockContextMenu,
-    entity,
-    pageByTitle,
-    createPage,
-    dailyPage,
-    pageAttributes,
-    applyPlan,
-    attributeBlock,
-    sourceBlock,
+    harcs,
+    counts,
+    resetCounts() {
+      counts.pull = 0;
+      counts.pull_many = 0;
+      counts.q = 0;
+    },
+    graph: { name: "fixture-graph" },
+    util: {
+      generateUID: () => nextUid(graph),
+      dateToPageUid: (date) => formatDailyPage(date)?.uid ?? null,
+      dateToPageTitle: (date) => formatDailyPage(date)?.title ?? null,
+    },
+    ui: {
+      mainWindow: {
+        async getOpenPageOrBlockUid() {
+          return currentMainUid;
+        },
+        async openPage({ page }) {
+          if (page?.uid) currentMainUid = page.uid;
+        },
+        async openBlock({ block }) {
+          if (block?.uid) currentMainUid = block.uid;
+        },
+      },
+      rightSidebar: {
+        getWindows: () => [...sidebarWindows],
+        async addWindow({ window: win }) {
+          if (!win?.["block-uid"]) return;
+          if (!sidebarWindows.some((item) => item["block-uid"] === win["block-uid"])) {
+            sidebarWindows.push({ type: win.type || "outline", "block-uid": win["block-uid"] });
+          }
+        },
+        async removeWindow({ window: win }) {
+          sidebarWindows = sidebarWindows.filter((item) => item["block-uid"] !== win?.["block-uid"]);
+        },
+      },
+      getFocusedBlock: () => (currentFocusedBlock ? { "block-uid": currentFocusedBlock } : null),
+      blockContextMenu: menuApi,
+    },
+    data: {
+      pull,
+      pull_many,
+      q,
+      block: blockApi,
+      page: pageApi,
+      addPullWatch(pattern, entity, callback) {
+        const key = `${pattern}::${entity}`;
+        if (graph?._watchers instanceof Set) {
+          watchMap.set(key, callback);
+          graph._watchers.add(callback);
+        }
+      },
+      removePullWatch(pattern, entity, callback) {
+        const key = `${pattern}::${entity}`;
+        const fn = watchMap.get(key) ?? callback;
+        watchMap.delete(key);
+        if (graph?._watchers instanceof Set) graph._watchers.delete(fn);
+      },
+    },
   };
+}
+
+export function createFakeHost(graph = createGraph(), { lifecycle = createLifecycle(), harcs = false } = {}) {
+  const calls = [];
+  const roamApi = createFakeRoamApi(graph, { harcs });
+  const realHost = createHost({ lifecycle, api: roamApi });
+
+  const wrapped = { calls, roamApi, harcs };
+  for (const [name, value] of Object.entries(realHost)) {
+    if (typeof value === "function") {
+      wrapped[name] = (...args) => {
+        calls.push([name, ...args]);
+        return value(...args);
+      };
+    } else {
+      wrapped[name] = value;
+    }
+  }
+  return wrapped;
 }

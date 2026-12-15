@@ -136,9 +136,27 @@ export function scanRefs(input, { nested = true } = {}) {
 // "Name:: tail" → { name, tail, prefix }. Returns null for a block that is not an attribute.
 export function parseAttribute(input) {
   const text = String(input ?? "");
-  const match = /^(\s*(?:\[\[([^[\]\n]+)\]\]|([^\s:`[\]{}\n][^:`[\]{}\n]*?))\s*::)/.exec(text);
+  let i = 0;
+  while (i < text.length && (text[i] === " " || text[i] === "\t")) i += 1;
+  if (text[i] === "[" && text[i + 1] === "[") {
+    const end = matchBrackets(text, i);
+    if (end > i) {
+      const inner = text.slice(i + 2, end - 2);
+      if (!inner.includes("\n")) {
+        const after = /^(\s*::)/.exec(text.slice(end));
+        if (after) {
+          const name = inner.trim();
+          if (!name) return null;
+          const prefixEnd = end + after[1].length;
+          return { name, prefix: text.slice(0, prefixEnd), tail: text.slice(prefixEnd) };
+        }
+      }
+    }
+    return null;
+  }
+  const match = /^(\s*([^\s:`[\]{}\n][^:`[\]{}\n]*?)\s*::)/.exec(text);
   if (!match) return null;
-  const name = (match[2] ?? match[3] ?? "").trim();
+  const name = (match[2] ?? "").trim();
   if (!name) return null;
   return { name, prefix: match[1], tail: text.slice(match[1].length) };
 }

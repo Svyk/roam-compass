@@ -32,7 +32,7 @@ A typed relation beats a plain link. A listed attribute beats an unlisted one. T
 
 ## Relations
 
-Typed relations come from Roam attributes (harcs). Compass reads them; it never writes `:harc`, `:entity/attrs`, or `:attr/proxy`.
+Typed relations come from `Name::` attribute blocks, read by the rules of Roam's attribute model. Compass works on graphs that do not hold Roam's derived attribute records (harcs) yet, uses those records where they exist, and never writes `:harc`, `:entity/attrs`, or `:attr/proxy`.
 
 ```
 Owner:: [[Jane]]
@@ -40,13 +40,19 @@ Owner:: [[Jane]]
 Tags::
   [[urgent]]
   [[backend]]
+roam/meta::
+  Status:: Active
+[[Project Apollo]]
+  Reviewer:: [[Bob]]
 ```
 
 - `Owner:: [[Jane]]` puts Jane south, since Owner is not in any list. Add Owner to a list in settings to move it.
 - `Role:: Lead` nested under a relation becomes the edge label: `Owner · Role: Lead`.
 - Several pages on one attribute are a bare `Name::` with each page in its own child block.
 - Text values such as `Status:: Active` show as badges on the center card.
-- `BT_attr*` (Better Tasks) and `Aliases::` show up but are never rewritten.
+- Attributes tucked under `roam/meta::` (or any attribute page with `:attr/proxy`) belong to that block's parent page or block.
+- Attributes nested under a block that holds only one reference (such as `[[Project Apollo]]` on a daily note) belong to the referenced page or block.
+- `BT_attr*` (Better Tasks), `Aliases::` and `roam/*` show up but are never rewritten.
 
 ### Paired fields
 
@@ -56,7 +62,7 @@ Write `Name|Partner` in a role list to give each end of a relation its own word.
 
 Compass only ever edits the one `Name::` block behind an edge. Before writing it re-reads that block and stops if it changed.
 
-- **Add.** Click `+` on a side (or press Ctrl/Cmd+Arrow) to link a page there. The popup names the attribute it will write. Press Enter to add the highlighted page, pick **Create page** when no page matches, or pick **Create drawing** when Roam Plexus is loaded.
+- **Add.** Click `+` on a side (or press Ctrl/Cmd+Arrow) to link a page there. The popup names the attribute it will write. Press Enter to add the highlighted page, pick **Create page** when no page matches, or pick **Create drawing** when Roam Plexus is loaded. When a block for that attribute already exists (including under `roam/meta::` or a single-reference parent), Compass keeps its existing values: a references-only tail gets the new `[[Page]]` inline, a blank tail with value children gets a new child block at the end, a blank tail with no value children gets the reference inline, and a text tail is left alone with a new `Name:: [[Page]]` block right after it. When no block exists yet, a new one is created inside `roam/meta::` if the center has one, or at the end of the page otherwise.
 - **Move.** Drag a node with a solid accent border to another side, or use its context menu. A block that holds only that value is renamed in place and nested labels stay. A block with several values gets the moved value in a new attribute block right after it. The new attribute is the first name in that side's list.
 - **Unlink.** In "Why is this here?" (click an edge, or the node's context menu), Unlink removes that one value after a confirmation that shows exactly what goes. Other blocks that connect the two pages stay.
 - **Flip owner.** Moves the declaration to the other page with the inverse field: `Parent:: [[B]]` on A becomes `Child:: [[A]]` on B. The dialog shows the relation now and after saving. The new block is written first, then the old one is removed.

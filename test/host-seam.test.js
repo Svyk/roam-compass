@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  ATTR_BLOCK_PULL,
   CENTER_PULL,
   ENTITY_PULL,
   OUTLINE_PULL,
@@ -355,10 +356,7 @@ test("host.attributeBlock finds the first matching direct child case-insensitive
         { uid: "gc-2", string: "[[Project Alpha]]", order: 1 },
       ],
     });
-    assert.equal(
-      seen[0][0],
-      "[:block/uid {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid :block/string :block/order]}]}]",
-    );
+    assert.equal(seen[0][0], ATTR_BLOCK_PULL);
     assert.equal(host.attributeBlock("p-prog", "Parent"), null);
     assert.equal(host.attributeBlock("missing", "Child"), null);
     assert.equal(host.attributeBlock("", "Child"), null);
