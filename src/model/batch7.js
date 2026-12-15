@@ -157,13 +157,29 @@ function safeWrite(ops) {
   return { ops };
 }
 
-export function planAttributeWrite({ attribute, title, existing } = {}) {
+export function linkableUid(uid) {
+  if (typeof uid !== "string") return false;
+  const clean = uid.trim();
+  if (!clean) return false;
+  return !/[()[\]\r\n\s]/.test(clean);
+}
+
+export function planAttributeWrite({ attribute, title, targetUid, existing } = {}) {
   const attrName = typeof attribute === "string" ? attribute.trim() : "";
   if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused("attribute");
   if (isReadOnlyAttribute(attrName)) return refused("read-only");
-  if (!linkableTitle(title)) return refused("title");
-  const ref = `[[${title}]]`;
-  const target = { title };
+  let ref;
+  let target;
+  if (typeof targetUid === "string" && targetUid !== "") {
+    if (!linkableUid(targetUid)) return refused("title");
+    const cleanUid = targetUid.trim();
+    ref = `((${cleanUid}))`;
+    target = { uid: cleanUid };
+  } else {
+    if (!linkableTitle(title)) return refused("title");
+    ref = `[[${title}]]`;
+    target = { title };
+  }
   if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${ref}` }]);
   const current = typeof existing.string === "string" ? existing.string : String(existing.string ?? "");
   const parsed = parseAttribute(current);

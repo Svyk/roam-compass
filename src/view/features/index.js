@@ -1,3 +1,4 @@
+import { createAdd } from "./add.js";
 import { createTrail } from "./trail.js";
 import { createPins } from "./pins.js";
 import { createCalendar } from "./calendar.js";
@@ -19,6 +20,7 @@ import { createWords } from "./words.js";
 import { createMore } from "./more.js";
 
 export const FEATURES = Object.freeze([
+  createAdd,
   createTrail,
   createPins,
   createCalendar,

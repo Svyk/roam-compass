@@ -20,11 +20,14 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 - Computed week, month, and four-digit year page hierarchy: daily notes show existing week and month pages as parents, week pages show days with notes in date order, month pages show their year parent plus weeks and days with notes, and year pages show existing months.
 - On this day (`compass-on-this-day`, on by default) shows the same date one year earlier as a friend labelled "A year ago" when that page has notes.
 - Task block state (`todo` / `done`) with checkbox icons and stripped TODO/DONE macros so date reminders (`Due on::`, `BT_attrDue::`) appear on their due date's map, plus a **Done tasks** (`compass-done-tasks`, off by default) setting to include or hide completed task blocks everywhere.
-- Daily page context menus offer **Link to previous day with notes…** and **Link to next day with notes…** when the Add popover feature is present.
+- Daily page context menus offer **Link to previous day with notes…** and **Link to next day with notes…**, opening the Add Relation popover with owner, target, and side prefilled.
+- Unified Add Relation popover (`add` feature) with a live `Owner · word · Target` sentence, paired-word swap, side word chips, inline **All words** search and **New word** creation, already-linked and empty-owner handling, **On the page** vs **In today's note** write destination, session-remembered **Stay / Go there / Open in sidebar** after-saving actions, and a **Show** status button when a filter hides the newly added node.
+- New entry points into the Add Relation popover: hover edge handles on the center card, dragging a node onto another node or the center, dropping a Roam block bullet or same-graph page/block link onto a side (with `Center` and side drop hints), dragging a pin onto a side, **Add relation…** in any page or block node's menu, and **Add another relation…** in "Why is this here?".
 
 ### Changed
 
 - Redesigned the toolbar into grouped icon-only buttons, gave node cards 8 px corners with diagonal hatching on empty pages, styled small-caps side labels with filtered `X of Y` counts and paper-colored backing, and added 120 ms panel fade-ins respecting `prefers-reduced-motion: reduce`.
+- `+` buttons and Ctrl/Cmd+Arrow no longer hardcode `Parent`/`Child`/`Friend`/`Challenger`; they default to the first writable word assigned to that side and open inline **New word** with the classic name suggested when a side has no words.
 - Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.
 
 ### Fixed

@@ -3,7 +3,7 @@ import { attributeForRole, buildNeighborhood, createPlexusOpener, DROP_ROLE, dra
 import { boardPlan, cardPlan, connectionEdges, openArgs, showBoardPlan } from "../model/boards.js";
 import { layout, sideAt } from "../model/layout.js";
 import { rankDrawings } from "../model/related.js";
-import { crossEdges, hiddenUids, isEmptyPage, linkableTitle, planZoneCreate, urlGroups, ZONE_ATTR } from "../model/batch7.js";
+import { crossEdges, hiddenUids, isEmptyPage, urlGroups } from "../model/batch7.js";
 import { factsFor } from "../model/facts.js";
 import { emptyQueryRows, rankTitles } from "../model/search.js";
 import { parseAttribute } from "../model/text.js";
@@ -18,7 +18,6 @@ import { createWordPicker } from "./word-picker.js";
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
 const ZONE_ADD_LABEL = { north: "Add a parent", south: "Add a child", west: "Add a friend", east: "Add a challenger" };
-const ZONE_NOUN = { north: "parent", south: "child", west: "friend", east: "challenger" };
 const ENTER_FROM = { north: [0, -36], south: [0, 36], west: [-36, 0], east: [36, 0], siblings: [36, 0] };
 const CLICK_DELAY = 230;
 const HISTORY_CAP = 100;
@@ -426,21 +425,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   hover.hidden = true;
   const related = el("div", "compass-related compass-panel");
   related.hidden = true;
-  const zonePopEl = el("div", "compass-zone-pop compass-panel");
-  zonePopEl.hidden = true;
-  zonePopEl.setAttribute("role", "dialog");
-  zonePopEl.setAttribute("aria-label", "Add a related page");
-  const zoneTitle = el("div", "compass-zone-title compass-panel-title");
-  const zoneSub = el("div", "compass-zone-sub");
-  const zoneInput = el("input", "compass-zone-input");
-  zoneInput.type = "search";
-  zoneInput.autocomplete = "off";
-  zoneInput.placeholder = "Find a page";
-  zoneInput.setAttribute("aria-label", "Find a page");
-  const zoneResults = el("div", "compass-zone-results");
-  zoneResults.setAttribute("role", "listbox");
-  zonePopEl.append(zoneTitle, zoneSub, zoneInput, zoneResults);
-  root.append(bar, pinRow, urls, stage, menu, details, edgeTip, ghost, hover, related, zonePopEl);
+  root.append(bar, pinRow, urls, stage, menu, details, edgeTip, ghost, hover, related);
 
   const features = createFeatures();
   const nodeEls = new Map();
@@ -497,10 +482,6 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let emptyCounts = {};
   const pageAttrCache = new Map();
   let linksMode = false;
-  let zoneTarget = null;
-  let zoneAnchor = null;
-  let zoneOpener = null;
-  let activeZoneResult = 0;
   // One open can force the sidecar flag the next load already syncs. Not a new loop.
   let forceSidecar = false;
   const partUrls = new Set();
@@ -586,8 +567,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
 
-  function clampZonePop() {
-    if (zoneAnchor && !zonePopEl.hidden) placeFloating(zonePopEl, zoneAnchor.x, zoneAnchor.y);
+  function repositionAddPop() {
+    features.get("add")?.reposition?.();
   }
 
   function syncNarrow() {
@@ -606,7 +587,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     lastStageW = w;
     lastStageH = h;
     if (autoFitted) fit(false);
-    clampZonePop();
+    repositionAddPop();
   }
 
   function placeFrame(force = true) {
@@ -624,7 +605,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     syncNarrow();
     refitIfResized();
-    clampZonePop();
+    repositionAddPop();
   }
 
   function applyCamera(glide = false) {
@@ -1597,190 +1578,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
 
-  function hideZonePop() {
-    zonePopEl.hidden = true;
-    zoneInput.value = "";
-    zoneResults.replaceChildren();
-    zoneTarget = null;
-    zoneAnchor = null;
-    zoneOpener = null;
-    activeZoneResult = 0;
-  }
-
-  function closeZonePopToOpener() {
-    const opener = zoneOpener;
-    hideZonePop();
-    if (opener?.isConnected && !root.hidden) opener.focus?.({ preventScroll: true });
-  }
-
   function openZonePop(zone, clientX, clientY, opener = null) {
-    hideFloating();
-    zoneTarget = zone;
-    zoneOpener = opener ?? zoneAdds[zone] ?? null;
-    const heading = ZONE_ADD_LABEL[zone] ?? "Add a related page";
-    const attr = ZONE_ATTR[zone];
-    const centerName = hood?.center?.title || "this page";
-    const noun = ZONE_NOUN[zone] || "neighbor";
-    zoneTitle.textContent = heading;
-    zoneSub.textContent = attr
-      ? `Writes ${attr}:: [[page]] on ${centerName}`
-      : `Links it as a ${noun} of ${centerName}`;
-    zonePopEl.setAttribute("aria-label", heading);
-    zonePopEl.hidden = false;
-    const rect = stage.getBoundingClientRect();
-    const x = Number.isFinite(clientX) ? clientX : rect.left + rect.width / 2;
-    const y = Number.isFinite(clientY) ? clientY : rect.top + rect.height / 2;
-    zoneAnchor = { x, y };
-    activeZoneResult = 0;
-    placeFloating(zonePopEl, x, y);
-    zoneInput.focus();
-  }
-
-  function markZoneResult() {
-    const items = [...zoneResults.querySelectorAll(".compass-result")];
-    items.forEach((item, index) => item.classList.toggle("compass-result-active", index === activeZoneResult));
-    items[activeZoneResult]?.scrollIntoView?.({ block: "nearest" });
-  }
-
-  function paintZoneResults(text) {
-    const trimmed = String(text ?? "").trim();
-    zoneResults.replaceChildren();
-    activeZoneResult = 0;
-    if (trimmed) {
-      if (!titleCache) titleCache = host.titles();
-      const found = rankTitles(titleCache, trimmed, 20);
-      const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
-      const canLink = linkableTitle(trimmed);
-      const rowNodes = found.map((row) => ({ uid: row.uid, kind: "page", title: row.title }));
-      const rowFacts = facts(rowNodes);
-      for (const row of found) {
-        const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
-        const item = button("compass-result");
-        const ic = iconSpan(info.icon, "compass-type-icon");
-        applyHue(ic, info.hue);
-        item.append(ic, el("span", "compass-result-title", row.title));
-        item.tabIndex = -1;
-        item.dataset.action = "page";
-        item.dataset.uid = row.uid;
-        item.dataset.title = row.title;
-        item.setAttribute("role", "option");
-        zoneResults.append(item);
-      }
-      if (canLink && !exactMatch) {
-        const createPageRow = button("compass-result compass-zone-create-page", `Create page "${trimmed}"`);
-        createPageRow.tabIndex = -1;
-        createPageRow.dataset.action = "create-page";
-        createPageRow.dataset.title = trimmed;
-        createPageRow.setAttribute("role", "option");
-        zoneResults.append(createPageRow);
-      }
-      if (canLink && typeof plexus()?.create === "function") {
-        const drawRow = button("compass-result compass-result-drawing compass-zone-create-drawing", `Create drawing "${trimmed}"`);
-        drawRow.tabIndex = -1;
-        drawRow.dataset.action = "create-drawing";
-        drawRow.dataset.title = trimmed;
-        drawRow.setAttribute("role", "option");
-        zoneResults.append(drawRow);
-      }
-      if (!canLink && !found.length) {
-        zoneResults.append(el("div", "compass-result-none", "A page title cannot contain [ or ]."));
-      }
-      markZoneResult();
-    }
-    clampZonePop();
-  }
-
-  function chooseZoneItem(item) {
-    if (!item || !zoneTarget) return;
-    const zone = zoneTarget;
-    const action = item.dataset.action;
-    const title = item.dataset.title || item.textContent;
-    if (action === "create-drawing") {
-      void createDrawingHere(zone, title);
-      return;
-    }
-    hideZonePop();
-    titleCache = null;
-    void writeZone(zone, title);
-  }
-
-  function onZoneKey(event) {
-    const items = [...zoneResults.querySelectorAll(".compass-result")];
-    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (!items.length) return;
-      activeZoneResult = clamp(activeZoneResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
-      markZoneResult();
-    } else if (event.key === "Enter") {
-      event.preventDefault();
-      event.stopPropagation();
-      if (items[activeZoneResult]) chooseZoneItem(items[activeZoneResult]);
-    } else if (event.key === "Escape") {
-      event.preventDefault();
-      event.stopPropagation();
-      closeZonePopToOpener();
-    } else if (event.key === "Tab") {
-      event.preventDefault();
-    }
-  }
-
-  async function writeZone(zone, title) {
-    if (!zone || !current || !title) return;
-    let result;
-    try {
-      result = await host.writeZoneAttribute({ centerUid: current, zone, title });
-    } catch (error) {
-      console.error("[compass] zone", error);
-      setStatus("The write failed.");
-      return;
-    }
-    if (!result?.ok) {
-      if (result?.reason === "have") setStatus("That relation is already there.");
-      else if (result?.reason === "title") setStatus("That title cannot be written as a link.");
-      else if (result?.reason === "unverified") {
-        setStatus(REASONS.unverified);
-        load();
-      } else if (REASONS[result?.reason]) {
-        setStatus(REASONS[result.reason]);
-        if (result.reason === "changed") load();
-      } else setStatus("The write failed.");
-      return;
-    }
-    load();
-  }
-
-  async function createDrawingHere(zone = zoneTarget, name = zoneInput.value.trim()) {
-    const clean = String(name ?? "").trim();
-    hideZonePop();
-    if (!zone || !clean || !current) return;
-    if (!linkableTitle(clean)) {
-      setStatus("That title cannot be written as a link.");
-      return;
-    }
-    let existing = null;
-    try {
-      existing = host.findDrawingBlock(clean);
-    } catch (error) {
-      console.error("[compass] drawing lookup", error);
-    }
-    const plan = planZoneCreate({ existingDrawingUid: existing });
-    if (plan.create) {
-      const api = plexus();
-      if (typeof api?.create !== "function") {
-        setStatus("This needs the Roam Plexus extension.");
-        return;
-      }
-      try {
-        await api.create({ title: clean });
-      } catch (error) {
-        console.error("[compass] create drawing", error);
-        setStatus("Plexus could not create the drawing.");
-        return;
-      }
-    }
-    titleCache = null;
-    await writeZone(zone, `Drawings/${clean}`);
+    const anchor = Number.isFinite(clientX) && Number.isFinite(clientY)
+      ? { x: clientX, y: clientY }
+      : (opener ?? zoneAdds[zone] ?? null);
+    features.get("add")?.open?.({
+      side: zone,
+      anchor,
+      opener: opener ?? zoneAdds[zone] ?? null,
+    });
   }
 
   async function sendToDrawing() {
@@ -2472,7 +2278,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     details.replaceChildren();
     hideEdgeTip();
     hideResults();
-    hideZonePop();
+    features.get("add")?.close?.();
   }
 
   function placeFloating(element, clientX, clientY) {
@@ -2726,27 +2532,58 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     nodeEls.get(state.uid)?.classList.add("compass-lifted");
   }
 
+  function nodeAtClientPoint(clientX, clientY, excludeUid) {
+    if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
+    for (const [uid, element] of nodeEls) {
+      if (uid === excludeUid || !element || element.hidden) continue;
+      if (element.dataset.kind === "group") continue;
+      if (typeof element.getBoundingClientRect !== "function") continue;
+      const r = element.getBoundingClientRect();
+      if (r.width <= 0 || r.height <= 0) continue;
+      if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+        return uid;
+      }
+    }
+    return null;
+  }
+
+  function endpointForUid(uid) {
+    if (!uid || !hood) return null;
+    if (uid === hood.center.uid) {
+      return { uid: hood.center.uid, kind: hood.center.kind === "block" ? "block" : "page", title: hood.center.title };
+    }
+    const node = nodeByUid.get(uid);
+    if (!node || node.kind === "group") return null;
+    return { uid: node.uid, kind: node.kind === "block" ? "block" : "page", title: node.title };
+  }
+
   function endDrag() {
     root.classList.remove("compass-dragging");
     ghost.hidden = true;
     for (const hint of Object.values(hints)) hint.classList.remove("compass-hint-hot");
-    for (const element of nodeEls.values()) element.classList.remove("compass-lifted");
+    for (const element of nodeEls.values()) {
+      element.classList.remove("compass-lifted");
+      element.classList.remove("compass-drop-target");
+    }
   }
 
   function onPointerDown(event) {
     if (root.hidden || event.button !== 0 || pointer) return;
     const target = event.target;
-    if (!zonePopEl.hidden && !zonePopEl.contains(target) && !target.closest?.(".compass-zone-add")) hideZonePop();
+    const addFeature = features.get("add");
+    if (addFeature?.isOpen?.() && !addFeature.contains?.(target) && !target.closest?.(".compass-zone-add")) {
+      addFeature.close();
+    }
     if (!menu.hidden && !menu.contains(target)) hideFloating();
     if (!details.hidden && !details.contains(target)) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-center-actions")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
-    if (directionalView && element && !element.classList.contains("compass-node-center")) {
+    if (directionalView && element && !element.classList.contains("compass-node-center") && element.dataset.kind !== "group") {
       pointer = { type: "node", uid: element.dataset.uid, x: event.clientX, y: event.clientY, dragging: false };
       return;
     }
@@ -2771,7 +2608,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const rect = root.getBoundingClientRect();
     ghost.style.left = `${event.clientX - rect.left + 10}px`;
     ghost.style.top = `${event.clientY - rect.top + 10}px`;
-    const side = geometry ? sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true) : null;
+    const dropTargetUid = nodeAtClientPoint(event.clientX, event.clientY, pointer.uid);
+    for (const [uid, element] of nodeEls) {
+      element.classList.toggle("compass-drop-target", Boolean(dropTargetUid && uid === dropTargetUid));
+    }
+    const side = dropTargetUid
+      ? null
+      : (geometry ? sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true) : null);
     for (const [name, hint] of Object.entries(hints)) hint.classList.toggle("compass-hint-hot", name === side);
   }
 
@@ -2785,6 +2628,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (state.type !== "node") return;
     endDrag();
     if (event.type === "pointercancel" || !geometry) return;
+    const dropTargetUid = nodeAtClientPoint(event.clientX, event.clientY, state.uid);
+    if (dropTargetUid) {
+      const owner = endpointForUid(state.uid);
+      const target = endpointForUid(dropTargetUid);
+      if (owner && target) {
+        features.get("add")?.open?.({
+          owner,
+          target,
+          anchor: { x: event.clientX, y: event.clientY },
+        });
+      }
+      return;
+    }
     handleDrop(state.uid, sideAt(clientToWorld(event.clientX, event.clientY), geometry.center, geometry.flip === true));
   }
 
@@ -2824,7 +2680,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const add = target.closest?.(".compass-zone-add");
     if (add) {
       event.preventDefault();
-      openZonePop(add.dataset.zone, event.clientX, event.clientY, add);
+      openZonePop(add.dataset.zone, undefined, undefined, add);
       return;
     }
     const start = target.closest?.(".compass-start");
@@ -3108,9 +2964,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     // Keys typed in Roam itself (the sidecar, a block) belong to Roam.
     if (!root.contains(event.target) && event.target !== document.body) return;
     const typing = isTypingTarget(event.target);
+    const addFeature = features.get("add");
+    const addOpen = Boolean(addFeature?.isOpen?.());
     if (event.key === "Escape") {
-      if (!zonePopEl.hidden) closeZonePopToOpener();
-      else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
+      if (pointer?.dragging) {
+        pointer = null;
+        endDrag();
+      } else if (addOpen) {
+        addFeature.onEscape?.(event);
+      } else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
       else if (features.any("onEscape", event)) { /* consumed */ }
       else close();
       event.preventDefault();
@@ -3118,12 +2980,12 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     if ((event.metaKey || event.ctrlKey) && event.key.toLowerCase() === "f") {
       event.preventDefault();
-      if (!zonePopEl.hidden) hideZonePop();
+      if (addOpen) addFeature.close();
       searchInput.focus();
       searchInput.select();
       return;
     }
-    if (!zonePopEl.hidden) return;
+    if (addOpen) return;
     if (typing) return;
     if (features.any("onKey", event)) {
       event.preventDefault();
@@ -3289,14 +3151,6 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   lifecycle.event(sidecarButton, "click", guard(() => toggleSidecar()));
   lifecycle.event(pinButton, "click", guard(() => togglePin()));
   lifecycle.event(outlineButton, "click", guard(() => toggleOutline()));
-  lifecycle.event(zoneInput, "input", () => paintZoneResults(zoneInput.value));
-  lifecycle.event(zoneInput, "keydown", onZoneKey);
-  lifecycle.event(zonePopEl, "mousedown", (event) => {
-    if (event.target !== zoneInput) event.preventDefault();
-  });
-  lifecycle.event(zoneResults, "click", (event) => {
-    chooseZoneItem(event.target.closest?.(".compass-result"));
-  });
   lifecycle.event(related, "click", (event) => {
     const item = event.target.closest?.(".compass-related-item");
     if (!item?.dataset.uid) return;
@@ -3387,7 +3241,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     stageObserver = new globalThis.ResizeObserver(() => {
       if (!root.hidden) {
         refitIfResized();
-        clampZonePop();
+        repositionAddPop();
       }
     });
     syncFrameObservers();

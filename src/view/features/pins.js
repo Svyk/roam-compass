@@ -1,3 +1,5 @@
+import { SIDE_LABELS } from "../../model/add.js";
+import { sideAt } from "../../model/layout.js";
 import { movePin, periodTitle, periodicPins, reorderPins } from "../../model/periodic.js";
 
 function isAltShortcut(event, letter, code) {
@@ -174,6 +176,7 @@ export function createPins(ctx) {
       if (uid) {
         chip.classList.add("compass-pin-user");
         chip.dataset.pinUid = uid;
+        chip.dataset.pinTitle = jump?.textContent?.trim() || uid;
       }
     }
 
@@ -190,6 +193,10 @@ export function createPins(ctx) {
       const chip = ctx.el("span", "compass-pin-chip compass-pin-periodic");
       chip.dataset.periodicId = item.id;
       chip.dataset.exists = item.exists ? "true" : "false";
+      if (item.exists && item.uid) {
+        chip.dataset.pinUid = item.uid;
+        chip.dataset.pinTitle = item.title;
+      }
       chip.title = item.title;
       if (item.exists && item.uid && item.uid === ctx?.state?.current) {
         chip.classList.add("compass-pin-active");
@@ -297,12 +304,38 @@ export function createPins(ctx) {
     ctx.dom.menu.querySelector("button")?.focus();
   }
 
+  function clearStageDropHints() {
+    ctx?.dom?.root?.classList?.remove("compass-dragging");
+    for (const hint of ctx?.dom?.stage?.querySelectorAll?.(".compass-hint") ?? []) {
+      hint.classList.remove("compass-hint-hot");
+    }
+  }
+
   function clearDrag() {
     if (!drag) return;
     drag.chip?.classList?.remove("compass-pin-dragging");
     ctx?.dom?.pinRow?.classList?.remove("compass-pins-dragging");
+    if (drag.stageActive) clearStageDropHints();
     if (dropMarker) dropMarker.hidden = true;
     drag = null;
+  }
+
+  function stageDropPoint(clientX, clientY) {
+    const directional = !ctx?.dom?.root?.dataset?.view || ctx.dom.root.dataset.view === "compass";
+    if (!directional || !ctx?.state?.geometry || !ctx?.dom?.stage || typeof ctx?.clientToWorld !== "function") {
+      return { overStage: false, side: null };
+    }
+    const pinRect = ctx.dom.pinRow.getBoundingClientRect();
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    const overStage = clientY > pinRect.bottom + 12
+      && clientY >= stageRect.top
+      && clientY <= stageRect.bottom
+      && clientX >= stageRect.left
+      && clientX <= stageRect.right;
+    if (!overStage) return { overStage: false, side: null };
+    const worldPt = ctx.clientToWorld(clientX, clientY);
+    const side = sideAt(worldPt, ctx.state.geometry.center, ctx.state.geometry.flip === true);
+    return { overStage: true, side };
   }
 
   function computeDropTarget(clientX, clientY) {
@@ -470,20 +503,26 @@ export function createPins(ctx) {
 
     ctx.lifecycle.event(ctx.dom.pinRow, "pointerdown", (event) => {
       if (event.button !== 0 || drag) return;
-      if (event.target.closest?.(".compass-pin-remove, .compass-pin-periodic, .compass-pin-confirm")) {
+      if (event.target.closest?.(".compass-pin-remove, .compass-pin-confirm")) {
         return;
       }
       const userChip = event.target.closest?.(".compass-pin-user");
-      const uid = userChip?.dataset?.pinUid;
-      if (!userChip || !uid) return;
+      const periodicChip = !userChip ? event.target.closest?.('.compass-pin-periodic[data-exists="true"]') : null;
+      const chip = userChip || periodicChip;
+      const uid = chip?.dataset?.pinUid;
+      if (!chip || !uid) return;
       drag = {
         uid,
+        title: chip.dataset.pinTitle || uid,
+        reorderable: Boolean(userChip),
         pointerId: event.pointerId,
         startX: event.clientX,
         startY: event.clientY,
         active: false,
+        stageActive: false,
         beforeUid: undefined,
-        chip: userChip,
+        dropSide: null,
+        chip,
       };
     });
 
@@ -497,6 +536,34 @@ export function createPins(ctx) {
         drag.active = true;
         drag.chip.classList.add("compass-pin-dragging");
         ctx.dom.pinRow.classList.add("compass-pins-dragging");
+      }
+      const stageHit = stageDropPoint(event.clientX, event.clientY);
+      if (stageHit.overStage) {
+        dropMarker.hidden = true;
+        drag.beforeUid = undefined;
+        drag.dropSide = stageHit.side;
+        if (!drag.stageActive) {
+          drag.stageActive = true;
+          ctx.dom.root.classList.add("compass-dragging");
+          for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+            const s = hint.dataset.side;
+            if (s && SIDE_LABELS[s]) hint.textContent = SIDE_LABELS[s];
+          }
+        }
+        for (const hint of ctx.dom.stage.querySelectorAll(".compass-hint")) {
+          hint.classList.toggle("compass-hint-hot", hint.dataset.side === stageHit.side);
+        }
+        return;
+      }
+      if (drag.stageActive) {
+        drag.stageActive = false;
+        clearStageDropHints();
+      }
+      drag.dropSide = null;
+      if (!drag.reorderable) {
+        dropMarker.hidden = true;
+        drag.beforeUid = undefined;
+        return;
       }
       const target = computeDropTarget(event.clientX, event.clientY);
       if (!target) {
@@ -520,7 +587,16 @@ export function createPins(ctx) {
       if (!state.active) return;
       suppressPinClick = true;
       ctx.later?.(() => { suppressPinClick = false; }, 0);
-      if (state.beforeUid === undefined) return;
+      if (state.dropSide) {
+        const entity = ctx?.host?.entity?.(state.uid) ?? { uid: state.uid, kind: "page", title: state.title };
+        ctx?.features?.get?.("add")?.open?.({
+          side: state.dropSide,
+          target: entity,
+          anchor: { x: event.clientX, y: event.clientY },
+        });
+        return;
+      }
+      if (!state.reorderable || state.beforeUid === undefined) return;
       const currentPins = ctx?.state?.settings?.pins ?? [];
       const next = reorderPins(currentPins, state.uid, state.beforeUid);
       if (next !== currentPins) {
