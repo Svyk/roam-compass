@@ -10,6 +10,11 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 - Deterministic node type icons (Roam Blueprint icons for periodic pages, blocks, drawings, boards, groups, and pages) and 3 px leading hue bars across Compass, Mind Map, Facets, pins, search results, and Footprints, with optional JSON overrides in the new `compass-type-styles` setting.
 - Floating edge hover tooltips (`Relation · declared on Page · N blocks` / `Plain link from Page`), automatic hiding of overlapping or card-covered edge labels, and a `compass-hover-dim` setting (`always`, `alt`, `never`).
 - Toolbar segmented view switch (`Compass | Mind Map | Facets`), **Labels** (`compass-labels`) and **Sidecar** toggles, **Layout** popover, automatic folding into **More** under 720 px, corner `−`/`+` zoom buttons, and center card type chip with hover **Outline** and **Peek** actions.
+- **Relation words panel** (More → Relation words, or Compass command palette): manage sides, paired words, display labels, descriptions, colors, and new words in one table, with on-demand **Scan graph** usage discovery (cancellable, cached for the session, single-use words sorted last) and lock marks on read-only attributes.
+- **Not a relation**: attributes marked Not a relation never place neighbors and show their values (including page titles) as badges on the center card.
+- **Assign side… from the map**: neighbors linked through unassigned attributes offer an inline chip row in their node menu and in "Why is this here?" (one row per unassigned word).
+- **Compass: Relation word…** block context menu entry opens the Relation words panel on the block's page, focused on that block's attribute.
+- **Compass: Insert relation word** Roam command opens a zero-idle-cost picker anchored to the focused block (`Enter` writes `Word:: ` in place on an empty block or as a child block on a non-empty block; `Shift+Enter` focuses the page's existing attribute or creates it in `roam/meta::` / at the end of the page).
 
 ### Changed
 

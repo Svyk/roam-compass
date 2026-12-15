@@ -1,6 +1,7 @@
 import { MODEL_DEFAULTS } from "./model/neighborhood.js";
 import { DEFAULT_TYPE_STYLES_JSON, parseTypeStyles } from "./model/types.js";
 import { VIEWS } from "./model/views.js";
+import { DEFAULT_WORDS_JSON, parseExtras } from "./model/words.js";
 
 export const SETTING_IDS = Object.freeze({
   north: "compass-north",
@@ -47,6 +48,7 @@ export const SETTING_IDS = Object.freeze({
   typeStyles: "compass-type-styles",
   labels: "compass-labels",
   hoverDim: "compass-hover-dim",
+  words: "compass-words",
 });
 
 export const DEFAULTS = Object.freeze({
@@ -94,6 +96,7 @@ export const DEFAULTS = Object.freeze({
   "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
   "compass-labels": true,
   "compass-hover-dim": "always",
+  "compass-words": DEFAULT_WORDS_JSON,
 });
 
 const SWITCHES = new Set([
@@ -231,6 +234,7 @@ function readKey(extensionAPI, id) {
 export function readCompassSettings(extensionAPI) {
   if (!extensionAPI?.settings?.get) throw new TypeError("extensionAPI.settings is required");
   const read = (id) => readKey(extensionAPI, id);
+  const words = parseExtras(read(SETTING_IDS.words));
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -240,6 +244,7 @@ export function readCompassSettings(extensionAPI) {
       previous: read(SETTING_IDS.previous),
       next: read(SETTING_IDS.next),
       hidden: read(SETTING_IDS.hidden),
+      words,
       links: flag(read(SETTING_IDS.links), true),
       siblings: flag(read(SETTING_IDS.siblings), true),
       badges: flag(read(SETTING_IDS.badges), true),
@@ -278,6 +283,7 @@ export function readCompassSettings(extensionAPI) {
     typeStyles: parseTypeStyles(read(SETTING_IDS.typeStyles)),
     labels: flag(read(SETTING_IDS.labels), true),
     hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always"),
+    words,
   };
 }
 

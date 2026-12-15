@@ -23,7 +23,7 @@ test("uidFromHash reads page and block uids only", () => {
   assert.equal(uidFromHash("#/daily-notes"), null);
 });
 
-test("palette stays the six Compass commands", () => {
+test("palette stays the seven Compass commands and two block context menu items", () => {
   const source = readFileSync(new URL("../src/view/overlay.js", import.meta.url), "utf8");
   const start = source.indexOf("async function registerCommands");
   const end = source.indexOf("function el(", start);
@@ -35,7 +35,9 @@ test("palette stays the six Compass commands", () => {
     "Compass: Mind Map",
     "Compass: Facets",
     "Compass: Wander",
+    "Compass: Insert relation word",
     "Compass: Focus block",
+    "Compass: Relation word…",
   ]);
   assert.equal(source.includes("Show linked window"), true);
   assert.equal(source.includes('label: "Show linked window"'), false);
@@ -73,7 +75,7 @@ test("a keyup while the palette is closed does not schedule a timer", async () =
         add() {},
       },
       host: {},
-      view: { toggle() {}, focusPage() {}, focusBlock() {}, openView() {}, openWander() {} },
+      view: { toggle() {}, focusPage() {}, focusBlock() {}, openView() {}, openWander() {}, openWordPicker() {}, openRelationWord() {} },
     });
     assert.deepEqual(added, []);
     const keyup = listeners.find((entry) => entry.type === "keyup")?.fn;
@@ -89,6 +91,7 @@ test("a keyup while the palette is closed does not schedule a timer", async () =
       "Compass: Mind Map",
       "Compass: Facets",
       "Compass: Wander",
+      "Compass: Insert relation word",
     ]);
     keyup({ key: "p" });
     assert.deepEqual(scheduled, [0]);

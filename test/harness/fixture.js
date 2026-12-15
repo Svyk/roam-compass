@@ -855,6 +855,8 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
   const counts = { pull: 0, pull_many: 0, q: 0 };
   let currentMainUid = graph.defaultCenterUid ?? "p-alpha";
   let currentFocusedBlock = null;
+  let currentFocusedWindowId = "main-window";
+  let lastFocusCall = null;
   let sidebarWindows = [];
   const watchMap = new Map();
 
@@ -867,11 +869,12 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
     cachedPagesLen = -1;
   };
   const getIndex = () => {
-    const pages = graph?.pages;
-    if (!cachedIndex || cachedPagesRef !== pages || cachedPagesLen !== (pages?.length ?? 0)) {
+    const pages = graph?.pages ?? null;
+    const pagesLen = pages?.length ?? 0;
+    if (!cachedIndex || cachedPagesRef !== pages || cachedPagesLen !== pagesLen) {
       cachedIndex = buildGraphIndex(graph, harcs);
       cachedPagesRef = pages;
-      cachedPagesLen = pages?.length ?? 0;
+      cachedPagesLen = pagesLen;
     }
     return cachedIndex;
   };
@@ -923,6 +926,17 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
         if (page?.proxy === true && typeof page.title === "string") rows.push([page.title]);
       }
       return rows;
+    }
+
+    if (text.includes("(count ?b)") && text.includes('"::"') && text.includes("starts-with?")) {
+      const usage = new Map();
+      for (const hit of index.blocksByUid.values()) {
+        const str = hit.block.string ?? "";
+        const parsed = parseAttribute(str);
+        if (!parsed || !str.startsWith(`${parsed.name}::`)) continue;
+        usage.set(parsed.name, (usage.get(parsed.name) ?? 0) + 1);
+      }
+      return [...usage.entries()].map(([title, count]) => [title, count]);
     }
 
     if (text.includes("starts-with?") && args.length >= 1) {
@@ -1089,9 +1103,15 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
     },
   };
 
+  const menuCommands = new Map();
   const menuApi = {
-    async addCommand() {},
-    async removeCommand() {},
+    commands: menuCommands,
+    async addCommand(config) {
+      if (config?.label) menuCommands.set(config.label, config);
+    },
+    async removeCommand(config) {
+      if (config?.label) menuCommands.delete(config.label);
+    },
   };
 
   return {
@@ -1132,13 +1152,32 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
           sidebarWindows = sidebarWindows.filter((item) => item["block-uid"] !== win?.["block-uid"]);
         },
       },
-      getFocusedBlock: () => (currentFocusedBlock ? { "block-uid": currentFocusedBlock } : null),
+      getFocusedBlock: () => (currentFocusedBlock
+        ? { "block-uid": currentFocusedBlock, "window-id": currentFocusedWindowId }
+        : null),
+      setFocusedBlock(uid, windowId = "main-window") {
+        currentFocusedBlock = uid || null;
+        if (windowId) currentFocusedWindowId = windowId;
+      },
+      async setBlockFocusAndSelection(opts) {
+        const uid = opts?.location?.["block-uid"] ?? null;
+        const winId = opts?.location?.["window-id"] ?? currentFocusedWindowId;
+        currentFocusedBlock = uid;
+        if (winId) currentFocusedWindowId = winId;
+        lastFocusCall = opts ?? null;
+      },
+      getLastFocusCall: () => lastFocusCall,
       blockContextMenu: menuApi,
     },
     data: {
       pull,
       pull_many,
       q,
+      async: {
+        async q(query, ...args) {
+          return q(query, ...args);
+        },
+      },
       block: blockApi,
       page: pageApi,
       addPullWatch(pattern, entity, callback) {

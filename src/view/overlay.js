@@ -6,12 +6,14 @@ import { rankDrawings } from "../model/related.js";
 import { crossEdges, hiddenUids, isEmptyPage, linkableTitle, planZoneCreate, urlGroups, ZONE_ATTR } from "../model/batch7.js";
 import { factsFor } from "../model/facts.js";
 import { emptyQueryRows, rankTitles } from "../model/search.js";
+import { parseAttribute } from "../model/text.js";
 import { edgeSideFor, edgeTooltipText, hueFor, iconFor, periodicKind } from "../model/types.js";
 import { readCompassSettings, SETTING_IDS, writeSetting } from "../settings.js";
 import { createFeatures } from "./features.js";
 import { FEATURES } from "./features/index.js";
 import { markHover } from "./hover-dim.js";
 import { fillLabel } from "./label.js";
+import { createWordPicker } from "./word-picker.js";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 const SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
@@ -110,6 +112,7 @@ export async function registerCommands({ extensionAPI, lifecycle, host, view }) 
     { label: "Compass: Mind Map", callback: guard(() => view.openView("mindmap")) },
     { label: "Compass: Facets", callback: guard(() => view.openView("facets")) },
     { label: "Compass: Wander", callback: guard(() => view.openWander()) },
+    { label: "Compass: Insert relation word", callback: guard(() => view.openWordPicker()) },
   ];
   let paletteOn = false;
   const enablePalette = () => {
@@ -151,6 +154,10 @@ export async function registerCommands({ extensionAPI, lifecycle, host, view }) 
     await lifecycle.command(menu, {
       label: "Compass: Focus block",
       callback: guard((info) => view.focusBlock(info?.["block-uid"])),
+    });
+    await lifecycle.command(menu, {
+      label: "Compass: Relation word…",
+      callback: guard((info) => view.openRelationWord(info?.["block-uid"])),
     });
   }
 }
@@ -281,6 +288,8 @@ export function mountOverlay({ extensionAPI, lifecycle, host }) {
       },
       openView() { return Promise.resolve(); },
       openWander() { return Promise.resolve(); },
+      openRelationWord() { return Promise.resolve(); },
+      openWordPicker() { return false; },
       focusUid() {},
       isOpen() { return false; },
       hideResults() {},
@@ -1128,6 +1137,29 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     else setStatus("Put the cursor in a block first.");
   }
 
+  const wordPicker = createWordPicker({ extensionAPI, host, lifecycle });
+
+  async function openRelationWord(blockUid) {
+    const info = blockUid ? host.blockInfo?.(blockUid) : null;
+    const parsed = info?.kind === "block" ? parseAttribute(info.string) : null;
+    const pageUid = info?.pageUid || await host.openPageUid();
+    if (parsed?.name) {
+      if (pageUid) focusUid(pageUid);
+      else if (root.hidden && current) focusUid(current, { record: false });
+      features.get("words")?.open?.({ word: parsed.name });
+      return;
+    }
+    if (root.hidden) {
+      if (pageUid) focusUid(pageUid);
+      else if (current) focusUid(current, { record: false });
+    }
+    features.get("words")?.open?.({});
+  }
+
+  function openWordPicker() {
+    return wordPicker.open();
+  }
+
   // ---- rendering ----
 
   function centerTypeFromSnapshot() {
@@ -1219,9 +1251,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const badges = el("div", "compass-badges");
       for (const badge of hood.center.badges) {
         const chip = el("span", "compass-badge");
-        const plain = `${badge.attribute}: ${badge.text}`;
+        const attrName = badge.label || badge.attribute;
+        const plain = `${attrName}: ${badge.text}`;
         if (badge.parts) {
-          fillLabel(chip, plain, [{ text: `${badge.attribute}: ` }, ...badge.parts]);
+          fillLabel(chip, plain, [{ text: `${attrName}: ` }, ...badge.parts]);
         } else {
           chip.textContent = plain;
         }
@@ -3363,6 +3396,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   applyCamera(false);
   updateButtons();
 
-  const view = { repullIfOpen, toggle, focusPage, focusBlock, openView, openWander, focusUid, isOpen, hideResults };
+  const view = {
+    repullIfOpen,
+    toggle,
+    focusPage,
+    focusBlock,
+    openView,
+    openWander,
+    openRelationWord,
+    openWordPicker,
+    focusUid,
+    isOpen,
+    hideResults,
+  };
   return { ...view, ctx, features, installCommands: () => registerCommands({ extensionAPI, lifecycle, host, view }) };
 }

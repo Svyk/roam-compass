@@ -1444,6 +1444,544 @@ function inverseAttribute(attribute, role, ontology) {
   return chosen ? chosen.trim() : null;
 }
 
+// src/model/words.js
+var ROLE_SIDES = Object.freeze([
+  "parents",
+  "children",
+  "friends",
+  "challengers",
+  "previous",
+  "next"
+]);
+var SIDES = Object.freeze([
+  ...ROLE_SIDES,
+  "hidden",
+  "none"
+]);
+var SIDE_LABELS = Object.freeze({
+  parents: "Parents",
+  children: "Children",
+  friends: "Friends",
+  challengers: "Challengers",
+  previous: "Previous",
+  next: "Next",
+  hidden: "Hidden",
+  none: "Not a relation",
+  unassigned: "Unassigned"
+});
+var SIDE_TO_ROLE = Object.freeze({
+  parents: "parent",
+  children: "child",
+  friends: "friend",
+  challengers: "challenger",
+  previous: "previous",
+  next: "next"
+});
+var ROLE_TO_SIDE = Object.freeze({
+  parent: "parents",
+  child: "children",
+  friend: "friends",
+  challenger: "challengers",
+  previous: "previous",
+  next: "next"
+});
+var SIDE_SETTING_ID = Object.freeze({
+  parents: "compass-north",
+  children: "compass-south",
+  friends: "compass-west",
+  challengers: "compass-east",
+  previous: "compass-previous",
+  next: "compass-next",
+  hidden: "compass-hidden"
+});
+var INVERSE_SIDE = Object.freeze({
+  parents: "children",
+  children: "parents",
+  friends: "friends",
+  challengers: "challengers",
+  previous: "next",
+  next: "previous"
+});
+var WORD_COLORS = Object.freeze([
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "red",
+  "purple",
+  "grey"
+]);
+var COLOR_SET = new Set(WORD_COLORS);
+var SIDE_RANK = new Map([...SIDES, "unassigned"].map((side, index) => [side, index]));
+var FORBIDDEN_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var DESCRIPTION_MAX = 300;
+var DEFAULT_WORDS_JSON = '{"version":1,"words":{}}';
+function sameName2(a, b) {
+  return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
+}
+function keyOf(name) {
+  return String(name ?? "").trim().toLowerCase();
+}
+function cleanWordName(name) {
+  if (typeof name !== "string") return "";
+  const clean = name.trim();
+  if (!clean || clean.includes("::") || clean.includes(",") || clean.includes("|") || /[[\]\n\r]/.test(clean)) {
+    return "";
+  }
+  return clean;
+}
+function parseExtras(json) {
+  const empty = { version: 1, words: {} };
+  if (json == null || json === "") return empty;
+  let parsed = json;
+  if (typeof json === "string") {
+    try {
+      parsed = JSON.parse(json);
+    } catch {
+      return empty;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+  if (parsed.version !== 1) return empty;
+  const rawWords = parsed.words;
+  if (!rawWords || typeof rawWords !== "object" || Array.isArray(rawWords)) return empty;
+  const words = {};
+  for (const [rawKey, rawEntry] of Object.entries(rawWords)) {
+    const key = keyOf(rawKey);
+    if (!key || FORBIDDEN_KEYS.has(key)) continue;
+    if (!rawEntry || typeof rawEntry !== "object" || Array.isArray(rawEntry)) continue;
+    const label = typeof rawEntry.label === "string" ? rawEntry.label.trim() : "";
+    const description = typeof rawEntry.description === "string" ? rawEntry.description.trim().slice(0, DESCRIPTION_MAX) : "";
+    const rawColor = typeof rawEntry.color === "string" ? rawEntry.color.trim().toLowerCase() : "";
+    const color = COLOR_SET.has(rawColor) ? rawColor : "";
+    const relation = rawEntry.relation === false ? false : true;
+    const entry = { label, description, color, relation };
+    if (typeof rawEntry.name === "string" && keyOf(rawEntry.name) === key) {
+      entry.name = rawEntry.name.trim();
+    }
+    words[key] = entry;
+  }
+  return { version: 1, words };
+}
+function serializeExtras(extras) {
+  const normalized = parseExtras(extras);
+  return JSON.stringify(normalized);
+}
+function notRelationSet(rawWords) {
+  const extras = parseExtras(rawWords);
+  const out = /* @__PURE__ */ new Set();
+  for (const [key, entry] of Object.entries(extras.words)) {
+    if (entry.relation === false) out.add(key);
+  }
+  return out;
+}
+function wordLabelMap(rawWords) {
+  const extras = parseExtras(rawWords);
+  const out = /* @__PURE__ */ new Map();
+  for (const [key, entry] of Object.entries(extras.words)) {
+    if (entry.label) out.set(key, entry.label);
+  }
+  return out;
+}
+function readListValue(settings, side) {
+  if (!settings || typeof settings !== "object") return "";
+  const settingId = SIDE_SETTING_ID[side];
+  if (settingId && settings[settingId] != null) return settings[settingId];
+  const roleKey = SIDE_TO_ROLE[side] ?? side;
+  if (settings.model && settings.model[roleKey] != null) return settings.model[roleKey];
+  if (settings[roleKey] != null) return settings[roleKey];
+  if (settings[side] != null) return settings[side];
+  return "";
+}
+function readExtrasValue(settings) {
+  if (!settings || typeof settings !== "object") return DEFAULT_WORDS_JSON;
+  if (settings["compass-words"] != null) return settings["compass-words"];
+  if (settings.words != null) return settings.words;
+  if (settings.model?.words != null) return settings.model.words;
+  return DEFAULT_WORDS_JSON;
+}
+function parseRawEntries(value) {
+  const raw = Array.isArray(value) ? value : String(value ?? "").split(",");
+  const entries = [];
+  for (const item of raw) {
+    const parts = String(item ?? "").split("|").map((part) => part.trim()).filter(Boolean);
+    if (!parts.length) continue;
+    if (parts.length >= 2) entries.push({ name: parts[0], partner: parts[1] });
+    else entries.push({ name: parts[0], partner: "" });
+  }
+  return entries;
+}
+function formatEntries(entries) {
+  return entries.map((entry) => entry.partner ? `${entry.name}|${entry.partner}` : entry.name).join(", ");
+}
+function extractState(settings) {
+  const rawLists = {};
+  const entries = {};
+  for (const side of ROLE_SIDES) {
+    const val = readListValue(settings, side);
+    rawLists[SIDE_TO_ROLE[side]] = val;
+    entries[side] = parseRawEntries(val);
+  }
+  const hiddenRaw = readListValue(settings, "hidden");
+  const hidden = splitNames(hiddenRaw);
+  const extras = parseExtras(readExtrasValue(settings));
+  const ontology = buildOntology(rawLists);
+  return { entries, hidden, extras, ontology };
+}
+function buildSettingsPatch(entries, hidden, extras) {
+  return {
+    "compass-north": formatEntries(entries.parents),
+    "compass-south": formatEntries(entries.children),
+    "compass-west": formatEntries(entries.friends),
+    "compass-east": formatEntries(entries.challengers),
+    "compass-previous": formatEntries(entries.previous),
+    "compass-next": formatEntries(entries.next),
+    "compass-hidden": hidden.join(", "),
+    "compass-words": serializeExtras(extras)
+  };
+}
+function isDefaultEntry(entry) {
+  return !entry.label && !entry.description && !entry.color && entry.relation !== false;
+}
+function upsertExtra(extras, name, patch) {
+  const key = keyOf(name);
+  if (!key || FORBIDDEN_KEYS.has(key)) return;
+  const prev = extras.words[key] ?? { label: "", description: "", color: "", relation: true };
+  const next = {
+    label: patch.label !== void 0 ? patch.label : prev.label,
+    description: patch.description !== void 0 ? patch.description : prev.description,
+    color: patch.color !== void 0 ? patch.color : prev.color,
+    relation: patch.relation !== void 0 ? patch.relation : prev.relation
+  };
+  const storedName = patch.name ?? prev.name ?? (name.trim() !== key ? name.trim() : void 0);
+  if (storedName && keyOf(storedName) === key && storedName !== key) {
+    next.name = storedName;
+  }
+  if (isDefaultEntry(next)) {
+    delete extras.words[key];
+  } else {
+    extras.words[key] = next;
+  }
+}
+function readWords(settings = {}) {
+  const { hidden, extras, ontology } = extractState(settings);
+  const byKey = /* @__PURE__ */ new Map();
+  const addRecord = (name, side, partner = "") => {
+    const clean = String(name ?? "").trim();
+    const key = keyOf(clean);
+    if (!key || byKey.has(key)) return;
+    const extra = extras.words[key];
+    const isNotRel = extra?.relation === false;
+    byKey.set(key, {
+      name: clean,
+      side: isNotRel ? "none" : side,
+      partner: isNotRel ? "" : partner,
+      label: extra?.label ?? "",
+      description: extra?.description ?? "",
+      color: extra?.color ?? "",
+      relation: !isNotRel
+    });
+  };
+  const hiddenKeys = new Set(hidden.map(keyOf));
+  for (const name of hidden) {
+    addRecord(name, "hidden", "");
+  }
+  for (const side of ROLE_SIDES) {
+    const role = SIDE_TO_ROLE[side];
+    for (const name of ontology.lists[role] ?? []) {
+      const key = keyOf(name);
+      if (hiddenKeys.has(key)) continue;
+      const partner = ontology.pairs.get(key) ?? "";
+      addRecord(name, side, sameName2(partner, name) ? "" : partner);
+    }
+  }
+  for (const [key, extra] of Object.entries(extras.words)) {
+    if (byKey.has(key)) continue;
+    const spelling = extra.name || key;
+    byKey.set(key, {
+      name: spelling,
+      side: extra.relation === false ? "none" : "unassigned",
+      partner: "",
+      label: extra.label ?? "",
+      description: extra.description ?? "",
+      color: extra.color ?? "",
+      relation: extra.relation !== false
+    });
+  }
+  const ordered = [...byKey.values()].map((record, index) => ({ record, index }));
+  ordered.sort((a, b) => {
+    const ra = SIDE_RANK.get(a.record.side) ?? SIDE_RANK.size;
+    const rb = SIDE_RANK.get(b.record.side) ?? SIDE_RANK.size;
+    if (ra !== rb) return ra - rb;
+    return a.index - b.index;
+  });
+  return ordered.map((item) => item.record);
+}
+function removeNamesFromAll(entries, hidden, removeKeys) {
+  const nextEntries = {};
+  for (const side of ROLE_SIDES) {
+    const kept = [];
+    for (const entry of entries[side]) {
+      const nameHit = removeKeys.has(keyOf(entry.name));
+      const partnerHit = entry.partner ? removeKeys.has(keyOf(entry.partner)) : false;
+      if (nameHit && partnerHit) continue;
+      if (nameHit) {
+        if (entry.partner) kept.push({ name: entry.partner, partner: "" });
+        continue;
+      }
+      if (partnerHit) {
+        kept.push({ name: entry.name, partner: "" });
+        continue;
+      }
+      kept.push({ ...entry });
+    }
+    nextEntries[side] = kept;
+  }
+  const nextHidden = hidden.filter((item) => !removeKeys.has(keyOf(item)));
+  return { nextEntries, nextHidden };
+}
+function storedSpelling(name, words, fallback) {
+  const key = keyOf(name);
+  const hit = words.find((item) => keyOf(item.name) === key);
+  return hit?.name || fallback || name.trim();
+}
+function assignSide(settings = {}, name, side) {
+  const cleanName = cleanWordName(name);
+  if (!cleanName || !SIDES.includes(side)) {
+    const { entries: entries2, hidden: hidden2, extras: extras2 } = extractState(settings);
+    return buildSettingsPatch(entries2, hidden2, extras2);
+  }
+  const { entries, hidden, extras, ontology } = extractState(settings);
+  const currentWords = readWords(settings);
+  const key = keyOf(cleanName);
+  const existingRecord = currentWords.find((item) => keyOf(item.name) === key);
+  const spelling = existingRecord?.name ?? cleanName;
+  const rawPartner = ontology.pairs.get(key) ?? "";
+  const hasPartner = Boolean(rawPartner) && !sameName2(rawPartner, spelling);
+  const partnerSpelling = hasPartner ? storedSpelling(rawPartner, currentWords, rawPartner) : "";
+  const partnerKey = hasPartner ? keyOf(partnerSpelling) : "";
+  if (existingRecord && existingRecord.side === side && (side === "none" ? !existingRecord.relation : existingRecord.relation)) {
+    return buildSettingsPatch(entries, hidden, extras);
+  }
+  const removeKeys = /* @__PURE__ */ new Set([key]);
+  if (hasPartner) removeKeys.add(partnerKey);
+  const { nextEntries, nextHidden } = removeNamesFromAll(entries, hidden, removeKeys);
+  if (side === "none") {
+    upsertExtra(extras, spelling, { name: spelling, relation: false });
+    if (hasPartner) upsertExtra(extras, partnerSpelling, { name: partnerSpelling, relation: false });
+    return buildSettingsPatch(nextEntries, nextHidden, extras);
+  }
+  upsertExtra(extras, spelling, { relation: true });
+  if (hasPartner) upsertExtra(extras, partnerSpelling, { relation: true });
+  if (side === "hidden") {
+    nextHidden.push(spelling);
+    if (hasPartner) nextHidden.push(partnerSpelling);
+    return buildSettingsPatch(nextEntries, nextHidden, extras);
+  }
+  if (hasPartner) {
+    nextEntries[side].push({ name: spelling, partner: partnerSpelling });
+  } else {
+    nextEntries[side].push({ name: spelling, partner: "" });
+  }
+  return buildSettingsPatch(nextEntries, nextHidden, extras);
+}
+function setPartner(settings = {}, name, partner) {
+  const cleanName = cleanWordName(name);
+  const { entries, hidden, extras, ontology } = extractState(settings);
+  if (!cleanName) return buildSettingsPatch(entries, hidden, extras);
+  const currentWords = readWords(settings);
+  const key = keyOf(cleanName);
+  const record = currentWords.find((item) => keyOf(item.name) === key);
+  if (!record || !ROLE_SIDES.includes(record.side)) {
+    return buildSettingsPatch(entries, hidden, extras);
+  }
+  const spelling = record.name;
+  const side = record.side;
+  const inverseSide = INVERSE_SIDE[side];
+  const rawPartner = typeof partner === "string" ? partner.trim() : "";
+  const cleanPartner = rawPartner ? cleanWordName(rawPartner) : "";
+  if (rawPartner && !cleanPartner) {
+    return buildSettingsPatch(entries, hidden, extras);
+  }
+  if (cleanPartner && sameName2(cleanPartner, spelling)) {
+    return buildSettingsPatch(entries, hidden, extras);
+  }
+  const nextEntries = {};
+  for (const s of ROLE_SIDES) {
+    nextEntries[s] = entries[s].map((entry) => ({ ...entry }));
+  }
+  let nextHidden = [...hidden];
+  let foundIndex = -1;
+  for (const s of ROLE_SIDES) {
+    for (let i = 0; i < nextEntries[s].length; i += 1) {
+      const entry = nextEntries[s][i];
+      if (sameName2(entry.name, spelling)) {
+        entry.partner = "";
+        if (s === side && foundIndex < 0) foundIndex = i;
+      } else if (entry.partner && sameName2(entry.partner, spelling)) {
+        entry.partner = "";
+      }
+    }
+  }
+  if (foundIndex < 0) {
+    nextEntries[side].push({ name: spelling, partner: "" });
+    foundIndex = nextEntries[side].length - 1;
+  }
+  if (!cleanPartner) {
+    return buildSettingsPatch(nextEntries, nextHidden, extras);
+  }
+  const partnerKey = keyOf(cleanPartner);
+  const partnerSpelling = storedSpelling(cleanPartner, currentWords, cleanPartner);
+  nextHidden = nextHidden.filter((item) => keyOf(item) !== partnerKey);
+  for (const s of ROLE_SIDES) {
+    const filtered = [];
+    for (const entry of nextEntries[s]) {
+      if (sameName2(entry.name, partnerSpelling)) {
+        if (s === inverseSide && !sameName2(entry.name, spelling)) {
+          filtered.push({ name: entry.name, partner: "" });
+        } else if (entry.partner && !sameName2(entry.partner, spelling)) {
+          filtered.push({ name: entry.partner, partner: "" });
+        }
+        continue;
+      }
+      if (entry.partner && sameName2(entry.partner, partnerSpelling)) {
+        filtered.push({ name: entry.name, partner: "" });
+        continue;
+      }
+      filtered.push(entry);
+    }
+    nextEntries[s] = filtered;
+  }
+  const target = nextEntries[side].find((entry) => sameName2(entry.name, spelling));
+  if (target) {
+    target.partner = partnerSpelling;
+  } else {
+    nextEntries[side].push({ name: spelling, partner: partnerSpelling });
+  }
+  upsertExtra(extras, spelling, { relation: true });
+  upsertExtra(extras, partnerSpelling, { relation: true });
+  for (const s of ROLE_SIDES) {
+    const seen = /* @__PURE__ */ new Set();
+    const deduped = [];
+    for (const entry of nextEntries[s]) {
+      const k = keyOf(entry.name);
+      if (seen.has(k)) continue;
+      seen.add(k);
+      deduped.push(entry);
+    }
+    nextEntries[s] = deduped;
+  }
+  void ontology;
+  void parseRoleList;
+  return buildSettingsPatch(nextEntries, nextHidden, extras);
+}
+function setLabel(settings = {}, name, label) {
+  const cleanName = cleanWordName(name);
+  const { entries, hidden, extras } = extractState(settings);
+  if (!cleanName) return buildSettingsPatch(entries, hidden, extras);
+  const currentWords = readWords(settings);
+  const spelling = storedSpelling(cleanName, currentWords, cleanName);
+  const cleanLabel = typeof label === "string" ? label.trim() : "";
+  upsertExtra(extras, spelling, { name: spelling, label: cleanLabel });
+  return buildSettingsPatch(entries, hidden, extras);
+}
+function setDescription(settings = {}, name, description) {
+  const cleanName = cleanWordName(name);
+  const { entries, hidden, extras } = extractState(settings);
+  if (!cleanName) return buildSettingsPatch(entries, hidden, extras);
+  const currentWords = readWords(settings);
+  const spelling = storedSpelling(cleanName, currentWords, cleanName);
+  const cleanDesc = typeof description === "string" ? description.trim().slice(0, DESCRIPTION_MAX) : "";
+  upsertExtra(extras, spelling, { name: spelling, description: cleanDesc });
+  return buildSettingsPatch(entries, hidden, extras);
+}
+function setColor(settings = {}, name, color) {
+  const cleanName = cleanWordName(name);
+  const { entries, hidden, extras } = extractState(settings);
+  if (!cleanName) return buildSettingsPatch(entries, hidden, extras);
+  const rawColor = typeof color === "string" ? color.trim().toLowerCase() : "";
+  if (rawColor !== "" && !COLOR_SET.has(rawColor)) {
+    return buildSettingsPatch(entries, hidden, extras);
+  }
+  const currentWords = readWords(settings);
+  const spelling = storedSpelling(cleanName, currentWords, cleanName);
+  upsertExtra(extras, spelling, { name: spelling, color: rawColor });
+  return buildSettingsPatch(entries, hidden, extras);
+}
+function mergeUsage(words = [], usageRows = []) {
+  const usageByKey = /* @__PURE__ */ new Map();
+  for (const row of Array.isArray(usageRows) ? usageRows : []) {
+    const rawName = typeof row?.name === "string" ? row.name.trim() : "";
+    const uses = Number(row?.uses);
+    if (!rawName || !Number.isFinite(uses) || uses < 0) continue;
+    const key = keyOf(rawName);
+    const prev = usageByKey.get(key);
+    if (prev) {
+      prev.uses += Math.floor(uses);
+    } else {
+      usageByKey.set(key, { name: rawName, uses: Math.floor(uses) });
+    }
+  }
+  const seen = /* @__PURE__ */ new Set();
+  const merged = [];
+  for (let index = 0; index < (Array.isArray(words) ? words.length : 0); index += 1) {
+    const word = words[index];
+    if (!word || typeof word.name !== "string") continue;
+    const key = keyOf(word.name);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    const usage = usageByKey.get(key);
+    merged.push({
+      record: {
+        name: word.name,
+        side: word.side,
+        partner: word.partner ?? "",
+        label: word.label ?? "",
+        description: word.description ?? "",
+        color: word.color ?? "",
+        relation: word.relation !== false,
+        uses: usage ? usage.uses : 0
+      },
+      index
+    });
+  }
+  let extraIndex = merged.length;
+  for (const [key, usage] of usageByKey.entries()) {
+    if (seen.has(key)) continue;
+    seen.add(key);
+    merged.push({
+      record: {
+        name: usage.name,
+        side: "unassigned",
+        partner: "",
+        label: "",
+        description: "",
+        color: "",
+        relation: true,
+        uses: usage.uses
+      },
+      index: extraIndex++
+    });
+  }
+  merged.sort((a, b) => {
+    const ra = SIDE_RANK.get(a.record.side) ?? SIDE_RANK.size;
+    const rb = SIDE_RANK.get(b.record.side) ?? SIDE_RANK.size;
+    if (ra !== rb) return ra - rb;
+    if (a.record.side === "unassigned") {
+      const aOnce = a.record.uses === 1;
+      const bOnce = b.record.uses === 1;
+      if (aOnce !== bOnce) return aOnce ? 1 : -1;
+      if (a.record.uses !== b.record.uses) return b.record.uses - a.record.uses;
+      const ak = keyOf(a.record.name);
+      const bk = keyOf(b.record.name);
+      return ak < bk ? -1 : ak > bk ? 1 : 0;
+    }
+    return a.index - b.index;
+  });
+  return merged.map((item) => item.record);
+}
+
 // src/model/neighborhood.js
 var ROLES2 = ["parent", "child", "friend", "challenger", "previous", "next"];
 var ZONES = ["north", "south", "west", "east", "siblings"];
@@ -1504,10 +2042,32 @@ function modelSettings(raw = {}) {
     for (const role of ROLES2) rawLists[role] = raw?.[role] ?? MODEL_DEFAULTS[role];
     ({ lists, pairs } = buildOntology(rawLists));
   }
+  const notRelations = notRelationSet(raw?.words);
+  if (raw?.notRelations instanceof Set) {
+    for (const item of raw.notRelations) {
+      const key = String(item ?? "").trim().toLowerCase();
+      if (key) notRelations.add(key);
+    }
+  } else if (Array.isArray(raw?.notRelations) || typeof raw?.notRelations === "string") {
+    for (const item of splitNames(raw.notRelations)) {
+      const key = item.trim().toLowerCase();
+      if (key) notRelations.add(key);
+    }
+  }
+  const wordLabels = wordLabelMap(raw?.words);
+  if (raw?.wordLabels instanceof Map) {
+    for (const [k, v] of raw.wordLabels) {
+      const key = String(k ?? "").trim().toLowerCase();
+      const val = typeof v === "string" ? v.trim() : "";
+      if (key && val) wordLabels.set(key, val);
+    }
+  }
   return {
     lists,
     pairs,
     hidden: splitNames(raw?.hidden ?? MODEL_DEFAULTS.hidden),
+    notRelations,
+    wordLabels,
     links: flag(raw?.links, true),
     siblings: flag(raw?.siblings, true),
     badges: flag(raw?.badges, true),
@@ -1515,15 +2075,26 @@ function modelSettings(raw = {}) {
     sort: sortMode(raw?.sort)
   };
 }
-function sameName2(a, b) {
+function sameName3(a, b) {
   return a.toLowerCase() === b.toLowerCase();
+}
+function isNotRelation(attribute, settings) {
+  const key = String(attribute ?? "").trim().toLowerCase();
+  if (!key) return false;
+  return settings?.notRelations instanceof Set && settings.notRelations.has(key);
+}
+function displayCaption(attribute, direction, settings) {
+  const caption = captionFor(attribute, direction, settings.pairs);
+  const custom = settings?.wordLabels instanceof Map ? settings.wordLabels.get(caption.trim().toLowerCase()) : "";
+  return custom || caption;
 }
 function roleOf(attribute, settings) {
   const name = String(attribute ?? "").trim();
   if (!name) return null;
-  if (settings.hidden.some((item) => sameName2(item, name))) return null;
+  if (isNotRelation(name, settings)) return null;
+  if (settings.hidden.some((item) => sameName3(item, name))) return null;
   for (const role of ROLES2) {
-    if (settings.lists[role].some((item) => sameName2(item, name))) return { role, explicit: true };
+    if (settings.lists[role].some((item) => sameName3(item, name))) return { role, explicit: true };
   }
   return { role: "child", explicit: false };
 }
@@ -1851,7 +2422,40 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   }
   const typedSources = /* @__PURE__ */ new Set();
   const typedValueBlocks = /* @__PURE__ */ new Set();
+  const pushBadge = (attribute, value, sourceUid) => {
+    if (!settings.badges || badges.length >= BADGE_CAP) return;
+    const customLabel = settings.wordLabels instanceof Map ? settings.wordLabels.get(String(attribute ?? "").trim().toLowerCase()) : "";
+    if (isNode(value)) {
+      const built = labelOf(value, resolveRegion, refMap);
+      const text = built.text || value.title || value.uid;
+      const badge = { attribute, text };
+      if (customLabel) badge.label = customLabel;
+      if (built.parts) badge.parts = built.parts;
+      badges.push(badge);
+      return;
+    }
+    if (value?.text != null) {
+      const rawBadge = String(value.text);
+      const built = labelParts(rawBadge, 90, { refs: refMap, selfUid: sourceUid });
+      const badge = { attribute, text: built.text || rawBadge };
+      if (customLabel) badge.label = customLabel;
+      if (hasRichParts(built.parts)) badge.parts = built.parts;
+      badges.push(badge);
+    }
+  };
   for (const harc of source.out ?? []) {
+    if (isNotRelation(harc.attribute, settings)) {
+      if (harc.source?.uid) typedSources.add(harc.source.uid);
+      if (harc.source && tailShape(parseAttribute(harc.source.string)?.tail).kind === "bare") {
+        for (const child of harc.source.children ?? []) {
+          if (!parseAttribute(child.string)) typedValueBlocks.add(child.uid);
+        }
+      }
+      for (const value of harc.values ?? []) {
+        pushBadge(harc.attribute, value, harc.source?.uid);
+      }
+      continue;
+    }
     const mapping = roleOf(harc.attribute, settings);
     if (!mapping) continue;
     const readOnly = isReadOnlyAttribute(harc.attribute);
@@ -1863,13 +2467,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     }
     for (const value of harc.values ?? []) {
       if (!isNode(value)) {
-        if (value?.text != null && settings.badges && badges.length < BADGE_CAP) {
-          const rawBadge = String(value.text);
-          const built = labelParts(rawBadge, 90, { refs: refMap, selfUid: harc.source?.uid });
-          const badge = { attribute: harc.attribute, text: built.text || rawBadge };
-          if (hasRichParts(built.parts)) badge.parts = built.parts;
-          badges.push(badge);
-        }
+        pushBadge(harc.attribute, value, harc.source?.uid);
         continue;
       }
       add(value, {
@@ -1877,7 +2475,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         role: mapping.role,
         explicit: mapping.explicit,
         attribute: harc.attribute,
-        caption: captionFor(harc.attribute, "out", settings.pairs),
+        caption: displayCaption(harc.attribute, "out", settings),
         labels: labelsText(harc.labels),
         sourceUid: harc.source?.uid ?? null,
         sourceString: harc.source?.string ?? null,
@@ -1897,7 +2495,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       role: inverseRole(mapping.role),
       explicit: mapping.explicit,
       attribute: harc.attribute,
-      caption: captionFor(harc.attribute, "in", settings.pairs),
+      caption: displayCaption(harc.attribute, "in", settings),
       labels: labelsText(harc.labels),
       sourceUid: harc.source?.uid ?? null,
       sourceString: harc.source?.string ?? null,
@@ -2383,6 +2981,14 @@ var PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:h
 var PAGE_ATTRIBUTES_CAP = 200;
 var BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
 var BLOCK_STRINGS_CAP = 50;
+var BLOCK_INFO_PULL = "[:block/uid :node/title :block/string {:block/page [:block/uid :node/title]}]";
+var PAGE_META_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
+var ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
+ :where [?b :block/refs ?p]
+        [?p :node/title ?title]
+        [?b :block/string ?s]
+        [(str ?title "::") ?prefix]
+        [(clojure.string/starts-with? ?s ?prefix)]]`;
 var FORBIDDEN_WRITE_TOKENS = [":harc/", ":entity/attrs", ":attr/proxy"];
 var MENTION_CAP = 500;
 var NAMESPACE_CAP = 200;
@@ -3460,14 +4066,207 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       return null;
     }
   }
-  function focusedBlock() {
+  function focusedBlockLocation() {
     try {
-      const uid = currentApi()?.ui?.getFocusedBlock?.()?.["block-uid"];
-      return typeof uid === "string" && uid ? uid : null;
+      const focused = currentApi()?.ui?.getFocusedBlock?.();
+      const uid = focused?.["block-uid"];
+      if (typeof uid !== "string" || !uid) return null;
+      const windowId = typeof focused?.["window-id"] === "string" && focused["window-id"] ? focused["window-id"] : null;
+      return { blockUid: uid, windowId };
     } catch (error) {
       console.error("[compass] focus", error);
       return null;
     }
+  }
+  function focusedBlock() {
+    return focusedBlockLocation()?.blockUid ?? null;
+  }
+  async function setBlockFocus(uid, { windowId = null, cursor = null } = {}) {
+    if (typeof uid !== "string" || !uid) return false;
+    const setter = currentApi()?.ui?.setBlockFocusAndSelection;
+    if (typeof setter !== "function") return false;
+    const location = { "block-uid": uid };
+    if (typeof windowId === "string" && windowId) location["window-id"] = windowId;
+    const payload = { location };
+    if (Number.isFinite(cursor)) {
+      const pos = Math.max(0, Math.floor(cursor));
+      payload.selection = { start: pos, end: pos };
+    }
+    try {
+      await setter(payload);
+      return true;
+    } catch (error) {
+      console.error("[compass] focus block", error);
+      return false;
+    }
+  }
+  function blockInfo(uid) {
+    if (typeof uid !== "string" || !uid) return null;
+    const api = currentApi()?.data;
+    if (typeof api?.pull !== "function") return null;
+    const pulled = pull(api, BLOCK_INFO_PULL, uid);
+    if (!pulled) return null;
+    const resolvedUid = typeof pulled[":block/uid"] === "string" && pulled[":block/uid"] ? pulled[":block/uid"] : uid;
+    if (typeof pulled[":node/title"] === "string") {
+      return {
+        uid: resolvedUid,
+        kind: "page",
+        string: "",
+        pageUid: resolvedUid,
+        pageTitle: pulled[":node/title"]
+      };
+    }
+    if (typeof pulled[":block/string"] === "string") {
+      const page = pulled[":block/page"];
+      const pageUid = typeof page?.[":block/uid"] === "string" && page[":block/uid"] ? page[":block/uid"] : null;
+      const pageTitle = typeof page?.[":node/title"] === "string" ? page[":node/title"] : null;
+      return {
+        uid: resolvedUid,
+        kind: "block",
+        string: pulled[":block/string"],
+        pageUid,
+        pageTitle
+      };
+    }
+    return null;
+  }
+  function attributeUsage({ signal } = {}) {
+    const abortError = () => {
+      const error = new Error("Attribute scan cancelled");
+      error.name = "AbortError";
+      return error;
+    };
+    if (signal?.aborted) return Promise.reject(abortError());
+    const api = currentApi()?.data;
+    const hasAsyncQ = typeof api?.async?.q === "function";
+    const hasSyncQ = typeof api?.q === "function";
+    if (!hasAsyncQ && !hasSyncQ) return Promise.resolve([]);
+    const normalizeRows = (rows) => {
+      if (!Array.isArray(rows)) return [];
+      const out = [];
+      for (const row of rows) {
+        if (!Array.isArray(row)) continue;
+        const name = typeof row[0] === "string" ? row[0].trim() : "";
+        const uses = Number(row[1]);
+        if (!name || !Number.isFinite(uses) || uses <= 0) continue;
+        out.push({ name, uses: Math.floor(uses) });
+      }
+      return out;
+    };
+    if (hasAsyncQ) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(abortError());
+        };
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        Promise.resolve().then(() => api.async.q(ATTRIBUTE_USAGE_QUERY)).then(
+          (rows) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            resolve(normalizeRows(rows));
+          },
+          (error) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            console.error("[compass] attribute usage", error);
+            resolve([]);
+          }
+        );
+      });
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timerId = null;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId != null) globalThis.clearTimeout(timerId);
+        reject(abortError());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      timerId = globalThis.setTimeout(() => {
+        timerId = null;
+        signal?.removeEventListener?.("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        try {
+          resolve(normalizeRows(api.q(ATTRIBUTE_USAGE_QUERY)));
+        } catch (error) {
+          console.error("[compass] attribute usage", error);
+          resolve([]);
+        }
+      }, 0);
+    });
+  }
+  function insertRelationWord({ mode = "block", word, blockUid, windowId = null } = {}) {
+    const cleanWord = typeof word === "string" ? word.trim() : "";
+    if (!cleanWord || cleanWord.includes("::") || /[[\]\n\r]/.test(cleanWord)) {
+      return Promise.resolve({ ok: false, reason: "attribute" });
+    }
+    if (isReadOnlyAttribute(cleanWord)) {
+      return Promise.resolve({ ok: false, reason: "read-only" });
+    }
+    const prefix = `${cleanWord}:: `;
+    if (hasForbiddenToken(prefix)) {
+      return Promise.resolve({ ok: false, reason: "forbidden" });
+    }
+    if (typeof blockUid !== "string" || !blockUid) {
+      return Promise.resolve({ ok: false, reason: "missing" });
+    }
+    const task = () => withLock(`compass:${currentGraphName()}:${blockUid}`, async () => {
+      const api = data();
+      const info = blockInfo(blockUid);
+      if (!info) return { ok: false, reason: "missing" };
+      if (mode === "page") {
+        const pageUid = info.pageUid || info.uid;
+        const existing = attributeBlock(pageUid, cleanWord);
+        if (existing) {
+          await setBlockFocus(existing.uid, { windowId, cursor: existing.string.length });
+          return { ok: true, action: "focused-existing", uid: existing.uid, string: existing.string };
+        }
+        const pulled = pull(api, PAGE_META_PULL, pageUid);
+        let parentUid = pageUid;
+        if (pulled) {
+          const direct = [...asList(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+          const metaBlock = direct.find(
+            (child) => typeof child?.[":block/uid"] === "string" && typeof child?.[":block/string"] === "string" && parseAttribute(child[":block/string"])?.name === "roam/meta"
+          );
+          if (metaBlock) parentUid = metaBlock[":block/uid"];
+        }
+        const newUid2 = currentApi()?.util?.generateUID?.();
+        if (typeof newUid2 !== "string" || !newUid2) return { ok: false, reason: "no-uid" };
+        await applyOp(api, { op: "create", uid: newUid2, parentUid, order: "last", string: prefix });
+        const verify2 = pull(api, GUARD_PULL, newUid2);
+        if (!verify2 || verify2[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+        await setBlockFocus(newUid2, { windowId, cursor: prefix.length });
+        return { ok: true, action: "created-page", uid: newUid2, parentUid, string: prefix };
+      }
+      if (info.kind === "block" && info.string.trim() === "") {
+        await applyOp(api, { op: "update", uid: blockUid, string: prefix });
+        const verify2 = pull(api, GUARD_PULL, blockUid);
+        if (!verify2 || verify2[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+        await setBlockFocus(blockUid, { windowId, cursor: prefix.length });
+        return { ok: true, action: "updated", uid: blockUid, string: prefix };
+      }
+      const newUid = currentApi()?.util?.generateUID?.();
+      if (typeof newUid !== "string" || !newUid) return { ok: false, reason: "no-uid" };
+      await applyOp(api, { op: "create", uid: newUid, parentUid: blockUid, order: "last", string: prefix });
+      const verify = pull(api, GUARD_PULL, newUid);
+      if (!verify || verify[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
+      await setBlockFocus(newUid, { windowId, cursor: prefix.length });
+      return { ok: true, action: "created-child", uid: newUid, parentUid: blockUid, string: prefix };
+    });
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] insert relation word", error);
+      return { ok: false, reason: "failed" };
+    });
+    queue = run.then(() => void 0, () => void 0);
+    return run;
   }
   async function openInSidebar(uid, kind) {
     if (!uid) return;
@@ -4084,6 +4883,11 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     openPageUid,
     mainUid: currentMainUid,
     focusedBlock,
+    focusedBlockLocation,
+    setBlockFocus,
+    blockInfo,
+    attributeUsage,
+    insertRelationWord,
     openInSidebar,
     openInMain,
     syncSidecar,
@@ -5278,7 +6082,8 @@ var SETTING_IDS = Object.freeze({
   guideSeen: "compass-guide-seen",
   typeStyles: "compass-type-styles",
   labels: "compass-labels",
-  hoverDim: "compass-hover-dim"
+  hoverDim: "compass-hover-dim",
+  words: "compass-words"
 });
 var DEFAULTS = Object.freeze({
   "compass-north": MODEL_DEFAULTS.parent,
@@ -5324,7 +6129,8 @@ var DEFAULTS = Object.freeze({
   "compass-guide-seen": false,
   "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
   "compass-labels": true,
-  "compass-hover-dim": "always"
+  "compass-hover-dim": "always",
+  "compass-words": DEFAULT_WORDS_JSON
 });
 var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.links,
@@ -5451,6 +6257,7 @@ function readKey(extensionAPI, id) {
 function readCompassSettings(extensionAPI) {
   if (!extensionAPI?.settings?.get) throw new TypeError("extensionAPI.settings is required");
   const read = (id) => readKey(extensionAPI, id);
+  const words = parseExtras(read(SETTING_IDS.words));
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -5460,6 +6267,7 @@ function readCompassSettings(extensionAPI) {
       previous: read(SETTING_IDS.previous),
       next: read(SETTING_IDS.next),
       hidden: read(SETTING_IDS.hidden),
+      words,
       links: flag2(read(SETTING_IDS.links), true),
       siblings: flag2(read(SETTING_IDS.siblings), true),
       badges: flag2(read(SETTING_IDS.badges), true),
@@ -5497,7 +6305,8 @@ function readCompassSettings(extensionAPI) {
     guideSeen: flag2(read(SETTING_IDS.guideSeen), false),
     typeStyles: parseTypeStyles(read(SETTING_IDS.typeStyles)),
     labels: flag2(read(SETTING_IDS.labels), true),
-    hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always")
+    hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always"),
+    words
   };
 }
 async function writeSetting(extensionAPI, id, value) {
@@ -12078,7 +12887,7 @@ var SHORTCUTS = Object.freeze([
   Object.freeze({ keys: "Alt+.", action: "Open the command palette", group: "Actions" }),
   Object.freeze({ keys: "Alt+?", action: "Show this guide", group: "Actions" })
 ]);
-function keyOf(item) {
+function keyOf2(item) {
   if (typeof item?.key === "string" && item.key) return item.key;
   if (typeof item?.uid === "string" && item.uid) return item.uid;
   return "";
@@ -12087,7 +12896,7 @@ function normalizeItems(items) {
   if (!Array.isArray(items)) return [];
   const out = [];
   for (const raw of items) {
-    const key = keyOf(raw);
+    const key = keyOf2(raw);
     if (!key || !Number.isFinite(raw?.x) || !Number.isFinite(raw?.y)) continue;
     out.push({
       key,
@@ -13541,7 +14350,7 @@ function createZen(ctx) {
 
 // src/model/outline-export.js
 var INDENT = "    ";
-var SIDES = Object.freeze([
+var SIDES2 = Object.freeze([
   Object.freeze(["north", "Parents"]),
   Object.freeze(["south", "Children"]),
   Object.freeze(["west", "Friends"]),
@@ -13664,7 +14473,7 @@ function compassOutline(hood, options = {}) {
   if (!topText) return "";
   const lines = [lineAt(0, topText)];
   const nodes = Array.isArray(hood?.nodes) ? hood.nodes : [];
-  for (const [zone, heading] of SIDES) {
+  for (const [zone, heading] of SIDES2) {
     const section = [];
     for (const node of nodes) {
       if (!node || node.zone !== zone) continue;
@@ -17133,6 +17942,945 @@ function createDrop(ctx) {
   };
 }
 
+// src/view/features/words.js
+var FILTER_OPTIONS = Object.freeze([
+  ["all", "All"],
+  ["unassigned", "Unassigned"],
+  ["assigned", "Assigned"]
+]);
+var WORD_SETTING_IDS = Object.freeze([
+  SETTING_IDS.north,
+  SETTING_IDS.south,
+  SETTING_IDS.west,
+  SETTING_IDS.east,
+  SETTING_IDS.previous,
+  SETTING_IDS.next,
+  SETTING_IDS.hidden,
+  SETTING_IDS.words
+]);
+function keyOf3(name) {
+  return String(name ?? "").trim().toLowerCase();
+}
+function formatTime24(date) {
+  const d = date instanceof Date ? date : /* @__PURE__ */ new Date();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  return `${hh}:${mm}`;
+}
+function statusMessageForAssign(word, side) {
+  if (side === "none") return `${word} is no longer a relation`;
+  if (side === "hidden") return `${word} is now Hidden`;
+  return `${word} now sits with ${SIDE_LABELS[side] ?? side}`;
+}
+function detailsSummary(word) {
+  const parts = [];
+  if (word.partner) parts.push(`Paired: ${word.partner}`);
+  if (word.label) parts.push(`Label: ${word.label}`);
+  if (word.description) parts.push(word.description);
+  if (word.color) parts.push(`Color: ${word.color}`);
+  return parts.join(" · ");
+}
+function readRawWordSettings(ctx) {
+  const api = ctx?.extensionAPI?.settings;
+  if (typeof api?.get === "function") {
+    const out = {};
+    for (const id of WORD_SETTING_IDS) {
+      const value = api.get(id);
+      if (value != null) out[id] = value;
+    }
+    if (Object.keys(out).length > 0) return out;
+  }
+  if (ctx?.state?.settings) return ctx.state.settings;
+  if (api) {
+    try {
+      return readCompassSettings(ctx.extensionAPI);
+    } catch {
+      return {};
+    }
+  }
+  return {};
+}
+function createWords(ctx) {
+  if (!ctx?.dom?.root) {
+    return {
+      name: "words",
+      open() {
+      },
+      close() {
+      },
+      isOpen: () => false,
+      describe: () => null,
+      commands: () => []
+    };
+  }
+  let panelOpen = false;
+  let filterMode = "all";
+  let searchQuery = "";
+  let cachedUsage = null;
+  let scannedAt = null;
+  let scanning = false;
+  let scanController = null;
+  let savingCount = 0;
+  let highlightedWord = null;
+  let expandedWordKey = null;
+  let extraWords = [];
+  let activeTab = "words";
+  let addOpen = false;
+  let assignOpen = false;
+  let assignUid = null;
+  let assignWords = [];
+  const panel = ctx.el("div", "compass-words-panel");
+  panel.hidden = true;
+  panel.setAttribute("role", "dialog");
+  panel.setAttribute("aria-label", "Relation words");
+  const head = ctx.el("div", "compass-words-head");
+  const titleWrap = ctx.el("div", "compass-words-head-left");
+  const titleEl = ctx.el("h2", "compass-words-title", "Relation words");
+  const scanStatusEl = ctx.el("span", "compass-words-scan-status", "Not scanned");
+  scanStatusEl.setAttribute("aria-live", "polite");
+  titleWrap.append(titleEl, scanStatusEl);
+  const headActions = ctx.el("div", "compass-words-head-actions");
+  const scanBtn = ctx.button("compass-words-scan", "Scan graph", "Scan graph for attribute usage");
+  const cancelScanBtn = ctx.button("compass-words-scan-cancel", "Cancel", "Cancel scan");
+  cancelScanBtn.hidden = true;
+  const addToggleBtn = ctx.button("compass-words-add-btn", "Add word", "Add a relation word");
+  const closeBtn = ctx.button("compass-words-close", "×", "Close relation words");
+  headActions.append(scanBtn, cancelScanBtn, addToggleBtn, closeBtn);
+  head.append(titleWrap, headActions);
+  const controls = ctx.el("div", "compass-words-controls");
+  const searchInput = ctx.el("input", "compass-words-search");
+  searchInput.type = "search";
+  searchInput.autocomplete = "off";
+  searchInput.placeholder = "Filter words (/)";
+  searchInput.setAttribute("aria-label", "Search relation words");
+  const filtersWrap = ctx.el("div", "compass-words-filters");
+  filtersWrap.setAttribute("role", "group");
+  filtersWrap.setAttribute("aria-label", "Filter by assignment");
+  const filterBtns = /* @__PURE__ */ new Map();
+  for (const [mode, label] of FILTER_OPTIONS) {
+    const btn = ctx.button("compass-words-filter", label);
+    btn.dataset.filter = mode;
+    btn.setAttribute("aria-pressed", mode === filterMode ? "true" : "false");
+    filterBtns.set(mode, btn);
+    filtersWrap.append(btn);
+  }
+  controls.append(searchInput, filtersWrap);
+  const addRow = ctx.el("div", "compass-words-add-row");
+  addRow.hidden = true;
+  const addInput = ctx.el("input", "compass-words-add-input");
+  addInput.type = "text";
+  addInput.autocomplete = "off";
+  addInput.placeholder = "Word name";
+  addInput.setAttribute("aria-label", "New word name");
+  const addSideSelect = ctx.el("select", "compass-words-add-side");
+  addSideSelect.setAttribute("aria-label", "Side for new word");
+  for (const side of SIDES) {
+    const opt = ctx.el("option", "", SIDE_LABELS[side]);
+    opt.value = side;
+    addSideSelect.append(opt);
+  }
+  addSideSelect.value = "friends";
+  const addSubmitBtn = ctx.button("compass-words-add-submit", "Add", "Add word");
+  const addCancelBtn = ctx.button("compass-words-add-cancel", "Cancel", "Cancel adding word");
+  const addErrorEl = ctx.el("span", "compass-words-add-error");
+  addErrorEl.hidden = true;
+  addRow.append(addInput, addSideSelect, addSubmitBtn, addCancelBtn, addErrorEl);
+  const tableWrap = ctx.el("div", "compass-words-table-wrap");
+  const table = ctx.el("table", "compass-words-table");
+  table.setAttribute("aria-label", "Relation words table");
+  const thead = ctx.el("thead");
+  const headRow = ctx.el("tr");
+  for (const [cls, label] of [
+    ["compass-words-col-word", "Word"],
+    ["compass-words-col-uses", "Uses"],
+    ["compass-words-col-side", "Side"]
+  ]) {
+    const th = ctx.el("th", cls, label);
+    th.scope = "col";
+    headRow.append(th);
+  }
+  thead.append(headRow);
+  const tbody = ctx.el("tbody", "compass-words-tbody");
+  table.append(thead, tbody);
+  const emptyEl = ctx.el("p", "compass-words-empty", "No matching words.");
+  emptyEl.hidden = true;
+  tableWrap.append(table, emptyEl);
+  panel.append(head, controls, addRow, tableWrap);
+  ctx.lifecycle.node(panel, ctx.dom.root);
+  const assignPop = ctx.el("div", "compass-words-assign-pop");
+  assignPop.hidden = true;
+  assignPop.setAttribute("role", "dialog");
+  assignPop.setAttribute("aria-label", "Assign side");
+  const assignHead = ctx.el("div", "compass-words-assign-head");
+  const assignTitle = ctx.el("span", "compass-words-assign-title", "Assign side");
+  const assignCloseBtn = ctx.button("compass-words-assign-close", "×", "Close assign side");
+  assignHead.append(assignTitle, assignCloseBtn);
+  const assignBody = ctx.el("div", "compass-words-assign-body");
+  assignPop.append(assignHead, assignBody);
+  ctx.lifecycle.node(assignPop, ctx.dom.root);
+  function allWordRecords() {
+    const raw = readRawWordSettings(ctx);
+    const base = readWords(raw);
+    const merged = cachedUsage ? mergeUsage(base, cachedUsage) : base.map((item) => ({ ...item, uses: null }));
+    if (!extraWords.length) return merged;
+    const seen = new Set(merged.map((item) => keyOf3(item.name)));
+    const combined = [...merged];
+    for (const name of extraWords) {
+      const key = keyOf3(name);
+      if (!key || seen.has(key)) continue;
+      seen.add(key);
+      combined.push({
+        name,
+        side: "unassigned",
+        partner: "",
+        label: "",
+        description: "",
+        color: "",
+        relation: true,
+        uses: cachedUsage ? 0 : null
+      });
+    }
+    return combined;
+  }
+  function filteredRecords() {
+    const records = allWordRecords();
+    const q = searchQuery.trim().toLowerCase();
+    return records.filter((word) => {
+      if (filterMode === "unassigned" && word.side !== "unassigned") return false;
+      if (filterMode === "assigned" && word.side === "unassigned") return false;
+      if (!q) return true;
+      return word.name.toLowerCase().includes(q) || word.partner.toLowerCase().includes(q) || word.label.toLowerCase().includes(q) || word.description.toLowerCase().includes(q) || (SIDE_LABELS[word.side] ?? "").toLowerCase().includes(q);
+    });
+  }
+  function updateScanControls() {
+    scanBtn.disabled = scanning;
+    scanBtn.hidden = scanning;
+    cancelScanBtn.hidden = !scanning;
+    if (scanning) {
+      scanStatusEl.textContent = "Scanning…";
+    } else if (cachedUsage && scannedAt) {
+      const n = cachedUsage.length;
+      scanStatusEl.textContent = `Scanned ${formatTime24(scannedAt)}, ${n} ${n === 1 ? "word" : "words"}`;
+    } else {
+      scanStatusEl.textContent = "Not scanned";
+    }
+  }
+  async function persistPatch(patch) {
+    const api = ctx.extensionAPI?.settings;
+    savingCount += 1;
+    try {
+      for (const id of WORD_SETTING_IDS) {
+        if (!Object.prototype.hasOwnProperty.call(patch, id)) continue;
+        const current = typeof api?.get === "function" ? api.get(id) : void 0;
+        if (current === patch[id]) continue;
+        await ctx.saveSetting(id, patch[id]);
+      }
+    } finally {
+      savingCount -= 1;
+    }
+    ctx.load?.();
+  }
+  async function assignWord(name, side, { announce = false, restoreFocusRowKey = null, restoreChipSide = null } = {}) {
+    const raw = readRawWordSettings(ctx);
+    const patch = assignSide(raw, name, side);
+    await persistPatch(patch);
+    extraWords = extraWords.filter((item) => keyOf3(item) !== keyOf3(name));
+    if (announce) ctx.setStatus?.(statusMessageForAssign(name, side));
+    if (panelOpen) {
+      renderTable();
+      if (restoreFocusRowKey) {
+        const row = [...tbody.querySelectorAll("tr.compass-words-row")].find((tr) => tr.dataset.wordKey === restoreFocusRowKey);
+        const targetChip = restoreChipSide ? row?.querySelector(`.compass-words-chip[data-side="${restoreChipSide}"]`) : row?.querySelector(".compass-words-chip-active") ?? row?.querySelector(".compass-words-chip");
+        targetChip?.focus?.({ preventScroll: true });
+      }
+    }
+  }
+  async function updatePartner(name, value) {
+    const raw = readRawWordSettings(ctx);
+    const patch = setPartner(raw, name, value);
+    await persistPatch(patch);
+    if (panelOpen) renderTable();
+  }
+  async function updateLabel(name, value) {
+    const raw = readRawWordSettings(ctx);
+    const patch = setLabel(raw, name, value);
+    await persistPatch(patch);
+    if (panelOpen) renderTable();
+  }
+  async function updateDescription(name, value) {
+    const raw = readRawWordSettings(ctx);
+    const patch = setDescription(raw, name, value);
+    await persistPatch(patch);
+    if (panelOpen) renderTable();
+  }
+  async function updateColor(name, color) {
+    const raw = readRawWordSettings(ctx);
+    const patch = setColor(raw, name, color);
+    await persistPatch(patch);
+    if (panelOpen) renderTable();
+  }
+  function toggleDetailRow(wordKey, { restoreToggleFocus = false } = {}) {
+    expandedWordKey = expandedWordKey === wordKey ? null : wordKey;
+    renderTable();
+    if (restoreToggleFocus) {
+      const row = [...tbody.querySelectorAll("tr.compass-words-row")].find((tr) => tr.dataset.wordKey === wordKey);
+      row?.querySelector(".compass-words-toggle")?.focus?.({ preventScroll: true });
+    }
+  }
+  function buildDetailRow(word, wordKey) {
+    const detailTr = ctx.el("tr", "compass-words-detail-row");
+    detailTr.dataset.word = word.name;
+    detailTr.dataset.wordKey = wordKey;
+    const td = ctx.el("td", "compass-words-detail-cell");
+    td.colSpan = 3;
+    const detail = ctx.el("div", "compass-words-detail");
+    const grid2 = ctx.el("div", "compass-words-detail-grid");
+    const partnerField = ctx.el("label", "compass-words-field");
+    partnerField.append(ctx.el("span", "compass-words-field-label", "Paired word"));
+    const partnerInput = ctx.el("input", "compass-words-input compass-words-partner-input");
+    partnerInput.type = "text";
+    partnerInput.value = word.partner;
+    partnerInput.placeholder = "Inverse word";
+    partnerInput.disabled = !ROLE_SIDES.includes(word.side);
+    partnerInput.setAttribute("aria-label", `Paired word for ${word.name}`);
+    partnerInput.addEventListener("change", ctx.guard(() => updatePartner(word.name, partnerInput.value)));
+    partnerInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updatePartner(word.name, partnerInput.value))();
+      }
+    });
+    partnerField.append(partnerInput);
+    const labelField = ctx.el("label", "compass-words-field");
+    labelField.append(ctx.el("span", "compass-words-field-label", "Label"));
+    const labelInput = ctx.el("input", "compass-words-input compass-words-label-input");
+    labelInput.type = "text";
+    labelInput.value = word.label;
+    labelInput.placeholder = "Display name";
+    labelInput.setAttribute("aria-label", `Label for ${word.name}`);
+    labelInput.addEventListener("change", ctx.guard(() => updateLabel(word.name, labelInput.value)));
+    labelInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updateLabel(word.name, labelInput.value))();
+      }
+    });
+    labelField.append(labelInput);
+    const descField = ctx.el("label", "compass-words-field compass-words-field-desc");
+    descField.append(ctx.el("span", "compass-words-field-label", "Description"));
+    const descInput = ctx.el("input", "compass-words-input compass-words-desc-input");
+    descInput.type = "text";
+    descInput.maxLength = DESCRIPTION_MAX;
+    descInput.value = word.description;
+    descInput.placeholder = "Short description";
+    descInput.setAttribute("aria-label", `Description for ${word.name}`);
+    descInput.addEventListener("change", ctx.guard(() => updateDescription(word.name, descInput.value)));
+    descInput.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.guard(() => updateDescription(word.name, descInput.value))();
+      }
+    });
+    descField.append(descInput);
+    const colorField = ctx.el("div", "compass-words-field compass-words-field-color");
+    colorField.append(ctx.el("span", "compass-words-field-label", "Color"));
+    const swatches = ctx.el("div", "compass-words-color-swatches");
+    swatches.setAttribute("role", "group");
+    swatches.setAttribute("aria-label", `Color for ${word.name}`);
+    const defaultBtn = ctx.button(
+      `compass-words-color-default${word.color === "" ? " compass-words-color-active" : ""}`,
+      "Default",
+      `Default color for ${word.name}`
+    );
+    defaultBtn.dataset.color = "";
+    defaultBtn.setAttribute("aria-pressed", word.color === "" ? "true" : "false");
+    defaultBtn.addEventListener("click", ctx.guard(() => updateColor(word.name, "")));
+    swatches.append(defaultBtn);
+    for (const hue of WORD_COLORS) {
+      const swatch = ctx.button(
+        `compass-words-swatch${word.color === hue ? " compass-words-swatch-active" : ""}`,
+        "",
+        `Set ${word.name} color to ${hue}`
+      );
+      swatch.dataset.color = hue;
+      swatch.title = hue;
+      swatch.setAttribute("aria-pressed", word.color === hue ? "true" : "false");
+      swatch.addEventListener("click", ctx.guard(() => updateColor(word.name, hue)));
+      swatches.append(swatch);
+    }
+    colorField.append(swatches);
+    grid2.append(partnerField, labelField, descField, colorField);
+    detail.append(grid2);
+    td.append(detail);
+    detailTr.append(td);
+    return detailTr;
+  }
+  function renderTable() {
+    if (!panelOpen) return;
+    for (const [mode, btn] of filterBtns.entries()) {
+      btn.setAttribute("aria-pressed", mode === filterMode ? "true" : "false");
+    }
+    updateScanControls();
+    const rows = filteredRecords();
+    tbody.replaceChildren();
+    emptyEl.hidden = rows.length > 0;
+    table.hidden = rows.length === 0;
+    for (let rowIndex = 0; rowIndex < rows.length; rowIndex += 1) {
+      const word = rows[rowIndex];
+      const wordKey = keyOf3(word.name);
+      const readOnly = isReadOnlyAttribute(word.name);
+      const isExpanded = expandedWordKey === wordKey;
+      const hasDetails = Boolean(word.partner || word.label || word.description || word.color);
+      const tr = ctx.el("tr", "compass-words-row");
+      tr.dataset.word = word.name;
+      tr.dataset.wordKey = wordKey;
+      tr.dataset.side = word.side;
+      tr.dataset.rowIndex = String(rowIndex);
+      if (readOnly) tr.dataset.readonly = "true";
+      if (isExpanded) tr.classList.add("compass-words-row-expanded");
+      if (highlightedWord && keyOf3(highlightedWord) === wordKey) {
+        tr.classList.add("compass-words-row-highlight");
+      }
+      tr.addEventListener("click", (event) => {
+        if (event.target?.closest?.(".compass-words-chip")) return;
+        toggleDetailRow(wordKey);
+      });
+      const tdWord = ctx.el("td", "compass-words-col-word");
+      const toggleBtn = ctx.button(
+        "compass-words-toggle",
+        "",
+        `Details for ${word.name}`
+      );
+      toggleBtn.setAttribute("aria-expanded", isExpanded ? "true" : "false");
+      const chevron = ctx.el("span", "compass-words-chevron", isExpanded ? "▾" : "▸");
+      chevron.setAttribute("aria-hidden", "true");
+      const nameSpan = ctx.el("span", "compass-words-name", word.name);
+      nameSpan.title = word.name;
+      toggleBtn.append(chevron, nameSpan);
+      if (readOnly) {
+        const lock = ctx.el("span", "bp3-icon bp3-icon-lock compass-words-lock");
+        lock.setAttribute("aria-label", "Read-only");
+        lock.title = "Read-only attribute (displayed by Compass, never written)";
+        toggleBtn.append(lock);
+      }
+      tdWord.append(toggleBtn);
+      const tdUses = ctx.el(
+        "td",
+        "compass-words-col-uses",
+        cachedUsage == null ? "—" : String(word.uses ?? 0)
+      );
+      const tdSide = ctx.el("td", "compass-words-col-side");
+      const sideWrap = ctx.el("div", "compass-words-side-wrap");
+      const chips = ctx.el("div", "compass-words-chips");
+      chips.setAttribute("role", "group");
+      chips.setAttribute("aria-label", `Side for ${word.name}`);
+      for (let chipIndex = 0; chipIndex < SIDES.length; chipIndex += 1) {
+        const side = SIDES[chipIndex];
+        const active = word.side === side;
+        const chip = ctx.button(
+          `compass-words-chip${active ? " compass-words-chip-active" : ""}`,
+          SIDE_LABELS[side],
+          `Assign ${word.name} to ${SIDE_LABELS[side]}`
+        );
+        chip.dataset.side = side;
+        chip.dataset.chipIndex = String(chipIndex);
+        chip.setAttribute("aria-pressed", active ? "true" : "false");
+        chip.addEventListener("click", ctx.guard((event) => {
+          event.stopPropagation();
+          return assignWord(word.name, side, {
+            announce: true,
+            restoreFocusRowKey: wordKey,
+            restoreChipSide: side
+          });
+        }));
+        chips.append(chip);
+      }
+      const detailMark = ctx.el(
+        "span",
+        `compass-words-detail-mark${hasDetails ? "" : " compass-words-detail-mark-empty"}`
+      );
+      if (hasDetails) {
+        if (word.color) detailMark.dataset.color = word.color;
+        const summary = detailsSummary(word);
+        detailMark.title = summary;
+        detailMark.setAttribute("aria-label", `Has details: ${summary}`);
+      } else {
+        detailMark.setAttribute("aria-hidden", "true");
+      }
+      sideWrap.append(chips, detailMark);
+      tdSide.append(sideWrap);
+      tr.append(tdWord, tdUses, tdSide);
+      tbody.append(tr);
+      if (isExpanded) {
+        tbody.append(buildDetailRow(word, wordKey));
+      }
+    }
+  }
+  function closeAddRow({ restoreFocus = false } = {}) {
+    addOpen = false;
+    addRow.hidden = true;
+    addInput.value = "";
+    addErrorEl.hidden = true;
+    addErrorEl.textContent = "";
+    if (restoreFocus && panelOpen) addToggleBtn.focus?.({ preventScroll: true });
+  }
+  function openAddRow() {
+    addOpen = true;
+    addRow.hidden = false;
+    addErrorEl.hidden = true;
+    addErrorEl.textContent = "";
+    addInput.focus?.({ preventScroll: true });
+  }
+  async function submitAddWord() {
+    const name = cleanWordName(addInput.value);
+    if (!name) {
+      addErrorEl.textContent = "Enter a valid word name without ::, brackets, commas, or pipes.";
+      addErrorEl.hidden = false;
+      addInput.focus?.({ preventScroll: true });
+      return;
+    }
+    const side = SIDES.includes(addSideSelect.value) ? addSideSelect.value : "friends";
+    closeAddRow();
+    if (filterMode === "unassigned") filterMode = "all";
+    highlightedWord = name;
+    await assignWord(name, side, { announce: true, restoreFocusRowKey: keyOf3(name), restoreChipSide: side });
+  }
+  function cancelScan() {
+    if (scanController) {
+      scanController.abort();
+      scanController = null;
+    }
+    scanning = false;
+    updateScanControls();
+  }
+  async function startScan() {
+    if (scanning) return;
+    if (typeof ctx.host?.attributeUsage !== "function") return;
+    scanning = true;
+    const controller = typeof globalThis.AbortController === "function" ? new globalThis.AbortController() : {
+      aborted: false,
+      signal: {
+        aborted: false,
+        _listeners: [],
+        addEventListener(type, fn) {
+          if (type === "abort") this._listeners.push(fn);
+        },
+        removeEventListener(type, fn) {
+          this._listeners = this._listeners.filter((item) => item !== fn);
+        }
+      },
+      abort() {
+        this.aborted = true;
+        this.signal.aborted = true;
+        for (const fn of this.signal._listeners.splice(0)) fn();
+      }
+    };
+    scanController = controller;
+    updateScanControls();
+    try {
+      const rows = await ctx.host.attributeUsage({ signal: controller.signal });
+      if (scanController !== controller || controller.signal.aborted) return;
+      cachedUsage = Array.isArray(rows) ? rows : [];
+      scannedAt = /* @__PURE__ */ new Date();
+    } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) return;
+      console.error("[compass] scan graph", error);
+    } finally {
+      if (scanController === controller) {
+        scanController = null;
+        scanning = false;
+        updateScanControls();
+        if (panelOpen) renderTable();
+      }
+    }
+  }
+  function open({ word, tab } = {}) {
+    closeAssignPopover();
+    ctx.hideFloating?.();
+    activeTab = typeof tab === "string" && tab ? tab : "words";
+    panel.dataset.tab = activeTab;
+    panelOpen = true;
+    panel.hidden = false;
+    expandedWordKey = null;
+    if (typeof word === "string" && word.trim()) {
+      const target = word.trim();
+      highlightedWord = target;
+      filterMode = "all";
+      searchQuery = "";
+      searchInput.value = "";
+      const known = allWordRecords().some((item) => keyOf3(item.name) === keyOf3(target));
+      if (!known && !extraWords.some((item) => keyOf3(item) === keyOf3(target))) {
+        extraWords = [...extraWords, target];
+      }
+    } else {
+      highlightedWord = null;
+    }
+    renderTable();
+    if (highlightedWord) {
+      const targetRow = [...tbody.querySelectorAll("tr.compass-words-row")].find((tr) => tr.dataset.wordKey === keyOf3(highlightedWord));
+      targetRow?.scrollIntoView?.({ block: "nearest" });
+      const chip = targetRow?.querySelector(".compass-words-chip-active") ?? targetRow?.querySelector(".compass-words-chip");
+      if (chip) chip.focus?.({ preventScroll: true });
+      else searchInput.focus?.({ preventScroll: true });
+    } else {
+      tableWrap.scrollTop = 0;
+      searchInput.focus?.({ preventScroll: true });
+    }
+  }
+  function close() {
+    if (!panelOpen && panel.hidden) return;
+    panelOpen = false;
+    panel.hidden = true;
+    expandedWordKey = null;
+    highlightedWord = null;
+    closeAddRow();
+  }
+  function describe2(name) {
+    const key = keyOf3(name);
+    if (!key) return null;
+    const found = allWordRecords().find((item) => keyOf3(item.name) === key);
+    if (!found) return null;
+    return {
+      name: found.name,
+      side: found.side,
+      partner: found.partner,
+      label: found.label,
+      description: found.description,
+      color: found.color,
+      relation: found.relation
+    };
+  }
+  function unassignedWordsOfNode(node) {
+    if (!node || !Array.isArray(node.evidence)) return [];
+    const knownAssigned = new Set(
+      readWords(readRawWordSettings(ctx)).filter((word) => word.side !== "unassigned").map((word) => keyOf3(word.name))
+    );
+    const out = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const item of node.evidence) {
+      if (item?.kind !== "typed" || item.explicit !== false || !item.attribute) continue;
+      const key = keyOf3(item.attribute);
+      if (!key || seen.has(key) || knownAssigned.has(key)) continue;
+      seen.add(key);
+      out.push(item.attribute);
+    }
+    return out;
+  }
+  function closeAssignPopover() {
+    assignOpen = false;
+    assignUid = null;
+    assignWords = [];
+    assignPop.hidden = true;
+    assignBody.replaceChildren();
+  }
+  function renderAssignPopover() {
+    assignBody.replaceChildren();
+    if (!assignWords.length) {
+      closeAssignPopover();
+      return;
+    }
+    for (const wordName of assignWords) {
+      const row = ctx.el("div", "compass-words-assign-row");
+      row.dataset.word = wordName;
+      row.append(ctx.el("span", "compass-words-assign-word", `${wordName}::`));
+      const chips = ctx.el("div", "compass-words-chips");
+      chips.setAttribute("role", "group");
+      chips.setAttribute("aria-label", `Side for ${wordName}`);
+      for (let i = 0; i < SIDES.length; i += 1) {
+        const side = SIDES[i];
+        const chip = ctx.button(
+          "compass-words-chip",
+          SIDE_LABELS[side],
+          `Assign ${wordName} to ${SIDE_LABELS[side]}`
+        );
+        chip.dataset.side = side;
+        chip.dataset.chipIndex = String(i);
+        chip.addEventListener("click", ctx.guard(async () => {
+          await assignWord(wordName, side, { announce: true });
+          assignWords = assignWords.filter((item) => keyOf3(item) !== keyOf3(wordName));
+          if (!assignWords.length) closeAssignPopover();
+          else renderAssignPopover();
+        }));
+        chips.append(chip);
+      }
+      row.append(chips);
+      assignBody.append(row);
+    }
+  }
+  function openAssignPopover(uid, words) {
+    const clean = (Array.isArray(words) ? words : []).filter((w) => typeof w === "string" && w.trim());
+    if (!clean.length) return;
+    close();
+    ctx.hideFloating?.();
+    assignOpen = true;
+    assignUid = uid;
+    assignWords = clean;
+    renderAssignPopover();
+    const nodeEl = uid ? ctx.state?.nodeEls?.get?.(uid) : null;
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    let x = stageRect.left + stageRect.width / 2;
+    let y = stageRect.top + 80;
+    if (nodeEl && typeof nodeEl.getBoundingClientRect === "function") {
+      const r = nodeEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        x = r.left;
+        y = r.bottom;
+      }
+    }
+    ctx.placeFloating(assignPop, x, y);
+    assignPop.querySelector(".compass-words-chip")?.focus?.({ preventScroll: true });
+  }
+  function focusToggleAt(rowIndex) {
+    const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
+    if (!rows.length) return;
+    const clampedRow = Math.max(0, Math.min(rows.length - 1, rowIndex));
+    const toggle = rows[clampedRow].querySelector(".compass-words-toggle");
+    toggle?.focus?.({ preventScroll: true });
+    rows[clampedRow].scrollIntoView?.({ block: "nearest" });
+  }
+  function focusChipAt(rowIndex, chipIndex) {
+    const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
+    if (!rows.length) return;
+    const clampedRow = Math.max(0, Math.min(rows.length - 1, rowIndex));
+    const chips = [...rows[clampedRow].querySelectorAll(".compass-words-chip")];
+    if (!chips.length) return;
+    const clampedChip = Math.max(0, Math.min(chips.length - 1, chipIndex));
+    chips[clampedChip].focus?.({ preventScroll: true });
+    rows[clampedRow].scrollIntoView?.({ block: "nearest" });
+  }
+  ctx.lifecycle.event(panel, "keydown", (event) => {
+    if (!panelOpen || panel.hidden) return;
+    const target = event.target;
+    const tag = target?.tagName;
+    const isInput = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT";
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (addOpen) {
+        closeAddRow({ restoreFocus: true });
+      } else {
+        close();
+      }
+      return;
+    }
+    if (event.key === "/" && !isInput && !event.ctrlKey && !event.metaKey && !event.altKey) {
+      event.preventDefault();
+      event.stopPropagation();
+      searchInput.focus?.({ preventScroll: true });
+      searchInput.select?.();
+      return;
+    }
+    if (target === searchInput && event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      const firstRow = tbody.querySelector("tr.compass-words-row");
+      const activeChip = firstRow?.querySelector(".compass-words-chip-active") ?? firstRow?.querySelector(".compass-words-chip");
+      activeChip?.focus?.({ preventScroll: true });
+      return;
+    }
+    if (isInput) return;
+    const toggle = target?.closest?.(".compass-words-toggle");
+    const chip = target?.closest?.(".compass-words-chip");
+    const row = target?.closest?.("tr.compass-words-row");
+    if (!row) {
+      if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        focusChipAt(0, 0);
+      }
+      return;
+    }
+    const rowIndex = Number(row.dataset.rowIndex);
+    const chipIndex = chip ? Number(chip.dataset.chipIndex) : 0;
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (toggle) focusToggleAt(rowIndex + 1);
+      else focusChipAt(rowIndex + 1, chipIndex);
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (rowIndex <= 0) searchInput.focus?.({ preventScroll: true });
+      else if (toggle) focusToggleAt(rowIndex - 1);
+      else focusChipAt(rowIndex - 1, chipIndex);
+    } else if (event.key === "ArrowRight") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (toggle) focusChipAt(rowIndex, 0);
+      else if (chip) focusChipAt(rowIndex, chipIndex + 1);
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (chip && chipIndex === 0) focusToggleAt(rowIndex);
+      else if (chip) focusChipAt(rowIndex, chipIndex - 1);
+    } else if (event.key === "Enter" || event.key === " ") {
+      if (toggle) {
+        event.preventDefault();
+        event.stopPropagation();
+        toggleDetailRow(row.dataset.wordKey, { restoreToggleFocus: true });
+      } else if (chip) {
+        event.preventDefault();
+        event.stopPropagation();
+        const wordName = row.dataset.word;
+        const side = chip.dataset.side;
+        if (wordName && side) {
+          ctx.guard(() => assignWord(wordName, side, {
+            announce: true,
+            restoreFocusRowKey: row.dataset.wordKey,
+            restoreChipSide: side
+          }))();
+        }
+      }
+    }
+  });
+  ctx.lifecycle.event(assignPop, "keydown", (event) => {
+    if (!assignOpen || assignPop.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAssignPopover();
+      return;
+    }
+    const chip = event.target?.closest?.(".compass-words-chip");
+    const row = event.target?.closest?.(".compass-words-assign-row");
+    if (!chip || !row) return;
+    const rows = [...assignBody.querySelectorAll(".compass-words-assign-row")];
+    const rowIndex = rows.indexOf(row);
+    const chips = [...row.querySelectorAll(".compass-words-chip")];
+    const chipIndex = chips.indexOf(chip);
+    if (event.key === "ArrowRight") {
+      event.preventDefault();
+      event.stopPropagation();
+      chips[Math.min(chips.length - 1, chipIndex + 1)]?.focus?.({ preventScroll: true });
+    } else if (event.key === "ArrowLeft") {
+      event.preventDefault();
+      event.stopPropagation();
+      chips[Math.max(0, chipIndex - 1)]?.focus?.({ preventScroll: true });
+    } else if (event.key === "ArrowDown" && rowIndex < rows.length - 1) {
+      event.preventDefault();
+      event.stopPropagation();
+      const nextChips = [...rows[rowIndex + 1].querySelectorAll(".compass-words-chip")];
+      nextChips[Math.min(nextChips.length - 1, chipIndex)]?.focus?.({ preventScroll: true });
+    } else if (event.key === "ArrowUp" && rowIndex > 0) {
+      event.preventDefault();
+      event.stopPropagation();
+      const prevChips = [...rows[rowIndex - 1].querySelectorAll(".compass-words-chip")];
+      prevChips[Math.min(prevChips.length - 1, chipIndex)]?.focus?.({ preventScroll: true });
+    } else if (event.key === "Enter" || event.key === " ") {
+      event.preventDefault();
+      event.stopPropagation();
+      chip.click();
+    }
+  });
+  ctx.lifecycle.event(closeBtn, "click", () => close());
+  ctx.lifecycle.event(scanBtn, "click", ctx.guard(() => startScan()));
+  ctx.lifecycle.event(cancelScanBtn, "click", () => cancelScan());
+  ctx.lifecycle.event(addToggleBtn, "click", () => {
+    if (addOpen) closeAddRow({ restoreFocus: true });
+    else openAddRow();
+  });
+  ctx.lifecycle.event(addSubmitBtn, "click", ctx.guard(() => submitAddWord()));
+  ctx.lifecycle.event(addCancelBtn, "click", () => closeAddRow({ restoreFocus: true }));
+  ctx.lifecycle.event(addInput, "keydown", (event) => {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      ctx.guard(() => submitAddWord())();
+    } else if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeAddRow({ restoreFocus: true });
+    }
+  });
+  ctx.lifecycle.event(searchInput, "input", () => {
+    searchQuery = searchInput.value;
+    renderTable();
+  });
+  for (const [mode, btn] of filterBtns.entries()) {
+    ctx.lifecycle.event(btn, "click", () => {
+      filterMode = mode;
+      renderTable();
+    });
+  }
+  ctx.lifecycle.event(assignCloseBtn, "click", () => closeAssignPopover());
+  ctx.lifecycle.event(ctx.dom.root, "pointerdown", (event) => {
+    if (assignOpen && !assignPop.contains(event.target)) {
+      closeAssignPopover();
+    }
+  });
+  function commands() {
+    return [
+      { id: "words", title: "Relation words", hint: "", run: () => open() }
+    ];
+  }
+  function nodeMenu(uid, node) {
+    const unassigned = unassignedWordsOfNode(node);
+    if (!unassigned.length) return [];
+    return [
+      {
+        title: "Assign side…",
+        run: () => openAssignPopover(uid, unassigned)
+      }
+    ];
+  }
+  function evidenceActions({ node, item } = {}) {
+    if (!node || !item || item.kind !== "typed" || item.explicit !== false || !item.attribute) return [];
+    const unassigned = unassignedWordsOfNode({ evidence: [item] });
+    if (!unassigned.length) return [];
+    return [
+      {
+        title: "Assign side…",
+        run: () => openAssignPopover(node.uid, unassigned)
+      }
+    ];
+  }
+  function onSettings() {
+    if (panelOpen && savingCount === 0) renderTable();
+  }
+  function onEscape() {
+    if (assignOpen) {
+      closeAssignPopover();
+      return true;
+    }
+    if (!panelOpen) return false;
+    if (addOpen) {
+      closeAddRow({ restoreFocus: true });
+      return true;
+    }
+    close();
+    return true;
+  }
+  function onKey() {
+    return panelOpen || assignOpen;
+  }
+  function onClose() {
+    cancelScan();
+    closeAssignPopover();
+    close();
+  }
+  function onNavigate(info) {
+    if (info?.changed) closeAssignPopover();
+  }
+  return {
+    name: "words",
+    open,
+    close,
+    isOpen: () => panelOpen,
+    describe: describe2,
+    commands,
+    nodeMenu,
+    evidenceActions,
+    onSettings,
+    onEscape,
+    onKey,
+    onClose,
+    onNavigate
+  };
+}
+
 // src/view/features/more.js
 var FOLDED_COMMAND_IDS = Object.freeze([
   "lenses-open",
@@ -17152,6 +18900,7 @@ var MORE_COMMAND_IDS = Object.freeze([
   "linked",
   "cross",
   "with-links",
+  "words",
   "send",
   "send-to-board",
   "draw-map",
@@ -17328,6 +19077,7 @@ var FEATURES = Object.freeze([
   createBoards,
   createDrawings,
   createDrop,
+  createWords,
   createMore
 ]);
 
@@ -17401,6 +19151,312 @@ function markHover(root, node, options = {}) {
     element.classList.toggle("compass-edge-hot", hot);
     element.classList.toggle("compass-edge-dim", !hot);
   });
+}
+
+// src/view/word-picker.js
+function luminance(color) {
+  const match = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(color ?? "");
+  if (!match) return null;
+  const [r, g, b] = match.slice(1, 4).map((value) => {
+    const channel = Number(value) / 255;
+    return channel <= 0.03928 ? channel / 12.92 : ((channel + 0.055) / 1.055) ** 2.4;
+  });
+  return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+}
+function sampleBodyTheme(element) {
+  if (!element || typeof globalThis.getComputedStyle !== "function" || !globalThis.document?.body) return;
+  try {
+    const body = globalThis.getComputedStyle(globalThis.document.body);
+    let paper = body.backgroundColor;
+    if (!paper || paper === "transparent" || paper === "rgba(0, 0, 0, 0)") {
+      paper = globalThis.getComputedStyle(globalThis.document.documentElement).backgroundColor;
+    }
+    if (paper && paper !== "transparent" && paper !== "rgba(0, 0, 0, 0)") {
+      element.style.setProperty("--compass-paper", paper);
+    }
+    if (body.color) element.style.setProperty("--compass-ink", body.color);
+    const light = luminance(paper);
+    element.dataset.tone = light != null && light < 0.35 ? "dark" : "light";
+  } catch {
+  }
+}
+function findAnchorElement(doc, blockUid) {
+  const active = doc.activeElement;
+  if (active && (active.tagName === "TEXTAREA" || active.tagName === "INPUT" || active.isContentEditable === true) && !active.closest?.(".rm-command-palette")) {
+    return active;
+  }
+  const textarea = doc.querySelector?.("textarea.rm-block-input");
+  if (textarea) return textarea;
+  if (blockUid && typeof doc.querySelector === "function") {
+    const escaped = typeof globalThis.CSS?.escape === "function" ? globalThis.CSS.escape(blockUid) : String(blockUid).replace(/["\\]/g, "\\$&");
+    return doc.querySelector(`[data-block-uid="${escaped}"]`) ?? doc.querySelector(`[id$="${escaped}"]`) ?? null;
+  }
+  return null;
+}
+function clamp3(value, low, high) {
+  return Math.max(low, Math.min(high, value));
+}
+function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
+  let pickerEl = null;
+  let toastEl = null;
+  let toastTimer = null;
+  let activeListeners = [];
+  let session = null;
+  function clearToast() {
+    if (toastTimer != null) {
+      globalThis.clearTimeout(toastTimer);
+      toastTimer = null;
+    }
+    if (toastEl) {
+      toastEl.remove();
+      toastEl = null;
+    }
+  }
+  function showToast(message) {
+    const doc = globalThis.document;
+    if (!doc?.body || typeof doc.createElement !== "function") return;
+    clearToast();
+    const node = doc.createElement("div");
+    node.className = "compass-roam-toast";
+    node.setAttribute("role", "status");
+    node.textContent = message;
+    sampleBodyTheme(node);
+    doc.body.append(node);
+    toastEl = node;
+    toastTimer = globalThis.setTimeout(() => {
+      clearToast();
+    }, 3500);
+  }
+  function addTrackedListener(target, type, handler, options) {
+    if (!target?.addEventListener) return;
+    target.addEventListener(type, handler, options);
+    activeListeners.push({ target, type, handler, options });
+  }
+  function detachAllListeners() {
+    for (const item of activeListeners.splice(0)) {
+      try {
+        item.target.removeEventListener(item.type, item.handler, item.options);
+      } catch {
+      }
+    }
+  }
+  function close({ restoreFocus = false } = {}) {
+    const prev = session;
+    session = null;
+    detachAllListeners();
+    if (pickerEl) {
+      pickerEl.remove();
+      pickerEl = null;
+    }
+    if (restoreFocus && prev) {
+      if (typeof host?.setBlockFocus === "function") {
+        void host.setBlockFocus(prev.blockUid, { windowId: prev.windowId, cursor: prev.savedCursor });
+      }
+      if (prev.anchorEl?.isConnected && typeof prev.anchorEl.focus === "function") {
+        prev.anchorEl.focus({ preventScroll: true });
+      }
+    }
+  }
+  function writableRelationWords() {
+    let settings = {};
+    try {
+      if (extensionAPI?.settings?.get) settings = readCompassSettings(extensionAPI);
+    } catch {
+      settings = {};
+    }
+    return readWords(settings).filter(
+      (word) => ROLE_SIDES.includes(word.side) && !isReadOnlyAttribute(word.name)
+    );
+  }
+  function open() {
+    const doc = globalThis.document;
+    if (!doc?.body || typeof doc.createElement !== "function") return false;
+    close();
+    const focused = typeof host?.focusedBlockLocation === "function" ? host.focusedBlockLocation() : host?.focusedBlock?.() ? { blockUid: host.focusedBlock(), windowId: null } : null;
+    if (!focused?.blockUid) {
+      showToast("Put the cursor in a block first.");
+      return false;
+    }
+    const anchorEl = findAnchorElement(doc, focused.blockUid);
+    const savedCursor = Number.isFinite(anchorEl?.selectionEnd) ? anchorEl.selectionEnd : null;
+    const allWords = writableRelationWords();
+    let visibleItems = [];
+    let activeIndex = 0;
+    const el2 = (tag, cls, text) => {
+      const node = doc.createElement(tag);
+      if (cls) node.className = cls;
+      if (text != null) node.textContent = text;
+      return node;
+    };
+    const picker = el2("div", "compass-word-picker");
+    picker.setAttribute("role", "dialog");
+    picker.setAttribute("aria-label", "Insert relation word");
+    sampleBodyTheme(picker);
+    const input = el2("input", "compass-wp-input");
+    input.type = "text";
+    input.autocomplete = "off";
+    input.placeholder = "Insert relation word";
+    input.setAttribute("aria-label", "Filter relation words");
+    const list = el2("div", "compass-wp-list");
+    list.setAttribute("role", "listbox");
+    list.setAttribute("aria-label", "Relation words");
+    const footer = el2(
+      "div",
+      "compass-wp-footer",
+      "Enter: on block · Shift+Enter: on page · Esc: cancel"
+    );
+    picker.append(input, list, footer);
+    doc.body.append(picker);
+    pickerEl = picker;
+    session = {
+      blockUid: focused.blockUid,
+      windowId: focused.windowId ?? null,
+      anchorEl,
+      savedCursor
+    };
+    function markActive() {
+      const rows = [...list.querySelectorAll(".compass-wp-item")];
+      rows.forEach((row, index) => {
+        const active = index === activeIndex;
+        row.classList.toggle("compass-wp-item-active", active);
+        row.setAttribute("aria-selected", active ? "true" : "false");
+      });
+      rows[activeIndex]?.scrollIntoView?.({ block: "nearest" });
+    }
+    function renderList(rawQuery) {
+      const q = String(rawQuery ?? "").trim().toLowerCase();
+      const matched = allWords.filter((word) => {
+        if (!q) return true;
+        return word.name.toLowerCase().includes(q) || word.partner.toLowerCase().includes(q) || word.label.toLowerCase().includes(q) || word.description.toLowerCase().includes(q) || (SIDE_LABELS[word.side] ?? "").toLowerCase().includes(q);
+      });
+      list.replaceChildren();
+      visibleItems = [];
+      activeIndex = 0;
+      if (!matched.length) {
+        list.append(el2("div", "compass-wp-empty", "No matching relation words."));
+        return;
+      }
+      for (const side of ROLE_SIDES) {
+        const group = matched.filter((word) => word.side === side);
+        if (!group.length) continue;
+        list.append(el2("div", "compass-wp-group-label", SIDE_LABELS[side]));
+        for (const word of group) {
+          const itemIndex = visibleItems.length;
+          visibleItems.push(word);
+          const btn = el2("button", "compass-wp-item");
+          btn.type = "button";
+          btn.dataset.index = String(itemIndex);
+          btn.dataset.word = word.name;
+          btn.dataset.side = word.side;
+          btn.setAttribute("role", "option");
+          btn.setAttribute("aria-selected", itemIndex === 0 ? "true" : "false");
+          if (itemIndex === 0) btn.classList.add("compass-wp-item-active");
+          const main = el2("div", "compass-wp-main");
+          main.append(el2("span", "compass-wp-name", word.name));
+          if (word.label && word.label.toLowerCase() !== word.name.toLowerCase()) {
+            main.append(el2("span", "compass-wp-label", word.label));
+          }
+          if (word.partner) {
+            main.append(el2("span", "compass-wp-partner", `↔ ${word.partner}`));
+          }
+          btn.append(main);
+          if (word.description) {
+            btn.append(el2("div", "compass-wp-desc", word.description));
+          }
+          list.append(btn);
+        }
+      }
+    }
+    async function choose(word, mode) {
+      const current = session;
+      if (!word || !current) return;
+      close({ restoreFocus: false });
+      if (typeof host?.insertRelationWord !== "function") return;
+      const result = await host.insertRelationWord({
+        mode,
+        word: word.name,
+        blockUid: current.blockUid,
+        windowId: current.windowId
+      });
+      if (!result?.ok) {
+        showToast("Could not insert that relation word.");
+      }
+    }
+    renderList("");
+    const vw = globalThis.innerWidth || 1200;
+    const vh = globalThis.innerHeight || 800;
+    const pw = picker.offsetWidth || 340;
+    const ph = picker.offsetHeight || 280;
+    let left = Math.round((vw - pw) / 2);
+    let top = Math.round(Math.max(48, (vh - ph) / 3));
+    if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
+      const rect = anchorEl.getBoundingClientRect();
+      if (rect.width > 0 || rect.height > 0) {
+        left = clamp3(Math.round(rect.left), 8, Math.max(8, vw - pw - 8));
+        const below = Math.round(rect.bottom + 6);
+        const above = Math.round(rect.top - ph - 6);
+        top = below + ph <= vh - 8 ? below : clamp3(above >= 8 ? above : below, 8, Math.max(8, vh - ph - 8));
+      }
+    }
+    picker.style.left = `${left}px`;
+    picker.style.top = `${top}px`;
+    addTrackedListener(input, "input", () => {
+      renderList(input.value);
+    });
+    addTrackedListener(picker, "keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        close({ restoreFocus: true });
+      } else if (event.key === "ArrowDown") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!visibleItems.length) return;
+        activeIndex = (activeIndex + 1) % visibleItems.length;
+        markActive();
+      } else if (event.key === "ArrowUp") {
+        event.preventDefault();
+        event.stopPropagation();
+        if (!visibleItems.length) return;
+        activeIndex = (activeIndex - 1 + visibleItems.length) % visibleItems.length;
+        markActive();
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        const chosen = visibleItems[activeIndex];
+        if (chosen) void choose(chosen, event.shiftKey ? "page" : "block");
+      }
+    });
+    addTrackedListener(list, "mousedown", (event) => {
+      event.preventDefault();
+    });
+    addTrackedListener(list, "click", (event) => {
+      const row = event.target?.closest?.(".compass-wp-item");
+      if (!row) return;
+      const index = Number(row.dataset.index);
+      if (Number.isInteger(index) && visibleItems[index]) {
+        void choose(visibleItems[index], event.shiftKey ? "page" : "block");
+      }
+    });
+    addTrackedListener(doc, "pointerdown", (event) => {
+      if (pickerEl && !pickerEl.contains(event.target)) {
+        close({ restoreFocus: false });
+      }
+    }, true);
+    input.focus?.({ preventScroll: true });
+    return true;
+  }
+  function dispose() {
+    close({ restoreFocus: false });
+    clearToast();
+  }
+  lifecycle?.add?.(dispose);
+  return {
+    open,
+    close,
+    isOpen: () => Boolean(pickerEl),
+    dispose
+  };
 }
 
 // src/view/overlay.js
@@ -17494,7 +19550,8 @@ async function registerCommands({ extensionAPI, lifecycle, host, view }) {
     { label: "Compass: Focus block", callback: guard(() => view.focusBlock()) },
     { label: "Compass: Mind Map", callback: guard(() => view.openView("mindmap")) },
     { label: "Compass: Facets", callback: guard(() => view.openView("facets")) },
-    { label: "Compass: Wander", callback: guard(() => view.openWander()) }
+    { label: "Compass: Wander", callback: guard(() => view.openWander()) },
+    { label: "Compass: Insert relation word", callback: guard(() => view.openWordPicker()) }
   ];
   let paletteOn = false;
   const enablePalette = () => {
@@ -17539,6 +19596,10 @@ async function registerCommands({ extensionAPI, lifecycle, host, view }) {
     await lifecycle.command(menu, {
       label: "Compass: Focus block",
       callback: guard((info) => view.focusBlock(info?.["block-uid"]))
+    });
+    await lifecycle.command(menu, {
+      label: "Compass: Relation word…",
+      callback: guard((info) => view.openRelationWord(info?.["block-uid"]))
     });
   }
 }
@@ -17597,7 +19658,7 @@ function visibleRows(rows, open) {
   }
   return shown;
 }
-function clamp3(value, low, high) {
+function clamp4(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 function curve(sx, sy, ex, ey, vertical) {
@@ -17608,7 +19669,7 @@ function curve(sx, sy, ex, ey, vertical) {
     mid: [(sx + 3 * c1[0] + 3 * c2[0] + ex) / 8, (sy + 3 * c1[1] + 3 * c2[1] + ey) / 8]
   };
 }
-function luminance(color) {
+function luminance2(color) {
   const match = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(color ?? "");
   if (!match) return null;
   const [r, g, b] = match.slice(1, 4).map((value) => {
@@ -17660,6 +19721,12 @@ function mountOverlay({ extensionAPI, lifecycle, host }) {
       },
       openWander() {
         return Promise.resolve();
+      },
+      openRelationWord() {
+        return Promise.resolve();
+      },
+      openWordPicker() {
+        return false;
       },
       focusUid() {
       },
@@ -17918,7 +19985,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     if (paper && paper !== "transparent" && paper !== "rgba(0, 0, 0, 0)") root.style.setProperty("--compass-paper", paper);
     if (body.color) root.style.setProperty("--compass-ink", body.color);
-    const light = luminance(paper);
+    const light = luminance2(paper);
     root.dataset.tone = light != null && light < 0.35 ? "dark" : "light";
   }
   function syncFrameObservers() {
@@ -18024,7 +20091,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const worldH = Math.max(1, maxY - minY);
     const availW = rect.width ? Math.max(1, rect.width - pad3.left - pad3.right) : worldW;
     const availH = rect.height ? Math.max(1, rect.height - pad3.top - pad3.bottom) : worldH;
-    zoom = clamp3(Math.min(1, availW / worldW, availH / worldH), 0.3, 1);
+    zoom = clamp4(Math.min(1, availW / worldW, availH / worldH), 0.3, 1);
     panX = (rect.width ? (pad3.left - pad3.right) / 2 : 0) - (minX + maxX) / 2 * zoom;
     panY = (rect.height ? (pad3.top - pad3.bottom) / 2 : 0) - (minY + maxY) / 2 * zoom;
     autoFitted = true;
@@ -18040,7 +20107,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function setCamera(camera = {}, glide = false) {
     if (Number.isFinite(camera?.panX)) panX = camera.panX;
     if (Number.isFinite(camera?.panY)) panY = camera.panY;
-    if (Number.isFinite(camera?.zoom)) zoom = clamp3(camera.zoom, 0.25, 2.5);
+    if (Number.isFinite(camera?.zoom)) zoom = clamp4(camera.zoom, 0.25, 2.5);
     autoFitted = false;
     applyCamera(glide === true);
   }
@@ -18441,6 +20508,26 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (target) focusUid(target);
     else setStatus("Put the cursor in a block first.");
   }
+  const wordPicker = createWordPicker({ extensionAPI, host, lifecycle });
+  async function openRelationWord(blockUid) {
+    const info = blockUid ? host.blockInfo?.(blockUid) : null;
+    const parsed = info?.kind === "block" ? parseAttribute(info.string) : null;
+    const pageUid = info?.pageUid || await host.openPageUid();
+    if (parsed?.name) {
+      if (pageUid) focusUid(pageUid);
+      else if (root.hidden && current) focusUid(current, { record: false });
+      features.get("words")?.open?.({ word: parsed.name });
+      return;
+    }
+    if (root.hidden) {
+      if (pageUid) focusUid(pageUid);
+      else if (current) focusUid(current, { record: false });
+    }
+    features.get("words")?.open?.({});
+  }
+  function openWordPicker() {
+    return wordPicker.open();
+  }
   function centerTypeFromSnapshot() {
     const target = String(settings?.typeAttribute || "Type").trim().toLowerCase();
     if (!target) return "";
@@ -18520,9 +20607,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const badges = el("div", "compass-badges");
       for (const badge of hood.center.badges) {
         const chip2 = el("span", "compass-badge");
-        const plain = `${badge.attribute}: ${badge.text}`;
+        const attrName = badge.label || badge.attribute;
+        const plain = `${attrName}: ${badge.text}`;
         if (badge.parts) {
-          fillLabel(chip2, plain, [{ text: `${badge.attribute}: ` }, ...badge.parts]);
+          fillLabel(chip2, plain, [{ text: `${attrName}: ` }, ...badge.parts]);
         } else {
           chip2.textContent = plain;
         }
@@ -18936,7 +21024,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       event.preventDefault();
       event.stopPropagation();
       if (!items.length) return;
-      activeZoneResult = clamp3(activeZoneResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
+      activeZoneResult = clamp4(activeZoneResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
       markZoneResult();
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -19371,15 +21459,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function edgeFromCenter(box) {
     const c = geometry.center;
     if (box.zone === "north") {
-      return curve(clamp3(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
+      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
     }
     if (box.zone === "south") {
-      return curve(clamp3(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
+      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
     }
     if (box.x < 0) {
-      return curve(-c.w / 2, clamp3(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
+      return curve(-c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
     }
-    return curve(c.w / 2, clamp3(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
+    return curve(c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
   }
   function edgeFromRow(row, box) {
     const c = geometry.center;
@@ -19657,8 +21745,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     edgeTip.hidden = false;
     const width = edgeTip.offsetWidth || 200;
     const height = edgeTip.offsetHeight || 28;
-    const left = clamp3(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
-    const top = clamp3(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
+    const left = clamp4(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
+    const top = clamp4(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
     edgeTip.style.left = `${left}px`;
     edgeTip.style.top = `${top}px`;
   }
@@ -19676,8 +21764,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.hidden = false;
     const width = element.offsetWidth || 240;
     const height = element.offsetHeight || 160;
-    element.style.left = `${clamp3(clientX - rect.left, 8, Math.max(8, rect.width - width - 8))}px`;
-    element.style.top = `${clamp3(clientY - rect.top + 6, 8, Math.max(8, rect.height - height - 8))}px`;
+    element.style.left = `${clamp4(clientX - rect.left, 8, Math.max(8, rect.width - width - 8))}px`;
+    element.style.top = `${clamp4(clientY - rect.top + 6, 8, Math.max(8, rect.height - height - 8))}px`;
   }
   function nodeKind(uid) {
     if (uid === hood?.center?.uid) return hood.center.kind;
@@ -19975,7 +22063,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const wx = (ox - panX) / zoom;
     const wy = (oy - panY) / zoom;
     const step2 = event.ctrlKey ? 1.04 : 1.12;
-    zoom = clamp3(zoom * (event.deltaY < 0 ? step2 : 1 / step2), 0.25, 2.5);
+    zoom = clamp4(zoom * (event.deltaY < 0 ? step2 : 1 / step2), 0.25, 2.5);
     panX = ox - wx * zoom;
     panY = oy - wy * zoom;
     autoFitted = false;
@@ -20235,7 +22323,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!items.length) return;
-      activeResult = clamp3(activeResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
+      activeResult = clamp4(activeResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
       markResult();
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -20395,7 +22483,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     centerTypeName,
     svg,
     guard,
-    clamp: clamp3,
+    clamp: clamp4,
     curve,
     later,
     cancel,
@@ -20576,7 +22664,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   });
   applyCamera(false);
   updateButtons();
-  const view = { repullIfOpen, toggle, focusPage, focusBlock, openView, openWander, focusUid, isOpen, hideResults };
+  const view = {
+    repullIfOpen,
+    toggle,
+    focusPage,
+    focusBlock,
+    openView,
+    openWander,
+    openRelationWord,
+    openWordPicker,
+    focusUid,
+    isOpen,
+    hideResults
+  };
   return { ...view, ctx, features, installCommands: () => registerCommands({ extensionAPI, lifecycle, host, view }) };
 }
 
