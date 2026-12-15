@@ -39,6 +39,10 @@ export const SETTING_IDS = Object.freeze({
   weekFormat: "compass-week-format",
   monthFormat: "compass-month-format",
   weekStart: "compass-week-start",
+  calendar: "compass-calendar",
+  skipEmptyDays: "compass-skip-empty-days",
+  onThisDay: "compass-on-this-day",
+  doneTasks: "compass-done-tasks",
   mindmapDirection: "compass-mindmap-direction",
   mindmapGenerations: "compass-mindmap-generations",
   wanderSeconds: "compass-wander-seconds",
@@ -83,6 +87,10 @@ export const DEFAULTS = Object.freeze({
   "compass-week-format": "YYYY-[W]WW",
   "compass-month-format": "MMMM YYYY",
   "compass-week-start": "monday",
+  "compass-calendar": true,
+  "compass-skip-empty-days": true,
+  "compass-on-this-day": true,
+  "compass-done-tasks": false,
   "compass-mindmap-direction": "right",
   "compass-mindmap-generations": "2",
   "compass-wander-seconds": "6",
@@ -109,6 +117,10 @@ const SWITCHES = new Set([
   SETTING_IDS.pinToday,
   SETTING_IDS.pinWeek,
   SETTING_IDS.pinMonth,
+  SETTING_IDS.calendar,
+  SETTING_IDS.skipEmptyDays,
+  SETTING_IDS.onThisDay,
+  SETTING_IDS.doneTasks,
 ]);
 
 const SELECT_ITEMS = Object.freeze({
@@ -152,7 +164,11 @@ const ROWS = [
   [SETTING_IDS.pinMonth, "Pin This month", "Keep this month's page in the pin row."],
   [SETTING_IDS.weekFormat, "Week page title", "Title pattern for the weekly page. YYYY, MM, DD, WW, GGGG and [text] are understood."],
   [SETTING_IDS.monthFormat, "Month page title", "Title pattern for the monthly page."],
-  [SETTING_IDS.weekStart, "Week starts on", "Used by the This week pin."],
+  [SETTING_IDS.weekStart, "Week starts on", "Used by the This week pin and the calendar."],
+  [SETTING_IDS.calendar, "Calendar", "Show the calendar button at the start of the pin row."],
+  [SETTING_IDS.skipEmptyDays, "Skip empty days", "On a daily note, link west and east to the nearest earlier and later days with notes."],
+  [SETTING_IDS.onThisDay, "On this day", "On a daily note, show the same date one year earlier as a friend when it has notes."],
+  [SETTING_IDS.doneTasks, "Done tasks", "Show completed task blocks on the map."],
   [SETTING_IDS.mindmapDirection, "Mind Map direction", "Where the child tree grows."],
   [SETTING_IDS.mindmapGenerations, "Mind Map generations", "How many generations open at first, 1 to 5."],
   [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
@@ -220,6 +236,12 @@ function readKey(extensionAPI, id) {
 export function readCompassSettings(extensionAPI) {
   if (!extensionAPI?.settings?.get) throw new TypeError("extensionAPI.settings is required");
   const read = (id) => readKey(extensionAPI, id);
+  const weekFormat = readText(read(SETTING_IDS.weekFormat), DEFAULTS[SETTING_IDS.weekFormat]);
+  const monthFormat = readText(read(SETTING_IDS.monthFormat), DEFAULTS[SETTING_IDS.monthFormat]);
+  const weekStart = readChoice(read(SETTING_IDS.weekStart), SELECT_ITEMS[SETTING_IDS.weekStart], "monday");
+  const skipEmptyDays = flag(read(SETTING_IDS.skipEmptyDays), true);
+  const onThisDay = flag(read(SETTING_IDS.onThisDay), true);
+  const doneTasks = flag(read(SETTING_IDS.doneTasks), false);
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -232,6 +254,12 @@ export function readCompassSettings(extensionAPI) {
       links: flag(read(SETTING_IDS.links), true),
       siblings: flag(read(SETTING_IDS.siblings), true),
       badges: flag(read(SETTING_IDS.badges), true),
+      skipEmptyDays,
+      onThisDay,
+      doneTasks,
+      weekFormat,
+      monthFormat,
+      weekStart,
       maxPerZone: read(SETTING_IDS.maxZone),
       sort: readChoice(read(SETTING_IDS.sort), SELECT_ITEMS[SETTING_IDS.sort], "connections"),
     },
@@ -257,9 +285,13 @@ export function readCompassSettings(extensionAPI) {
     pinToday: flag(read(SETTING_IDS.pinToday), true),
     pinWeek: flag(read(SETTING_IDS.pinWeek), false),
     pinMonth: flag(read(SETTING_IDS.pinMonth), false),
-    weekFormat: readText(read(SETTING_IDS.weekFormat), DEFAULTS[SETTING_IDS.weekFormat]),
-    monthFormat: readText(read(SETTING_IDS.monthFormat), DEFAULTS[SETTING_IDS.monthFormat]),
-    weekStart: readChoice(read(SETTING_IDS.weekStart), SELECT_ITEMS[SETTING_IDS.weekStart], "monday"),
+    weekFormat,
+    monthFormat,
+    weekStart,
+    calendar: flag(read(SETTING_IDS.calendar), true),
+    skipEmptyDays,
+    onThisDay,
+    doneTasks,
     mindmapDirection: readChoice(read(SETTING_IDS.mindmapDirection), SELECT_ITEMS[SETTING_IDS.mindmapDirection], "right"),
     mindmapGenerations: readClampedInt(read(SETTING_IDS.mindmapGenerations), 1, 5, 2),
     wanderSeconds: readClampedInt(read(SETTING_IDS.wanderSeconds), 3, 15, 6),

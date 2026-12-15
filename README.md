@@ -20,10 +20,10 @@ Clicking a node makes it the new center in every view. Double-click or Shift-cli
 
 | Side | What lands there |
 |---|---|
-| North, parents | Values of attributes in the Parents list. Pages that link to the center (linked references). The namespace parent. For a block, its page and parent block. |
-| South, children | Values of attributes in the Children list, and of any attribute not listed anywhere. `[[Links]]` anywhere in the center's outline, nested bullets included. Namespace children. |
-| West, friends | Friends list and Previous list. A page that links both ways. The day before a daily note. |
-| East, challengers | Challengers list and Next list. The day after a daily note. |
+| North, parents | Values of attributes in the Parents list. Pages that link to the center (linked references). The namespace parent. For a block, its page and parent block. For a daily note, its week and month pages; for a month page, its year page. |
+| South, children | Values of attributes in the Children list, and of any attribute not listed anywhere. `[[Links]]` anywhere in the center's outline, nested bullets included. Namespace children. For a week page, its days with notes; for a month page, its weeks and days with notes; for a year page, its months. |
+| West, friends | Friends list and Previous list. A page that links both ways. For a daily note, the nearest earlier day with notes (or the day before when Skip empty days is off) and the same date one year earlier (On this day). |
+| East, challengers | Challengers list and Next list. For a daily note, the nearest later day with notes (or the day after when Skip empty days is off). |
 | Far east, siblings | Other children of the center's parents: pages that share a typed parent, pages mentioned in the same block as the center, sibling blocks, the rest of a namespace. |
 
 Seen from the other end, a relation flips: if `Parent:: [[Up]]` puts Up north of you, you sit south of Up. Friends and challengers stay on their side. Previous and Next swap.
@@ -119,6 +119,17 @@ The **Views and lenses** panel holds the view switch and the filters. Filters an
 - **Pins** keep pages in a row under the bar. Today is pinned by default; This week and This month are settings. A periodic page that does not exist yet is created only after you confirm. Drag a pin, or use Move left and Move right in its context menu, to reorder.
 - The search box (Cmd/Ctrl+F) finds any page. With the box empty it lists pins, today and recently edited pages.
 
+## Daily notes and time
+
+Time navigation is computed from what the graph already holds; nothing is written into your notes unless you explicitly confirm creating a missing page.
+
+- **Calendar.** A calendar button sits at the start of the pin row (`Alt+C`). It opens a month grid with week numbers on the left, a filled dot under days that have notes, a hollow dot under empty days that are referenced somewhere (such as days with reminders), a ring on today, and the centered day filled. Use arrow keys to move by day, PageUp and PageDown to change month, Home to jump to today, Enter to center a day, and Esc to close. Clicking a week number or the month title opens that week or month page under your configured title patterns. A day, week or month page that does not exist yet goes through the inline confirmation chip before it is created.
+- **Skip empty days.** On a daily note, west jumps to the nearest earlier daily page with notes and east to the nearest later one, labelled "Yesterday", "Tomorrow", "5 days earlier", or "12 days later". Turn **Skip empty days** off in settings for strict adjacent dates.
+- **Week, month and year pages.** A daily note shows its week page ("Week") and month page ("Month") as parents when those pages exist. A week page lists its days with notes as children in date order. A month page shows its four-digit year page as a parent and its weeks followed by its days with notes as children. A year page lists its existing months as children.
+- **On this day.** A daily note shows the same date one year earlier as a friend labelled "A year ago" when that page has notes. Turn **On this day** off in settings to hide it.
+- **Reminders and tasks.** Any block carrying a relation to a date (such as `Due on:: [[March 27th, 2026]]` or Better Tasks' `BT_attrDue:: [[March 27th, 2026]]`) appears on that date's map as a block node on the side its word is assigned to, with its `{{[[TODO]]}}` or `{{[[DONE]]}}` macro replaced by a checkbox icon. Completed (`{{[[DONE]]}}`) task blocks stay hidden everywhere unless **Done tasks** is turned on.
+- **Link to a day with notes.** When the Add relation popover is available, daily page menus offer **Link to previous day with notes…** and **Link to next day with notes…** pre-filled with the nearest day that has notes.
+
 ## Keyboard
 
 Selection is the focused node. Arrows move it without changing the center.
@@ -135,7 +146,7 @@ Selection is the focused node. Arrows move it without changing the center.
 | Backspace, Shift+Backspace | Back, Forward |
 | Ctrl/Cmd+Arrow | Add a parent, child, friend or challenger to the center |
 | Alt+P | Pin or unpin |
-| Alt+B, Alt+H | Open pins, open Footprints |
+| Alt+B, Alt+C, Alt+H | Open pins, open calendar, open Footprints |
 | Alt+M | The selected node's menu |
 | Alt+. | Command palette |
 | Alt+? | How Compass works and keyboard shortcuts |
@@ -189,9 +200,9 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 - **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses and Facets use it.
 - **View.** Canvas view, Mind Map direction and generations.
 - **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.
-- **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace.
-- **Pins.** Pin Today, Pin This week, Pin This month, the week and month page title patterns, and the first day of the week.
-- **Switches** for plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings and cross links.
+- **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace, Skip empty days, On this day.
+- **Pins.** Calendar button, Pin Today, Pin This week, Pin This month, the week and month page title patterns, and the first day of the week.
+- **Switches** for plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings, cross links and done tasks.
 
 The **Sidecar** setting keeps the center open in the right sidebar. Compass only closes sidebar windows it opened.
 

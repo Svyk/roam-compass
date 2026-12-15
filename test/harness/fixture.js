@@ -208,6 +208,42 @@ export function createGraph(now = new Date()) {
         b("b-log-chk", "Checked:: Yes"),
       ]),
     ]),
+    // Time-navigation and reminders fixture pages (kept in March 2026 so current-week/month pins stay missing).
+    p("03-12-2026", "March 12th, 2026", [
+      b("b-d0312-1", "Earlier daily log entry"),
+    ]),
+    p("03-17-2026", "March 17th, 2026", []),
+    p("03-18-2026", "March 18th, 2026", [
+      b("b-d0318-1", "Mid-month reflection and sprint check-in"),
+    ]),
+    p("03-19-2026", "March 19th, 2026", []),
+    p("03-24-2026", "March 24th, 2026", [
+      b("b-d0324-1", "Follow-up notes after gap"),
+    ]),
+    p("03-27-2026", "March 27th, 2026", []),
+    p("03-18-2025", "March 18th, 2025", [
+      b("b-d0318-prev", "Same day last year notes"),
+    ]),
+    p("p-week-2026-w12", "2026-W12", [
+      b("b-w12-1", "Weekly review for W12"),
+    ]),
+    p("p-month-2026-03", "March 2026", [
+      b("b-m03-1", "March monthly goals"),
+    ]),
+    p("p-year-2026", "2026", [
+      b("b-y2026-1", "Annual themes for 2026"),
+    ]),
+    p("p-design-tasks", "Design Tasks", [
+      b("b-rem-todo-1", "{{[[TODO]]}} Send the revised sketch", [
+        b("b-rem-todo-1-due", "Due on:: [[March 27th, 2026]]"),
+      ]),
+      b("b-rem-todo-2", "{{[[TODO]]}} Review color proofs", [
+        b("b-rem-todo-2-due", "BT_attrDue:: [[March 27th, 2026]]"),
+      ]),
+      b("b-rem-done-1", "{{[[DONE]]}} Draft initial outline", [
+        b("b-rem-done-1-due", "Due on:: [[March 27th, 2026]]"),
+      ]),
+    ]),
   ];
 
   const watchers = new Set();
@@ -859,11 +895,17 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
   const watchMap = new Map();
 
   let cachedIndex = null;
+  let cachedPagesRef = null;
+  let cachedPagesLen = -1;
   const invalidate = () => {
     cachedIndex = null;
   };
   const getIndex = () => {
-    if (!cachedIndex) cachedIndex = buildGraphIndex(graph, harcs);
+    if (!cachedIndex || cachedPagesRef !== graph.pages || cachedPagesLen !== (graph.pages?.length ?? 0)) {
+      cachedPagesRef = graph.pages;
+      cachedPagesLen = graph.pages?.length ?? 0;
+      cachedIndex = buildGraphIndex(graph, harcs);
+    }
     return cachedIndex;
   };
   if (graph?._watchers instanceof Set) {
@@ -946,6 +988,15 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       for (const uid of args[0]) {
         const node = index.pagesByUid.get(uid) ?? index.blocksByUid.get(uid)?.block;
         if (node && (node.children?.length ?? 0) > 0) rows.push([uid, node.children.length]);
+      }
+      return rows;
+    }
+
+    if (text.includes("(count ?b)") && text.includes(":block/refs") && Array.isArray(args[0])) {
+      const rows = [];
+      for (const uid of args[0]) {
+        const back = index.backlinksByTargetUid.get(uid);
+        if (back && back.length > 0) rows.push([uid, back.length]);
       }
       return rows;
     }

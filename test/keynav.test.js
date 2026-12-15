@@ -142,6 +142,7 @@ test("SHORTCUTS exposes the two expected groups including Arrow keys", () => {
   assert.deepEqual(groups, new Set(["Move and select", "Actions"]));
   assert.ok(SHORTCUTS.some((entry) => entry.keys === "Arrow keys"));
   assert.ok(SHORTCUTS.some((entry) => entry.keys === "Alt+B" && entry.action === "Open pins"));
+  assert.ok(SHORTCUTS.some((entry) => entry.keys === "Alt+C" && entry.action === "Open calendar"));
   assert.ok(SHORTCUTS.some((entry) => entry.keys === "Alt+H" && entry.action === "Open Footprints"));
 });
 

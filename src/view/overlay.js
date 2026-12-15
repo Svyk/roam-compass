@@ -223,6 +223,16 @@ function describe(item, titleOf) {
   if (item.kind === "structural") {
     if (item.note === "namespace") return "Namespace";
     if (item.note === "day") return "Adjacent daily note";
+    if (item.note === "nearest-prev-day") return "Nearest earlier day with notes";
+    if (item.note === "nearest-next-day") return "Nearest later day with notes";
+    if (item.note === "year-ago") return "Same date one year earlier";
+    if (item.note === "week-of-day") return "Week containing this day";
+    if (item.note === "month-of-day") return "Month containing this day";
+    if (item.note === "year-of-month") return "Year containing this month";
+    if (item.note === "day-in-week") return "Daily note in this week";
+    if (item.note === "week-in-month") return "Week in this month";
+    if (item.note === "day-in-month") return "Daily note in this month";
+    if (item.note === "month-in-year") return "Month in this year";
     if (item.note === "page") return "The page this block is on";
     if (item.note === "drawing on page") return "A drawing on this page";
     return "The block this block sits under";
@@ -1022,12 +1032,20 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     return parts.join(" ");
   }
 
+  function prependTaskIcon(titleEl, task) {
+    if (task !== "todo" && task !== "done") return;
+    const icon = el("span", `bp3-icon ${task === "done" ? "bp3-icon-tick" : "bp3-icon-square"} compass-task-icon`);
+    icon.setAttribute("aria-hidden", "true");
+    titleEl.prepend(icon);
+  }
+
   function renderCenterContent(element, box) {
     element.replaceChildren();
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
     const head = el("div", "compass-center-head");
     const kind = el("span", "compass-kind", hood.center.kind === "block" ? "Block" : "Page");
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
+    prependTaskIcon(title, hood.center.task);
     head.append(kind, title);
     element.append(head);
     if (hood.center.badges.length) {
@@ -1800,6 +1818,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.dataset.zone = isCenter ? "center" : box.zone;
       element.dataset.style = isCenter ? "center" : node.style;
       element.dataset.kind = isCenter ? hood.center.kind : node.kind;
+      const task = isCenter ? hood.center.task : node.task;
+      if (task === "todo" || task === "done") element.dataset.task = task;
+      else delete element.dataset.task;
       if (isCenter) {
         renderCenterContent(element, box);
         element.setAttribute("aria-label", `Center: ${hood.center.title}`);
@@ -1807,7 +1828,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       } else {
         const hasAlias = typeof node.alias === "string" && node.alias.length > 0;
         const visible = hasAlias ? node.alias : node.title;
-        element.replaceChildren(fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts));
+        const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
+        prependTaskIcon(titleEl, node.task);
+        element.replaceChildren(titleEl);
         if (emptyNode(node)) {
           const start = button("compass-start", "Start writing");
           start.dataset.uid = node.uid;

@@ -992,6 +992,23 @@ export function regionOwner(input) {
   return head ? /(?:^|[\s:])d=([\w-]+)/.exec(head[1])?.[1] ?? null : null;
 }
 
+const TASK_TODO_RE = /^\s*\{\{\s*(?:\[\[TODO\]\]|TODO)\s*\}\}\s*/;
+const TASK_DONE_RE = /^\s*\{\{\s*(?:\[\[DONE\]\]|DONE)\s*\}\}\s*/;
+
+export function taskState(input) {
+  if (typeof input !== "string" || !input) return null;
+  if (TASK_TODO_RE.test(input)) return "todo";
+  if (TASK_DONE_RE.test(input)) return "done";
+  return null;
+}
+
+export function stripTaskMacro(input) {
+  if (typeof input !== "string" || !input) return "";
+  if (TASK_TODO_RE.test(input)) return input.replace(TASK_TODO_RE, "");
+  if (TASK_DONE_RE.test(input)) return input.replace(TASK_DONE_RE, "");
+  return input;
+}
+
 export function splitNames(value) {
   const parts = Array.isArray(value) ? value : String(value ?? "").split(",");
   const names = [];

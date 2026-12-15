@@ -1,6 +1,8 @@
 import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity } from "./model/attrs.js";
 import { CROSS_QUERY, ZONE_ATTR, planAttributeWrite } from "./model/batch7.js";
+import { nearestWithContent, parseDayUid, shiftDayUid, yearAgoUid } from "./model/calendar.js";
 import { typedParentUids } from "./model/neighborhood.js";
+import { daysOfPeriod, monthsOfYear, parsePeriodTitle, periodsOfDay, weeksOfMonth } from "./model/periodic.js";
 import { planMove } from "./model/rewrite.js";
 import { drawingTitle, parseAttribute, plainText, tailShape, tokenMatches } from "./model/text.js";
 
@@ -74,6 +76,10 @@ const PREFIX_QUERY = `[:find ?uid ?title ?edit ?create
   [?page :create/time ?create]]`;
 const ALIAS_QUERY = `[:find ?uid ?s :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c] [?c :block/string ?s] [(clojure.string/includes? ?s "Name::")]]`;
 const CHILD_COUNT_QUERY = "[:find ?uid (count ?c) :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c]]";
+const MENTION_COUNT_QUERY = "[:find ?uid (count ?b) :in $ [?uid ...] :where [?p :block/uid ?uid] [?b :block/refs ?p]]";
+const PAGE_META_PULL = "[:block/uid :node/title :edit/time :create/time]";
+const NEAREST_WINDOW_DAYS = 31;
+const NEAREST_MAX_WINDOWS = 12;
 const DRAWING_ON_PAGE_QUERY = "[:find ?uid ?s :in $ ?title :where [?p :node/title ?title] [?p :block/children ?b] [?b :block/uid ?uid] [?b :block/string ?s]]";
 export const ATTR_BLOCK_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order]}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 const SOURCE_BLOCK_PULL = "[:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid]}]}]";
@@ -396,14 +402,213 @@ function namespaceOf(data, center) {
   };
 }
 
-function daysOf(data, uid) {
+function queryChildCounts(api, uids) {
+  const clean = [];
+  const seen = new Set();
+  for (const uid of uids ?? []) {
+    if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+    seen.add(uid);
+    clean.push(uid);
+  }
+  if (!clean.length || typeof api?.q !== "function") return {};
+  const counts = Object.fromEntries(clean.map((uid) => [uid, 0]));
+  let rows = [];
+  try {
+    rows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
+  } catch (error) {
+    console.error("[compass] child counts", error);
+    return {};
+  }
+  if (!Array.isArray(rows)) return counts;
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const [uid, count] = row;
+    if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(counts, uid)) {
+      counts[uid] = Number(count) || 0;
+    }
+  }
+  return counts;
+}
+
+function pullPagesByUid(api, uids) {
+  const clean = [];
+  const seen = new Set();
+  for (const uid of uids ?? []) {
+    if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+    seen.add(uid);
+    clean.push(uid);
+  }
+  const map = new Map();
+  if (!clean.length) return map;
+  const rawMap = pullMany(api, PAGE_META_PULL, clean);
+  for (const uid of clean) {
+    const found = entityOf(rawMap.get(uid));
+    map.set(uid, found?.title ? found : null);
+  }
+  return map;
+}
+
+function pullPagesByTitle(api, titles) {
+  const clean = [];
+  const seen = new Set();
+  for (const title of titles ?? []) {
+    if (typeof title !== "string" || !title || seen.has(title)) continue;
+    seen.add(title);
+    clean.push(title);
+  }
+  const map = new Map();
+  if (!clean.length) return map;
+  if (typeof api?.pull_many === "function") {
+    try {
+      const results = api.pull_many(PAGE_META_PULL, clean.map((title) => [":node/title", title])) ?? [];
+      for (let i = 0; i < clean.length; i += 1) {
+        const found = entityOf(results[i]);
+        map.set(clean[i], found?.title ? found : null);
+      }
+      return map;
+    } catch (error) {
+      console.error("[compass] pull_many titles failed", error);
+      return map;
+    }
+  }
+  for (const title of clean) {
+    const found = pageByTitle(api, title);
+    map.set(title, found?.title ? found : null);
+  }
+  return map;
+}
+
+function shiftedRange(uid, step, fromOffset, toOffset) {
+  const out = [];
+  for (let offset = fromOffset; offset <= toOffset; offset += 1) {
+    const target = shiftDayUid(uid, step * offset);
+    if (target) out.push(target);
+  }
+  return out;
+}
+
+function daysOf(api, center, settings) {
+  const uid = typeof center === "string" ? center : center?.uid;
+  const title = typeof center === "string" ? "" : (center?.title ?? "");
   const around = adjacentDayUids(uid);
-  if (!around) return null;
-  const page = (dayUid) => {
-    const found = entityOf(pull(data, "[:block/uid :node/title :edit/time :create/time]", dayUid));
-    return found?.title ? found : null;
-  };
-  return { previous: page(around.previous), next: page(around.next) };
+  if (around) {
+    const yAgo = yearAgoUid(uid);
+    const periods = periodsOfDay(uid, settings);
+    let prevUid = null;
+    let nextUid = null;
+    let yearAgoHasContent = false;
+
+    if (typeof api?.q === "function") {
+      const w1 = [
+        ...shiftedRange(uid, -1, 1, NEAREST_WINDOW_DAYS),
+        ...shiftedRange(uid, 1, 1, NEAREST_WINDOW_DAYS),
+        ...(yAgo ? [yAgo] : []),
+      ];
+      const c1 = queryChildCounts(api, w1);
+      prevUid = nearestWithContent(uid, "previous", (u) => (c1[u] ?? 0) > 0, { maxDays: NEAREST_WINDOW_DAYS });
+      nextUid = nearestWithContent(uid, "next", (u) => (c1[u] ?? 0) > 0, { maxDays: NEAREST_WINDOW_DAYS });
+      yearAgoHasContent = Boolean(yAgo && (c1[yAgo] ?? 0) > 0);
+
+      const maxDays = NEAREST_WINDOW_DAYS * NEAREST_MAX_WINDOWS;
+      const midEnd = 180;
+      if (prevUid == null || nextUid == null) {
+        const w2 = [
+          ...(prevUid == null ? shiftedRange(uid, -1, NEAREST_WINDOW_DAYS + 1, midEnd) : []),
+          ...(nextUid == null ? shiftedRange(uid, 1, NEAREST_WINDOW_DAYS + 1, midEnd) : []),
+        ];
+        const c2 = queryChildCounts(api, w2);
+        if (prevUid == null) {
+          const start = shiftDayUid(uid, -NEAREST_WINDOW_DAYS);
+          prevUid = nearestWithContent(start, "previous", (u) => (c2[u] ?? 0) > 0, { maxDays: midEnd - NEAREST_WINDOW_DAYS });
+        }
+        if (nextUid == null) {
+          const start = shiftDayUid(uid, NEAREST_WINDOW_DAYS);
+          nextUid = nearestWithContent(start, "next", (u) => (c2[u] ?? 0) > 0, { maxDays: midEnd - NEAREST_WINDOW_DAYS });
+        }
+      }
+      if (prevUid == null || nextUid == null) {
+        const w3 = [
+          ...(prevUid == null ? shiftedRange(uid, -1, midEnd + 1, maxDays) : []),
+          ...(nextUid == null ? shiftedRange(uid, 1, midEnd + 1, maxDays) : []),
+        ];
+        const c3 = queryChildCounts(api, w3);
+        if (prevUid == null) {
+          const start = shiftDayUid(uid, -midEnd);
+          prevUid = nearestWithContent(start, "previous", (u) => (c3[u] ?? 0) > 0, { maxDays: maxDays - midEnd });
+        }
+        if (nextUid == null) {
+          const start = shiftDayUid(uid, midEnd);
+          nextUid = nearestWithContent(start, "next", (u) => (c3[u] ?? 0) > 0, { maxDays: maxDays - midEnd });
+        }
+      }
+    }
+
+    const dayPageMap = pullPagesByUid(api, [
+      around.previous,
+      around.next,
+      prevUid,
+      nextUid,
+      yearAgoHasContent ? yAgo : null,
+    ]);
+    const periodTitles = periods ? [periods.week, periods.month, periods.year] : [];
+    const periodMap = pullPagesByTitle(api, periodTitles);
+
+    const prevContentEntity = prevUid ? dayPageMap.get(prevUid) : null;
+    const nextContentEntity = nextUid ? dayPageMap.get(nextUid) : null;
+
+    return {
+      kind: "day",
+      previous: dayPageMap.get(around.previous) ?? null,
+      next: dayPageMap.get(around.next) ?? null,
+      previousWithContent: prevContentEntity ? { ...prevContentEntity, date: parseDayUid(prevUid) } : null,
+      nextWithContent: nextContentEntity ? { ...nextContentEntity, date: parseDayUid(nextUid) } : null,
+      week: periods?.week ? (periodMap.get(periods.week) ?? null) : null,
+      month: periods?.month ? (periodMap.get(periods.month) ?? null) : null,
+      year: periods?.year ? (periodMap.get(periods.year) ?? null) : null,
+      yearAgo: yearAgoHasContent ? (dayPageMap.get(yAgo) ?? null) : null,
+    };
+  }
+
+  const period = parsePeriodTitle(title, settings);
+  if (!period) return null;
+
+  if (period.kind === "week") {
+    const dayUids = daysOfPeriod(period, settings);
+    const counts = queryChildCounts(api, dayUids);
+    const withContent = dayUids.filter((u) => (counts[u] ?? 0) > 0);
+    const pageMap = withContent.length ? pullPagesByUid(api, withContent) : new Map();
+    return {
+      kind: "week",
+      days: withContent.map((u) => pageMap.get(u)).filter(Boolean),
+    };
+  }
+
+  if (period.kind === "month") {
+    const yearTitle = String(period.year).padStart(4, "0");
+    const weekTitles = weeksOfMonth(period, settings).map((w) => w.title).filter(Boolean);
+    const titleMap = pullPagesByTitle(api, [yearTitle, ...weekTitles]);
+    const dayUids = daysOfPeriod(period, settings);
+    const counts = queryChildCounts(api, dayUids);
+    const withContent = dayUids.filter((u) => (counts[u] ?? 0) > 0);
+    const pageMap = withContent.length ? pullPagesByUid(api, withContent) : new Map();
+    return {
+      kind: "month",
+      year: titleMap.get(yearTitle) ?? null,
+      weeks: weekTitles.map((t) => titleMap.get(t)).filter(Boolean),
+      days: withContent.map((u) => pageMap.get(u)).filter(Boolean),
+    };
+  }
+
+  if (period.kind === "year") {
+    const monthTitles = monthsOfYear(period.year, settings).map((m) => m.title).filter(Boolean);
+    const titleMap = pullPagesByTitle(api, monthTitles);
+    return {
+      kind: "year",
+      months: monthTitles.map((t) => titleMap.get(t)).filter(Boolean),
+    };
+  }
+
+  return null;
 }
 
 function pageUidsOf(snap) {
@@ -432,6 +637,15 @@ function pageUidsOf(snap) {
   if (snap.days) {
     add(snap.days.previous);
     add(snap.days.next);
+    add(snap.days.previousWithContent);
+    add(snap.days.nextWithContent);
+    add(snap.days.week);
+    add(snap.days.month);
+    add(snap.days.year);
+    add(snap.days.yearAgo);
+    for (const page of snap.days.days ?? []) add(page);
+    for (const page of snap.days.weeks ?? []) add(page);
+    for (const page of snap.days.months ?? []) add(page);
   }
   const walk = (blocks) => {
     for (const block of blocks ?? []) {
@@ -1299,7 +1513,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
       in: mergeBySourceUid(harcIn, derivedIn),
       mentions: normalizeMentions(pulled[":block/_refs"]),
       namespace: center.kind === "page" ? namespaceOf(api, center) : null,
-      days: center.kind === "page" ? daysOf(api, uid) : null,
+      days: center.kind === "page" ? daysOf(api, center, modelSettings) : null,
       peers: [],
     };
     snap.peers = peersFor(api, typedParentUids(snap, modelSettings), proxyNames);
@@ -1461,23 +1675,77 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
 
   function childCounts(uids) {
     const api = currentApi()?.data;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length || typeof api?.q !== "function") return {};
-    const counts = Object.fromEntries(list.map((uid) => [uid, 0]));
-    let rows = [];
+    return queryChildCounts(api, uids);
+  }
+
+  function dayStates(uids) {
+    const api = currentApi()?.data;
+    const clean = [];
+    const seen = new Set();
+    for (const uid of Array.isArray(uids) ? uids : []) {
+      if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+      seen.add(uid);
+      clean.push(uid);
+    }
+    if (!clean.length || typeof api?.q !== "function") return {};
+    const states = Object.fromEntries(clean.map((uid) => [uid, { content: 0, mentions: 0 }]));
     try {
-      rows = api.q(CHILD_COUNT_QUERY, list) ?? [];
+      const contentRows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
+      if (Array.isArray(contentRows)) {
+        for (const row of contentRows) {
+          if (!Array.isArray(row)) continue;
+          const [uid, count] = row;
+          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
+            states[uid].content = Number(count) || 0;
+          }
+        }
+      }
     } catch (error) {
-      console.error("[compass] child counts", error);
-      return {};
+      console.error("[compass] day states content", error);
     }
-    if (!Array.isArray(rows)) return counts;
-    for (const row of rows) {
-      if (!Array.isArray(row)) continue;
-      const [uid, count] = row;
-      if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(counts, uid)) counts[uid] = Number(count) || 0;
+    try {
+      const mentionRows = api.q(MENTION_COUNT_QUERY, clean) ?? [];
+      if (Array.isArray(mentionRows)) {
+        for (const row of mentionRows) {
+          if (!Array.isArray(row)) continue;
+          const [uid, count] = row;
+          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
+            states[uid].mentions = Number(count) || 0;
+          }
+        }
+      }
+    } catch (error) {
+      console.error("[compass] day states mentions", error);
     }
-    return counts;
+    return states;
+  }
+
+  function nearestDay(uid, direction) {
+    const api = currentApi()?.data;
+    if (!parseDayUid(uid) || typeof api?.q !== "function") return null;
+    const step = direction === 1 || direction === "next" || direction === "later"
+      ? 1
+      : (direction === -1 || direction === "previous" || direction === "prev" || direction === "earlier" ? -1 : 0);
+    if (!step) return null;
+    for (let windowIndex = 0; windowIndex < NEAREST_MAX_WINDOWS; windowIndex += 1) {
+      const startUid = windowIndex === 0 ? uid : shiftDayUid(uid, step * windowIndex * NEAREST_WINDOW_DAYS);
+      if (!startUid) return null;
+      const candidates = shiftedRange(startUid, step, 1, NEAREST_WINDOW_DAYS);
+      const counts = queryChildCounts(api, candidates);
+      const foundUid = nearestWithContent(
+        startUid,
+        direction,
+        (candidate) => (counts[candidate] ?? 0) > 0,
+        { maxDays: NEAREST_WINDOW_DAYS },
+      );
+      if (foundUid) {
+        const found = entityOf(pull(api, PAGE_META_PULL, foundUid));
+        const date = parseDayUid(foundUid);
+        if (found?.title) return { ...found, date };
+        return { uid: foundUid, title: foundUid, date };
+      }
+    }
+    return null;
   }
 
   function crossRows(uids) {
@@ -2036,6 +2304,8 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     closeSidecar,
     move,
     childCounts,
+    dayStates,
+    nearestDay,
     crossRows,
     findDrawingBlock,
     writeAttribute,

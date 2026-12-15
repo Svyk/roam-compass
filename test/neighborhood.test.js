@@ -119,7 +119,8 @@ test("BT_attr* edges show up but are never writable", () => {
   }));
   assert.equal(project.nodes[0].zone, "south");
   assert.equal(project.nodes[0].kind, "block");
-  assert.equal(project.nodes[0].title, "TODO ship it");
+  assert.equal(project.nodes[0].title, "ship it");
+  assert.equal(project.nodes[0].task, "todo");
   assert.equal(project.nodes[0].writable, null);
 
   const daily = buildNeighborhood(snap({

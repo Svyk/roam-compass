@@ -40,6 +40,10 @@ const SETTING_IDS = [
   "compass-week-format",
   "compass-month-format",
   "compass-week-start",
+  "compass-calendar",
+  "compass-skip-empty-days",
+  "compass-on-this-day",
+  "compass-done-tasks",
   "compass-mindmap-direction",
   "compass-mindmap-generations",
   "compass-wander-seconds",
@@ -65,6 +69,10 @@ const SWITCH_IDS = [
   "compass-pin-today",
   "compass-pin-week",
   "compass-pin-month",
+  "compass-calendar",
+  "compass-skip-empty-days",
+  "compass-on-this-day",
+  "compass-done-tasks",
 ];
 
 const SELECT_ITEMS = {
@@ -232,9 +240,13 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
     assert.deepEqual(api.settings.get("compass-facets-presets"), []);
     assert.deepEqual(api.settings.get("compass-lenses"), []);
     assert.equal(api.settings.get("compass-pin-today"), true);
+    assert.equal(api.settings.get("compass-calendar"), true);
+    assert.equal(api.settings.get("compass-skip-empty-days"), true);
+    assert.equal(api.settings.get("compass-on-this-day"), true);
+    assert.equal(api.settings.get("compass-done-tasks"), false);
     assert.equal(api.settings.get("compass-mindmap-generations"), "2");
     assert.equal(api.settings.get("compass-wander-seconds"), "6");
-    assert.equal(api.panel.settings.length, 37);
+    assert.equal(api.panel.settings.length, 41);
     assert.deepEqual(api.panel.settings.map((row) => row.id), SETTING_IDS);
     const pairSentence = "Write `Name|Partner` to pair two fields so each end gets its own word.";
     for (const id of ["compass-north", "compass-south", "compass-previous", "compass-next"]) {
@@ -755,6 +767,13 @@ test("new settings read rules parse JSON arrays, clamp integers, trim strings, a
   assert.equal(defaults.weekFormat, DEFAULTS["compass-week-format"]);
   assert.equal(defaults.monthFormat, DEFAULTS["compass-month-format"]);
   assert.equal(defaults.weekStart, "monday");
+  assert.equal(defaults.calendar, true);
+  assert.equal(defaults.skipEmptyDays, true);
+  assert.equal(defaults.onThisDay, true);
+  assert.equal(defaults.doneTasks, false);
+  assert.equal(defaults.model.skipEmptyDays, true);
+  assert.equal(defaults.model.onThisDay, true);
+  assert.equal(defaults.model.doneTasks, false);
   assert.equal(defaults.mindmapDirection, "right");
   assert.equal(defaults.mindmapGenerations, 2);
   assert.equal(defaults.wanderSeconds, 6);
