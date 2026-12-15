@@ -1,3 +1,16 @@
+export const FOLDED_COMMAND_IDS = Object.freeze([
+  "lenses-open",
+  "layout-open",
+  "labels",
+  "sidecar",
+  "pin",
+  "outline",
+  "layout-group",
+  "layout-expanded",
+  "trail-open",
+  "keys-help",
+]);
+
 export const MORE_COMMAND_IDS = Object.freeze([
   "fit",
   "refresh",
@@ -28,10 +41,12 @@ export function createMore(ctx) {
   }
 
   const { button, lifecycle, dom } = ctx;
-  const moreBtn = button("compass-more", "More", "More actions");
+  const moreBtn = typeof ctx.iconButton === "function"
+    ? ctx.iconButton("compass-more", "more", "More actions")
+    : button("compass-more", "More", "More actions");
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
-  ctx.addBarButton(moreBtn);
+  ctx.addBarButton(moreBtn, "end");
 
   let firstItem = null;
   let closedOnPointerDown = false;
@@ -68,7 +83,11 @@ export function createMore(ctx) {
       if (typeof cmd.run !== "function") continue;
       if (!byId.has(cmd.id)) byId.set(cmd.id, cmd);
     }
-    for (const id of MORE_COMMAND_IDS) {
+    const isNarrow = Boolean(dom.root.classList?.contains?.("compass-narrow"));
+    const order = isNarrow
+      ? [...new Set([...FOLDED_COMMAND_IDS, ...MORE_COMMAND_IDS])]
+      : MORE_COMMAND_IDS;
+    for (const id of order) {
       const cmd = byId.get(id);
       if (!cmd) continue;
       const item = ctx.menuItem(cmd.title, cmd.run);

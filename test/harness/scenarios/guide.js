@@ -126,9 +126,9 @@ export const SCENARIOS = {
     // Verify "?" button is in the bar just before More, with expected title, and reopens the guide.
     const helpBtn = h.q(".compass-bar .compass-help-btn");
     const moreBtn = h.q(".compass-bar .compass-more");
-    h.assert(Boolean(helpBtn && moreBtn), "? and More buttons exist in bar");
-    h.equal(helpBtn.textContent.trim(), "?", "button reads ?");
-    h.equal(helpBtn.title, "How Compass works (Alt+?)", "? button title matches");
+    h.assert(Boolean(helpBtn && moreBtn), "Help and More buttons exist in bar");
+    h.assert(Boolean(helpBtn.querySelector(".bp3-icon-help")), "Help button renders Blueprint help icon");
+    h.equal(helpBtn.title, "How Compass works (Alt+?)", "Help button title matches");
     h.assert(
       helpBtn.getBoundingClientRect().right <= moreBtn.getBoundingClientRect().left + 1,
       "? button sits immediately before More",

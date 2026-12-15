@@ -23,12 +23,8 @@
   flex-direction: column;
   width: min(480px, 100%);
   max-height: min(580px, 78vh);
+  padding: 0;
   overflow: hidden;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
 }
 
 .compass-root .compass-palette-input {

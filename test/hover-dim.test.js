@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { markHover } from "../src/view/hover-dim.js";
+import { markHover, shouldDim } from "../src/view/hover-dim.js";
 
 function classes(initial = []) {
   const names = new Set(initial);
@@ -221,4 +221,36 @@ test("hovering a board card link keeps both resolved endpoints lit even when dat
   assert.equal(cardA.classList.contains("compass-node-dim"), false);
   assert.equal(link.classList.contains("compass-edge-hot"), true);
   assert.equal(other.classList.contains("compass-node-dim"), true);
+});
+
+test("shouldDim and markHover honor compass-hover-dim modes (always, alt, never) while revealing connected edges", () => {
+  assert.equal(shouldDim("always", false), true);
+  assert.equal(shouldDim("always", true), true);
+  assert.equal(shouldDim("alt", false), false);
+  assert.equal(shouldDim("alt", true), true);
+  assert.equal(shouldDim("never", false), false);
+  assert.equal(shouldDim("never", true), false);
+
+  const { root, neighbour, other, northEdge, southEdge } = scene();
+
+  markHover(root, neighbour, { mode: "never", altKey: true });
+  assert.equal(root.classList.contains("compass-dimming"), false);
+  assert.equal(other.classList.contains("compass-node-dim"), false);
+  assert.equal(northEdge.classList.contains("compass-edge-reveal"), true);
+  assert.equal(southEdge.classList.contains("compass-edge-reveal"), false);
+
+  markHover(root, neighbour, { mode: "alt", altKey: false });
+  assert.equal(root.classList.contains("compass-dimming"), false);
+  assert.equal(other.classList.contains("compass-node-dim"), false);
+  assert.equal(northEdge.classList.contains("compass-edge-reveal"), true);
+
+  markHover(root, neighbour, { mode: "alt", altKey: true });
+  assert.equal(root.classList.contains("compass-dimming"), true);
+  assert.equal(other.classList.contains("compass-node-dim"), true);
+  assert.equal(northEdge.classList.contains("compass-edge-hot"), true);
+  assert.equal(northEdge.classList.contains("compass-edge-reveal"), false);
+
+  markHover(root, null, { mode: "alt", altKey: false });
+  assert.equal(northEdge.classList.contains("compass-edge-reveal"), false);
+  assert.equal(root.classList.contains("compass-dimming"), false);
 });

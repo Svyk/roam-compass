@@ -4943,6 +4943,296 @@ function matchConditions(match, fact) {
   return true;
 }
 
+// src/model/types.js
+var TYPE_HUES = Object.freeze([
+  "blue",
+  "teal",
+  "green",
+  "amber",
+  "orange",
+  "red",
+  "purple",
+  "grey"
+]);
+var CHROMATIC_HUES = TYPE_HUES.slice(0, 7);
+var HUE_SET = new Set(TYPE_HUES);
+var TYPE_ICONS = Object.freeze([
+  "document",
+  "paragraph",
+  "calendar",
+  "timeline-events",
+  "projects",
+  "tick-circle",
+  "person",
+  "people",
+  "book",
+  "manual",
+  "annotation",
+  "citation",
+  "lightbulb",
+  "tag",
+  "bookmark",
+  "flag",
+  "star",
+  "heart",
+  "briefcase",
+  "office",
+  "home",
+  "globe",
+  "map-marker",
+  "compass",
+  "code",
+  "console",
+  "database",
+  "cube",
+  "layers",
+  "diagram-tree",
+  "graph",
+  "chart",
+  "lab-test",
+  "learning",
+  "chat",
+  "envelope",
+  "media",
+  "film",
+  "music",
+  "draw",
+  "grid-view",
+  "folder-close",
+  "inbox",
+  "time",
+  "dollar",
+  "shield",
+  "wrench",
+  "warning-sign"
+]);
+var ICON_SET = new Set(TYPE_ICONS);
+var DEFAULT_TYPE_STYLES = Object.freeze({
+  version: 1,
+  types: Object.freeze({})
+});
+var DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
+var MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
+var SHORT_MONTHS_RE = "(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)";
+var DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
+var DAILY_UID_RE = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
+var DEFAULT_WEEK_RE = /^\d{4}-W(?:0[1-9]|[1-4]\d|5[0-3])$/;
+var DEFAULT_MONTH_RE = new RegExp(`^${MONTHS_RE} \\d{4}$`);
+var YEAR_TITLE_RE = /^(?:19|20)\d{2}$/;
+var PATTERN_TOKENS = /\[([^\]]*)\]|YYYY|YY|MMMM|MMM|MM|M|DD|Do|D|WW|W|GGGG|gggg/g;
+var patternCache = /* @__PURE__ */ new Map();
+function escapeRegex(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+function patternToRegex(pattern) {
+  if (typeof pattern !== "string") return null;
+  const trimmed = pattern.trim();
+  if (!trimmed) return null;
+  if (patternCache.has(trimmed)) return patternCache.get(trimmed);
+  let out = "^";
+  let last = 0;
+  PATTERN_TOKENS.lastIndex = 0;
+  let match;
+  while ((match = PATTERN_TOKENS.exec(trimmed)) !== null) {
+    if (match.index > last) out += escapeRegex(trimmed.slice(last, match.index));
+    const [token, literal] = match;
+    if (literal !== void 0) {
+      out += escapeRegex(literal);
+    } else if (token === "YYYY" || token === "GGGG" || token === "gggg") {
+      out += "\\d{4}";
+    } else if (token === "YY") {
+      out += "\\d{2}";
+    } else if (token === "MMMM") {
+      out += MONTHS_RE;
+    } else if (token === "MMM") {
+      out += SHORT_MONTHS_RE;
+    } else if (token === "MM") {
+      out += "(?:0[1-9]|1[0-2])";
+    } else if (token === "M") {
+      out += "(?:[1-9]|1[0-2])";
+    } else if (token === "DD") {
+      out += "(?:0[1-9]|[12]\\d|3[01])";
+    } else if (token === "Do") {
+      out += "(?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th)";
+    } else if (token === "D") {
+      out += "(?:[1-9]|[12]\\d|3[01])";
+    } else if (token === "WW") {
+      out += "(?:0[1-9]|[1-4]\\d|5[0-3])";
+    } else if (token === "W") {
+      out += "(?:[1-9]|[1-4]\\d|5[0-3])";
+    }
+    last = match.index + token.length;
+  }
+  if (last < trimmed.length) out += escapeRegex(trimmed.slice(last));
+  out += "$";
+  let re = null;
+  try {
+    re = new RegExp(out);
+  } catch {
+    re = null;
+  }
+  if (patternCache.size > 32) patternCache.clear();
+  patternCache.set(trimmed, re);
+  return re;
+}
+function periodicKind(node, settings = {}) {
+  if (!node || typeof node !== "object") return null;
+  if (node.kind && node.kind !== "page") return null;
+  const title = typeof node.title === "string" ? node.title.trim() : "";
+  const uid = typeof node.uid === "string" ? node.uid.trim() : "";
+  if (DAILY_TITLE_RE.test(title) || DAILY_UID_RE.test(uid)) return "day";
+  if (title) {
+    const weekPattern = settings?.weekFormat ?? settings?.["compass-week-format"];
+    const weekRe = weekPattern ? patternToRegex(weekPattern) : null;
+    if (weekRe && weekRe.test(title) || DEFAULT_WEEK_RE.test(title)) return "week";
+    const monthPattern = settings?.monthFormat ?? settings?.["compass-month-format"];
+    const monthRe = monthPattern ? patternToRegex(monthPattern) : null;
+    if (monthRe && monthRe.test(title) || DEFAULT_MONTH_RE.test(title)) return "month";
+    if (YEAR_TITLE_RE.test(title)) return "year";
+  }
+  return null;
+}
+function parseTypeStyles(raw) {
+  let parsed = raw;
+  if (typeof raw === "string") {
+    const trimmed = raw.trim();
+    if (!trimmed) return { version: 1, types: {} };
+    try {
+      parsed = JSON.parse(trimmed);
+    } catch {
+      return { version: 1, types: {} };
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { version: 1, types: {} };
+  }
+  if (parsed.version !== 1) {
+    return { version: 1, types: {} };
+  }
+  const sourceTypes = parsed.types;
+  if (!sourceTypes || typeof sourceTypes !== "object" || Array.isArray(sourceTypes)) {
+    return { version: 1, types: {} };
+  }
+  const types = {};
+  for (const [rawKey, entry] of Object.entries(sourceTypes)) {
+    const key = String(rawKey ?? "").trim().toLowerCase();
+    if (!key || !entry || typeof entry !== "object" || Array.isArray(entry)) continue;
+    const clean = {};
+    if (typeof entry.icon === "string") {
+      const icon = entry.icon.trim();
+      if (ICON_SET.has(icon)) clean.icon = icon;
+    }
+    if (typeof entry.hue === "string") {
+      const hue = entry.hue.trim().toLowerCase();
+      if (HUE_SET.has(hue)) clean.hue = hue;
+    }
+    if (clean.icon || clean.hue) types[key] = clean;
+  }
+  return { version: 1, types };
+}
+function readStylesFromSettings(settings) {
+  if (!settings || typeof settings !== "object") return DEFAULT_TYPE_STYLES;
+  const raw = settings.typeStyles ?? settings["compass-type-styles"];
+  if (!raw) return DEFAULT_TYPE_STYLES;
+  return parseTypeStyles(raw);
+}
+function normalizedType(node) {
+  if (!node || typeof node !== "object") return "";
+  const raw = typeof node.type === "string" ? node.type : "";
+  return raw.trim().toLowerCase();
+}
+function hashHue(typeName) {
+  const clean = String(typeName ?? "").trim().toLowerCase();
+  if (!clean) return "grey";
+  let hash = 2166136261;
+  for (let i = 0; i < clean.length; i += 1) {
+    hash ^= clean.charCodeAt(i);
+    hash = Math.imul(hash, 16777619) >>> 0;
+  }
+  const mixed = (hash ^ hash >>> 16) >>> 0;
+  return CHROMATIC_HUES[mixed % CHROMATIC_HUES.length];
+}
+function iconFor(node, settings = {}) {
+  if (!node || typeof node !== "object") return "document";
+  const styles = readStylesFromSettings(settings);
+  const typeKey = normalizedType(node);
+  if (node.kind === "group") {
+    const groupType = typeKey || (typeof node.title === "string" ? node.title.trim().toLowerCase() : "");
+    if (groupType && styles.types[groupType]?.icon) return styles.types[groupType].icon;
+    return "layers";
+  }
+  if (node.style === "board" || node.group === "board") return "grid-view";
+  if (node.plexus === "drawing" || node.plexus === "region" || node.group === "drawing" || node.group === "region" || isDrawingLike(node)) {
+    return "draw";
+  }
+  if (node.kind === "block") return "paragraph";
+  if (typeKey && styles.types[typeKey]?.icon) {
+    return styles.types[typeKey].icon;
+  }
+  const period = periodicKind(node, settings);
+  if (period === "day") return "calendar";
+  if (period === "week" || period === "month" || period === "year") return "timeline-events";
+  return "document";
+}
+var UNTYPED_GROUP_TITLES = /* @__PURE__ */ new Set(["untyped", "pages", "blocks", "drawings", "regions", "boards"]);
+function hueFor(node, settings = {}) {
+  if (!node || typeof node !== "object") return null;
+  const styles = readStylesFromSettings(settings);
+  let typeKey = normalizedType(node);
+  if (!typeKey && node.kind === "group") {
+    const rawTitle = typeof node.title === "string" ? node.title.trim().toLowerCase() : "";
+    if (rawTitle && !UNTYPED_GROUP_TITLES.has(rawTitle)) typeKey = rawTitle;
+  }
+  if (!typeKey) return null;
+  if (styles.types[typeKey]?.hue) return styles.types[typeKey].hue;
+  return hashHue(typeKey);
+}
+function edgeSideFor(node) {
+  if (!node || typeof node !== "object") return "south";
+  if (node.role === "previous" || node.role === "next") return "seq";
+  return node.zone || "south";
+}
+function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {}) {
+  if (!node || typeof node !== "object") return "";
+  const evidence = Array.isArray(node.evidence) ? node.evidence : [];
+  const typed = evidence.filter((item) => item?.kind === "typed");
+  if (node.style === "typed" || typed.length > 0 && node.style !== "board" && node.style !== "card") {
+    const primary = typed[0];
+    const word = primary?.caption || primary?.attribute || node.label || "Relation";
+    const owner = primary?.direction === "in" ? node.title || "this page" : centerTitle || "this page";
+    const uniqueSources = new Set(typed.map((item) => item.sourceUid).filter(Boolean));
+    const count2 = uniqueSources.size || typed.length || 1;
+    const noun = count2 === 1 ? "block" : "blocks";
+    return `${word} · declared on ${owner} · ${count2} ${noun}`;
+  }
+  if (node.style === "link") {
+    return `Plain link from ${centerTitle || "this page"}`;
+  }
+  if (node.style === "mention") {
+    return `Plain link from ${node.title || "this page"}`;
+  }
+  if (node.style === "structural") {
+    const note = evidence.find((item) => item?.kind === "structural")?.note;
+    if (note === "namespace") return "Namespace";
+    if (note === "day") return "Adjacent daily note";
+    if (note === "page") return "Page of block";
+    if (note === "drawing on page") return "Drawing on this page";
+    return "Parent block";
+  }
+  if (node.style === "sibling") {
+    const viaTitle = typeof titleOf === "function" && node.via ? titleOf(node.via) : "";
+    return viaTitle ? `Sibling via ${viaTitle}` : "Sibling";
+  }
+  if (node.kind === "group") {
+    const count2 = Number(node.count) || 0;
+    return `${node.title} · ${count2} ${count2 === 1 ? "page" : "pages"}`;
+  }
+  if (node.style === "board" || node.style === "card") {
+    return node.label || (node.style === "board" ? "On board" : "Board card");
+  }
+  return node.label || "";
+}
+
 // src/settings.js
 var SETTING_IDS = Object.freeze({
   north: "compass-north",
@@ -4985,7 +5275,10 @@ var SETTING_IDS = Object.freeze({
   mindmapDirection: "compass-mindmap-direction",
   mindmapGenerations: "compass-mindmap-generations",
   wanderSeconds: "compass-wander-seconds",
-  guideSeen: "compass-guide-seen"
+  guideSeen: "compass-guide-seen",
+  typeStyles: "compass-type-styles",
+  labels: "compass-labels",
+  hoverDim: "compass-hover-dim"
 });
 var DEFAULTS = Object.freeze({
   "compass-north": MODEL_DEFAULTS.parent,
@@ -5028,7 +5321,10 @@ var DEFAULTS = Object.freeze({
   "compass-mindmap-direction": "right",
   "compass-mindmap-generations": "2",
   "compass-wander-seconds": "6",
-  "compass-guide-seen": false
+  "compass-guide-seen": false,
+  "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
+  "compass-labels": true,
+  "compass-hover-dim": "always"
 });
 var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.links,
@@ -5049,13 +5345,15 @@ var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.trackpad,
   SETTING_IDS.pinToday,
   SETTING_IDS.pinWeek,
-  SETTING_IDS.pinMonth
+  SETTING_IDS.pinMonth,
+  SETTING_IDS.labels
 ]);
 var SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.sort]: Object.freeze(["connections", "name", "edited", "created"]),
   [SETTING_IDS.view]: VIEWS,
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
-  [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"])
+  [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
+  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"])
 });
 var ROWS = [
   [SETTING_IDS.north, "Parents (north)", "Attributes whose value sits above the center. The first one is written when you drag a node north. Write `Name|Partner` to pair two fields so each end gets its own word."],
@@ -5094,7 +5392,9 @@ var ROWS = [
   [SETTING_IDS.weekStart, "Week starts on", "Used by the This week pin."],
   [SETTING_IDS.mindmapDirection, "Mind Map direction", "Where the child tree grows."],
   [SETTING_IDS.mindmapGenerations, "Mind Map generations", "How many generations open at first, 1 to 5."],
-  [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."]
+  [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
+  [SETTING_IDS.labels, "Node labels", "Show Name:: labels on nodes instead of page titles."],
+  [SETTING_IDS.hoverDim, "Hover dimming", "Dim unrelated nodes when hovering: always, only while Alt/Option is held, or never."]
 ];
 function readChoice(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
@@ -5194,7 +5494,10 @@ function readCompassSettings(extensionAPI) {
     mindmapDirection: readChoice(read(SETTING_IDS.mindmapDirection), SELECT_ITEMS[SETTING_IDS.mindmapDirection], "right"),
     mindmapGenerations: readClampedInt(read(SETTING_IDS.mindmapGenerations), 1, 5, 2),
     wanderSeconds: readClampedInt(read(SETTING_IDS.wanderSeconds), 3, 15, 6),
-    guideSeen: flag2(read(SETTING_IDS.guideSeen), false)
+    guideSeen: flag2(read(SETTING_IDS.guideSeen), false),
+    typeStyles: parseTypeStyles(read(SETTING_IDS.typeStyles)),
+    labels: flag2(read(SETTING_IDS.labels), true),
+    hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always")
   };
 }
 async function writeSetting(extensionAPI, id, value) {
@@ -5579,6 +5882,8 @@ function createTrail2(ctx) {
     if (!entries.length) {
       listEl.append(ctx.el("div", "compass-trail-empty", "No visits yet"));
     } else {
+      const pageNodes = entries.filter((entry) => entry.kind !== "block").map((entry) => ({ uid: entry.uid, kind: "page", title: entry.title }));
+      const factMap = typeof ctx?.facts === "function" && pageNodes.length ? ctx.facts(pageNodes) : null;
       for (const [index, entry] of entries.entries()) {
         const live = ctx?.host?.entity?.(entry.uid) ?? null;
         const missing = live == null;
@@ -5600,6 +5905,12 @@ function createTrail2(ctx) {
         }
         const displayTitle = !missing && live?.title ? live.title : entry.title || entry.uid;
         row.title = displayTitle;
+        if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+          const info = ctx.typeInfo({ uid: entry.uid, kind: entry.kind, title: displayTitle }, factMap);
+          const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+          ctx.applyHue?.(ic, info.hue);
+          row.append(ic);
+        }
         const titleSpan = ctx.el("span", "compass-trail-title", displayTitle);
         const timeSpan = ctx.el("span", "compass-trail-time", formatRelativeTime(entry.at, nowMs));
         row.append(titleSpan, timeSpan);
@@ -5676,20 +5987,20 @@ function createTrail2(ctx) {
     ctx?.focusUid?.(uid);
   }
   if (hasDom) {
-    barBtn = ctx.button("compass-trail-btn", "Footprints", "Footprints (Alt+H)");
+    barBtn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-trail-btn", "history", "Footprints (Alt+H)") : ctx.button("compass-trail-btn", "Footprints", "Footprints (Alt+H)");
     barBtn.setAttribute("aria-pressed", "false");
     barBtn.setAttribute("aria-expanded", "false");
-    ctx.addBarButton?.(barBtn);
-    panel = ctx.el("div", "compass-trail-panel");
+    ctx.addBarButton?.(barBtn, "canvas");
+    panel = ctx.el("div", "compass-trail-panel compass-panel");
     panel.hidden = true;
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Footprints");
     const header = ctx.el("div", "compass-trail-header");
-    const heading = ctx.el("span", "compass-trail-heading", "Footprints");
+    const heading = ctx.el("span", "compass-trail-heading compass-panel-title", "Footprints");
     countEl = ctx.el("span", "compass-trail-count", "0 visits");
     header.append(heading, countEl);
     listEl = ctx.el("div", "compass-trail-list");
-    const footer = ctx.el("div", "compass-trail-footer");
+    const footer = ctx.el("div", "compass-trail-footer compass-panel-actions");
     copyBtn = ctx.button("compass-trail-copy", "Copy as Markdown");
     startBtn = ctx.button("compass-trail-start", "Start here");
     footer.append(copyBtn, startBtn);
@@ -6210,7 +6521,8 @@ function createPins(ctx) {
       const btn = ctx.button("compass-pin-periodic-btn");
       btn.dataset.periodicId = item.id;
       btn.title = item.title;
-      const cal = ctx.el("span", "compass-pin-cal");
+      const calIcon = item.id === "today" ? "calendar" : "timeline-events";
+      const cal = typeof ctx.iconSpan === "function" ? ctx.iconSpan(calIcon, "compass-pin-cal") : ctx.el("span", "compass-pin-cal");
       cal.setAttribute("aria-hidden", "true");
       const label = ctx.el("span", "compass-pin-periodic-label", item.label);
       btn.append(cal, label);
@@ -6349,6 +6661,9 @@ function createPins(ctx) {
     for (const item of periodicList) {
       const row = ctx.button("compass-pins-picker-item");
       row.dataset.periodicId = item.id;
+      if (typeof ctx.iconSpan === "function") {
+        row.append(ctx.iconSpan(item.id === "today" ? "calendar" : "timeline-events", "compass-type-icon"));
+      }
       const label = ctx.el("span", "compass-pins-picker-label", item.label);
       const meta = ctx.el(
         "span",
@@ -6358,9 +6673,16 @@ function createPins(ctx) {
       row.append(label, meta);
       picker.append(row);
     }
+    const userPinFacts = typeof ctx.facts === "function" && userPins.length ? ctx.facts(userPins.map((pin) => ({ uid: pin.uid, kind: "page", title: pin.title }))) : null;
     for (const pin of userPins) {
       const row = ctx.button("compass-pins-picker-item");
       row.dataset.uid = pin.uid;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo({ uid: pin.uid, kind: "page", title: pin.title }, userPinFacts);
+        const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+        ctx.applyHue?.(ic, info.hue);
+        row.append(ic);
+      }
       const label = ctx.el("span", "compass-pins-picker-label", pin.title);
       row.append(label);
       picker.append(row);
@@ -6389,7 +6711,7 @@ function createPins(ctx) {
     dropMarker = ctx.el("div", "compass-pin-drop-marker");
     dropMarker.hidden = true;
     ctx.lifecycle.node(dropMarker, ctx.dom.root);
-    picker = ctx.el("div", "compass-pins-picker");
+    picker = ctx.el("div", "compass-pins-picker compass-panel");
     picker.hidden = true;
     picker.setAttribute("role", "dialog");
     picker.setAttribute("aria-label", "Pins");
@@ -7445,7 +7767,7 @@ function createMindMap(ctx) {
     childCache.clear();
     clearLayer();
   }
-  function renderRootNode(center, box) {
+  function renderRootNode(center, box, factMap) {
     const key = center.uid;
     let element = itemEls.get(key);
     if (!element) {
@@ -7464,18 +7786,44 @@ function createMindMap(ctx) {
     element.title = center.title;
     element.setAttribute("aria-label", `Center: ${center.title}`);
     element.style?.setProperty?.("--compass-head-h", `${box.h}px`);
-    const sig = `center|${center.kind}|${center.title}|${JSON.stringify(center.parts ?? null)}`;
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(center, factMap) : { icon: "document", hue: null, type: "" };
+    const typeLabel = typeof ctx.centerTypeName === "function" ? ctx.centerTypeName(center, info) : info.type || (center.kind === "block" ? "Block" : "Page");
+    const hasPeek = Boolean(ctx.features?.get?.("peek"));
+    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const head = ctx.el("div", "compass-center-head");
-      const kind = ctx.el("span", "compass-kind", center.kind === "block" ? "Block" : "Page");
+      const chip = ctx.el("span", "compass-type-chip");
+      ctx.applyHue?.(chip, info.hue);
+      if (typeof ctx.iconSpan === "function") chip.append(ctx.iconSpan(info.icon, "compass-type-icon"));
+      chip.append(ctx.el("span", "compass-type-name", typeLabel));
       const title = fillLabel(ctx.el("span", "compass-node-title"), center.title, center.parts);
-      head.append(kind, title);
-      element.replaceChildren(head);
+      head.append(chip, title);
+      if (typeof ctx.iconButton === "function") {
+        const actions = ctx.el("div", "compass-center-actions");
+        const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+        peekBtn.hidden = !hasPeek;
+        peekBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          ctx.features?.get?.("peek")?.open?.(center);
+        });
+        const outlineBtn = ctx.iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+        outlineBtn.setAttribute("aria-pressed", ctx.state?.settings?.outline ? "true" : "false");
+        outlineBtn.addEventListener("click", (event) => {
+          event.preventDefault();
+          event.stopPropagation();
+          void ctx.toggleOutline?.();
+        });
+        actions.append(peekBtn, outlineBtn);
+        element.replaceChildren(head, actions);
+      } else {
+        element.replaceChildren(head);
+      }
     }
     placeElement(element, box);
   }
-  function renderItemNode(item, node, occ, isFaded) {
+  function renderItemNode(item, node, occ, isFaded, factMap) {
     let element = itemEls.get(item.key);
     if (!element) {
       element = ctx.el("div");
@@ -7489,11 +7837,15 @@ function createMindMap(ctx) {
     if (isRepeat) classes.push("compass-mm-repeat");
     if (isFaded) classes.push("compass-fade");
     element.className = classes.join(" ");
+    const showLabels = ctx.state?.settings?.labels !== false;
     const fullTitle = typeof node?.title === "string" && node.title ? node.title : item.uid;
-    const visibleTitle = typeof node?.alias === "string" && node.alias ? node.alias : fullTitle;
+    const hasAlias = showLabels && typeof node?.alias === "string" && node.alias.length > 0;
+    const visibleTitle = hasAlias ? node.alias : fullTitle;
     const relLabel = typeof node?.label === "string" && node.label ? node.label : "";
     const nodeKind = node?.kind === "block" ? "block" : "page";
     const nodeStyle = typeof node?.style === "string" && node.style ? node.style : "typed";
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(node ?? { uid: item.uid, kind: nodeKind, title: fullTitle }, factMap) : { icon: "document", hue: null, type: "" };
+    ctx.applyHue?.(element, info.hue);
     element.dataset.uid = item.uid;
     element.dataset.key = item.key;
     element.dataset.zone = item.zone;
@@ -7512,10 +7864,10 @@ function createMindMap(ctx) {
     const isTreeBranch = Boolean(occ) && (item.status === "open" || item.status === "folded");
     const cachedKids = childCache.get(item.uid);
     const knownCount = occ?.childCount != null ? occ.childCount : Array.isArray(cachedKids) ? cachedKids.length : null;
-    const hasAlias = typeof node?.alias === "string" && node.alias.length > 0;
-    const sig = `${visibleTitle}|${JSON.stringify(hasAlias ? null : node?.parts ?? null)}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
+    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : node?.parts ?? null)}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
+      const iconEl = typeof ctx.iconSpan === "function" ? ctx.iconSpan(info.icon, "compass-node-icon") : null;
       const titleSpan = fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node?.parts);
       if (isTreeBranch) {
         const expanded = item.status === "open";
@@ -7524,15 +7876,15 @@ function createMindMap(ctx) {
         chev.tabIndex = -1;
         chev.dataset.key = item.key;
         chev.setAttribute("aria-expanded", expanded ? "true" : "false");
-        if (item.side === "left") element.replaceChildren(chev, titleSpan);
-        else element.replaceChildren(titleSpan, chev);
+        if (item.side === "left") element.replaceChildren(...iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan]);
+        else element.replaceChildren(...iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev]);
       } else if (isRepeat) {
         const mark = ctx.el("span", "compass-mm-repeat-mark", "↺");
         mark.setAttribute("aria-hidden", "true");
-        if (item.side === "left") element.replaceChildren(mark, titleSpan);
-        else element.replaceChildren(titleSpan, mark);
+        if (item.side === "left") element.replaceChildren(...iconEl ? [mark, iconEl, titleSpan] : [mark, titleSpan]);
+        else element.replaceChildren(...iconEl ? [iconEl, titleSpan, mark] : [titleSpan, mark]);
       } else {
-        element.replaceChildren(titleSpan);
+        element.replaceChildren(...iconEl ? [iconEl, titleSpan] : [titleSpan]);
       }
     }
     placeElement(element, item);
@@ -7623,14 +7975,15 @@ function createMindMap(ctx) {
       element.remove();
       itemEls.delete(key);
     }
-    renderRootNode(hood.center, placed.center);
+    const factMap = typeof ctx.facts === "function" ? ctx.facts(drawnNodes) : null;
+    renderRootNode(hood.center, placed.center, factMap);
     for (const item of placed.items) {
       if (item.kind === "more") {
         renderMoreItem(item);
       } else {
         const node = nodeByKey.get(item.key);
         const occ = occByKey.get(item.key) ?? null;
-        renderItemNode(item, node, occ, hidden.has(item.uid));
+        renderItemNode(item, node, occ, hidden.has(item.uid), factMap);
       }
     }
     edgesEl.replaceChildren();
@@ -7647,6 +8000,9 @@ function createMindMap(ctx) {
       if (sourceUid) group.dataset.source = sourceUid;
       if (targetNode?.style) group.dataset.style = targetNode.style;
       else if (targetItem?.kind === "more") group.dataset.style = "more";
+      if (link.side === "north") group.dataset.side = "north";
+      else if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      else group.dataset.side = "south";
       const path = ctx.svg("path", "compass-edge-line");
       path.setAttribute("d", shape.d);
       group.append(path);
@@ -9351,9 +9707,9 @@ function createFacets(ctx) {
     backdrop.setAttribute("role", "dialog");
     backdrop.setAttribute("aria-modal", "true");
     backdrop.setAttribute("aria-label", "Facets presets");
-    dialogEl = ctx.el("div", "compass-facets-dialog");
+    dialogEl = ctx.el("div", "compass-facets-dialog compass-panel");
     const head = ctx.el("div", "compass-facets-dialog-head");
-    const title = ctx.el("h2", "compass-facets-dialog-title", "Facets presets");
+    const title = ctx.el("h2", "compass-facets-dialog-title compass-panel-title", "Facets presets");
     const closeBtn = ctx.button("compass-facets-dialog-close", "×", "Close preset editor");
     head.append(title, closeBtn);
     const body = ctx.el("div", "compass-facets-dialog-body");
@@ -9369,8 +9725,8 @@ function createFacets(ctx) {
     jsonArea.setAttribute("aria-label", "Preset JSON");
     errorsEl = ctx.el("ul", "compass-facets-errors");
     errorsEl.hidden = true;
-    const actionRow = ctx.el("div", "compass-facets-editor-actions");
-    const saveBtn = ctx.button("compass-facets-save", "Save");
+    const actionRow = ctx.el("div", "compass-facets-editor-actions compass-panel-actions");
+    const saveBtn = ctx.button("compass-facets-save compass-btn-primary", "Save");
     const cancelBtn = ctx.button("compass-facets-cancel", "Cancel");
     const copyBtn = ctx.button("compass-facets-copy", "Copy JSON");
     const importBtn = ctx.button("compass-facets-import", "Import");
@@ -9466,7 +9822,7 @@ function createFacets(ctx) {
     editorOpen = true;
     jsonArea?.focus({ preventScroll: true });
   }
-  function buildCenterCard(hood, box) {
+  function buildCenterCard(hood, box, factMap = null) {
     const element = ctx.el("div", "compass-node compass-node-center");
     element.dataset.uid = hood.center.uid;
     element.dataset.key = `center:${hood.center.uid}`;
@@ -9478,11 +9834,35 @@ function createFacets(ctx) {
     element.setAttribute("aria-label", `Center: ${hood.center.title}`);
     element.title = hood.center.title;
     element.style?.setProperty?.("--compass-head-h", `${box.h}px`);
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(hood.center, factMap) : { icon: "document", hue: null, type: "" };
+    const typeLabel = typeof ctx.centerTypeName === "function" ? ctx.centerTypeName(hood.center, info) : info.type || (hood.center.kind === "block" ? "Block" : "Page");
     const head = ctx.el("div", "compass-center-head");
-    const kind = ctx.el("span", "compass-kind", hood.center.kind === "block" ? "Block" : "Page");
+    const chip = ctx.el("span", "compass-type-chip");
+    ctx.applyHue?.(chip, info.hue);
+    if (typeof ctx.iconSpan === "function") chip.append(ctx.iconSpan(info.icon, "compass-type-icon"));
+    chip.append(ctx.el("span", "compass-type-name", typeLabel));
     const title = fillLabel(ctx.el("span", "compass-node-title"), hood.center.title, hood.center.parts);
-    head.append(kind, title);
+    head.append(chip, title);
     element.append(head);
+    if (typeof ctx.iconButton === "function") {
+      const actions = ctx.el("div", "compass-center-actions");
+      const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+      peekBtn.hidden = !ctx.features?.get?.("peek");
+      peekBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        ctx.features?.get?.("peek")?.open?.(hood.center);
+      });
+      const outlineBtn = ctx.iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+      outlineBtn.setAttribute("aria-pressed", ctx.state?.settings?.outline ? "true" : "false");
+      outlineBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        void ctx.toggleOutline?.();
+      });
+      actions.append(peekBtn, outlineBtn);
+      element.append(actions);
+    }
     placeBox(element, box);
     return element;
   }
@@ -9621,7 +10001,8 @@ function createFacets(ctx) {
     const catLabelById = new Map(result.categories.map((cat) => [cat.id, cat.label]));
     const hiddenByLenses = ctx?.features?.get?.("lenses")?.hiddenFor?.(neighbors);
     const drawnNodes = [];
-    layer.append(buildCenterCard(hood, geo.center));
+    layer.append(buildCenterCard(hood, geo.center, factsMap));
+    const showLabels = settings?.labels !== false;
     for (const item of geo.items) {
       const node = nodeByUid.get(item.uid);
       if (!node) continue;
@@ -9638,7 +10019,12 @@ function createFacets(ctx) {
       if (hiddenByLenses instanceof Set && hiddenByLenses.has(node.uid)) {
         cardEl.classList.add("compass-fade");
       }
-      const hasAlias = typeof node.alias === "string" && node.alias.length > 0;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo(node, factsMap);
+        ctx.applyHue?.(cardEl, info.hue);
+        cardEl.append(ctx.iconSpan(info.icon, "compass-node-icon"));
+      }
+      const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
       const visibleTitle = hasAlias ? node.alias : node.title;
       cardEl.append(fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node.parts));
       const matchedIds = result.matches?.[node.uid];
@@ -10181,19 +10567,18 @@ function createLenses(ctx) {
   let editorState = null;
   let importState = null;
   let savingCount = 0;
-  const barBtn = ctx.button("compass-vl-btn", "", "Views and lenses");
+  const barBtn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-vl-btn", "filter", "Views and lenses") : ctx.button("compass-vl-btn", "", "Views and lenses");
   barBtn.setAttribute("aria-expanded", "false");
-  const barBtnText = ctx.el("span", "compass-vl-btn-text", "Views and lenses");
   const badgeEl = ctx.el("span", "compass-vl-badge");
   badgeEl.hidden = true;
-  barBtn.append(barBtnText, badgeEl);
-  ctx.addBarButton(barBtn);
-  const panel = ctx.el("div", "compass-vl-panel");
+  barBtn.append(badgeEl);
+  ctx.addBarButton(barBtn, "views");
+  const panel = ctx.el("div", "compass-vl-panel compass-panel");
   panel.hidden = true;
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", "Views and lenses");
   const head = ctx.el("div", "compass-vl-head");
-  const titleEl = ctx.el("p", "compass-vl-title", "Views and lenses");
+  const titleEl = ctx.el("p", "compass-vl-title compass-panel-title", "Views and lenses");
   const closeBtn = ctx.button("compass-vl-close", "×", "Close panel");
   head.append(titleEl, closeBtn);
   const viewSec = ctx.el("section", "compass-vl-section");
@@ -11211,23 +11596,112 @@ function createLayoutOptions(ctx) {
   const childrenCache = /* @__PURE__ */ new Map();
   let originalNodes = /* @__PURE__ */ new Map();
   let unfoldedGroupByMember = /* @__PURE__ */ new Map();
-  const groupButton = ctx?.button?.("compass-group", "Group", "Group nodes by type") ?? null;
-  const expandedButton = ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null;
+  const layoutButton = typeof ctx?.iconButton === "function" ? ctx.iconButton("compass-layout-btn", "layout", "Layout options") : ctx?.button?.("compass-layout-btn", "Layout", "Layout options") ?? null;
+  const groupButton = typeof ctx?.iconButton === "function" ? ctx.iconButton("compass-group", "layers", "Group nodes by type") : ctx?.button?.("compass-group", "Group", "Group nodes by type") ?? null;
+  const expandedButton = typeof ctx?.iconButton === "function" ? ctx.iconButton("compass-expanded", "expand-all", "Expanded view") : ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null;
+  let layoutPanel = null;
+  let flipToggleBtn = null;
+  let oneSidedToggleBtn = null;
+  let trackpadToggleBtn = null;
+  let layoutPanelJustOpened = false;
+  function isLayoutPanelOpen() {
+    return Boolean(layoutPanel && !layoutPanel.hidden);
+  }
+  function syncLayoutPanel() {
+    if (layoutButton) layoutButton.setAttribute("aria-expanded", isLayoutPanelOpen() ? "true" : "false");
+    const syncRow = (btn, on) => {
+      if (!btn) return;
+      btn.setAttribute("aria-pressed", on ? "true" : "false");
+      const st = btn.querySelector(".compass-layout-state");
+      if (st) st.textContent = on ? "On" : "Off";
+    };
+    syncRow(flipToggleBtn, flipOn);
+    syncRow(oneSidedToggleBtn, oneSidedOn);
+    syncRow(trackpadToggleBtn, trackpadOn);
+  }
+  function closeLayoutPanel({ restoreFocus = false } = {}) {
+    if (!layoutPanel || layoutPanel.hidden) return;
+    layoutPanel.hidden = true;
+    syncLayoutPanel();
+    if (restoreFocus) layoutButton?.focus?.({ preventScroll: true });
+  }
+  function openLayoutPanel() {
+    if (!layoutPanel || !layoutButton) return;
+    ctx?.hideFloating?.();
+    syncLayoutPanel();
+    const rect = layoutButton.getBoundingClientRect();
+    if (typeof ctx?.placeFloating === "function") {
+      ctx.placeFloating(layoutPanel, rect.left || 16, (rect.bottom || 40) - 2);
+    } else {
+      layoutPanel.hidden = false;
+    }
+    syncLayoutPanel();
+    layoutPanelJustOpened = true;
+    Promise.resolve().then(() => {
+      layoutPanelJustOpened = false;
+    });
+    flipToggleBtn?.focus?.({ preventScroll: true });
+  }
+  function toggleLayoutPanel() {
+    if (isLayoutPanelOpen()) closeLayoutPanel({ restoreFocus: true });
+    else openLayoutPanel();
+  }
   function syncButtons() {
     if (groupButton) groupButton.setAttribute("aria-pressed", groupOn ? "true" : "false");
     if (expandedButton) expandedButton.setAttribute("aria-pressed", expandedOn ? "true" : "false");
+    syncLayoutPanel();
+  }
+  if (layoutButton) {
+    layoutButton.setAttribute("aria-expanded", "false");
+    ctx?.addBarButton?.(layoutButton, "views");
+    ctx?.lifecycle?.event?.(layoutButton, "click", () => toggleLayoutPanel());
+  }
+  if (layoutButton && ctx?.dom?.root && typeof ctx?.el === "function" && typeof ctx?.button === "function") {
+    layoutPanel = ctx.el("div", "compass-layout-panel compass-panel");
+    layoutPanel.hidden = true;
+    layoutPanel.setAttribute("role", "dialog");
+    layoutPanel.setAttribute("aria-label", "Layout options");
+    layoutPanel.append(ctx.el("p", "compass-panel-title", "Layout"));
+    const list = ctx.el("div", "compass-layout-list");
+    const makeRow = (label, handler) => {
+      const row = ctx.button("compass-layout-toggle");
+      row.setAttribute("aria-pressed", "false");
+      row.append(ctx.el("span", "", label), ctx.el("span", "compass-layout-state", "Off"));
+      ctx?.lifecycle?.event?.(row, "click", ctx.guard ? ctx.guard(handler) : handler);
+      list.append(row);
+      return row;
+    };
+    flipToggleBtn = makeRow("Flip East–West", () => toggleFlip());
+    oneSidedToggleBtn = makeRow("One-sided layout", () => toggleOneSided());
+    trackpadToggleBtn = makeRow("Trackpad navigation", () => toggleTrackpad());
+    layoutPanel.append(list);
+    ctx?.lifecycle?.node?.(layoutPanel, ctx.dom.root);
+    ctx?.lifecycle?.event?.(layoutPanel, "keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeLayoutPanel({ restoreFocus: true });
+      }
+    });
+    const doc = globalThis.document ?? ctx.dom.root;
+    ctx?.lifecycle?.event?.(doc, "pointerdown", (event) => {
+      if (!isLayoutPanelOpen() || layoutPanelJustOpened) return;
+      if (layoutPanel.contains(event.target) || layoutButton.contains(event.target)) return;
+      closeLayoutPanel({ restoreFocus: false });
+    });
   }
   if (groupButton) {
     syncButtons();
-    ctx?.addBarButton?.(groupButton);
+    ctx?.addBarButton?.(groupButton, "canvas");
     ctx?.lifecycle?.event?.(groupButton, "click", ctx.guard ? ctx.guard(() => toggleGroup()) : () => toggleGroup());
   }
   if (expandedButton) {
     syncButtons();
-    ctx?.addBarButton?.(expandedButton);
+    ctx?.addBarButton?.(expandedButton, "canvas");
     ctx?.lifecycle?.event?.(expandedButton, "click", ctx.guard ? ctx.guard(() => toggleExpanded()) : () => toggleExpanded());
   }
   ctx?.lifecycle?.add?.(() => {
+    layoutButton?.remove?.();
     groupButton?.remove?.();
     expandedButton?.remove?.();
   });
@@ -11259,11 +11733,17 @@ function createLayoutOptions(ctx) {
     if (uid) unfoldedByCenter.delete(uid);
   }
   function onClose() {
+    closeLayoutPanel({ restoreFocus: false });
     unfoldedByCenter.clear();
     childrenCache.clear();
     originalNodes = /* @__PURE__ */ new Map();
     unfoldedGroupByMember = /* @__PURE__ */ new Map();
     syncRootAttributes(false);
+  }
+  function onEscape() {
+    if (!isLayoutPanelOpen()) return false;
+    closeLayoutPanel({ restoreFocus: true });
+    return true;
   }
   async function persistOption(id, value, { rebuild = false, fit = false } = {}) {
     saving += 1;
@@ -11414,8 +11894,9 @@ function createLayoutOptions(ctx) {
         if (children.length > 0) {
           element.classList.add("compass-node-expanded");
           const subs = ctx.el("div", "compass-subs");
+          const showLabels = ctx?.state?.settings?.labels !== false;
           for (const child of children.slice(0, SUB_CAP)) {
-            const hasAlias = typeof child.alias === "string" && child.alias.length > 0;
+            const hasAlias = showLabels && typeof child.alias === "string" && child.alias.length > 0;
             const label = hasAlias ? child.alias : child.title;
             const row = fillLabel(ctx.el("div", "compass-sub"), label, hasAlias ? null : child.parts);
             row.dataset.uid = child.uid;
@@ -11543,13 +12024,15 @@ function createLayoutOptions(ctx) {
     return true;
   }
   function commands() {
-    return [
+    const out = [
       { id: "layout-group", title: "Toggle grouping by type", hint: "", run: () => toggleGroup() },
       { id: "layout-expanded", title: "Toggle expanded view", hint: "", run: () => toggleExpanded() },
       { id: "layout-flip", title: "Flip East–West", hint: "", run: () => toggleFlip() },
       { id: "layout-one-sided", title: "Toggle one-sided layout", hint: "", run: () => toggleOneSided() },
       { id: "layout-trackpad", title: "Toggle trackpad navigation", hint: "", run: () => toggleTrackpad() }
     ];
+    if (layoutPanel) out.unshift({ id: "layout-open", title: "Layout options", hint: "", run: () => openLayoutPanel() });
+    return out;
   }
   return {
     name: "layout",
@@ -11557,6 +12040,7 @@ function createLayoutOptions(ctx) {
     toggleExpanded,
     onSettings,
     onNavigate,
+    onEscape,
     onClose,
     transformHood,
     layoutOptions,
@@ -11836,8 +12320,8 @@ function createKeys(ctx) {
     pill.setAttribute("aria-live", "polite");
     ctx.lifecycle.node(pill, ctx.dom.stage);
     if (typeof ctx.addBarButton === "function") {
-      helpBarBtn = ctx.button("compass-help-btn", "?", "How Compass works (Alt+?)");
-      ctx.addBarButton(helpBarBtn);
+      helpBarBtn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-help-btn", "help", "How Compass works (Alt+?)") : ctx.button("compass-help-btn", "?", "How Compass works (Alt+?)");
+      ctx.addBarButton(helpBarBtn, "end");
       ctx.lifecycle.event(helpBarBtn, "click", () => {
         if (helpOpen) closeHelp();
         else help();
@@ -11846,12 +12330,12 @@ function createKeys(ctx) {
     }
     helpBackdrop = ctx.el("div", "compass-help-backdrop");
     helpBackdrop.hidden = true;
-    const panel = ctx.el("div", "compass-help");
+    const panel = ctx.el("div", "compass-help compass-panel");
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-modal", "true");
     panel.setAttribute("aria-label", "How Compass works");
     const head = ctx.el("div", "compass-help-head");
-    const title = ctx.el("h2", "compass-help-title", "How Compass works");
+    const title = ctx.el("h2", "compass-help-title compass-panel-title", "How Compass works");
     closeHelpBtn = ctx.button("compass-help-close", "×", "Close guide");
     head.append(title, closeHelpBtn);
     const body = ctx.el("div", "compass-help-body");
@@ -12350,7 +12834,7 @@ function createPalette(ctx) {
   if (ctx?.el && ctx?.button && ctx?.lifecycle && ctx?.dom?.root) {
     backdrop = ctx.el("div", "compass-palette-backdrop");
     backdrop.hidden = true;
-    dialog = ctx.el("div", "compass-palette");
+    dialog = ctx.el("div", "compass-palette compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Command palette");
@@ -12943,14 +13427,27 @@ function createZen(ctx) {
   let full = false;
   let zenBtn = null;
   let fullBtn = null;
+  function stepZoom(factor) {
+    if (typeof ctx?.setCamera !== "function") return;
+    const zoom = ctx.state?.zoom || 1;
+    const panX = ctx.state?.panX || 0;
+    const panY = ctx.state?.panY || 0;
+    const nextZoom = typeof ctx.clamp === "function" ? ctx.clamp(zoom * factor, 0.25, 2.5) : Math.max(0.25, Math.min(2.5, zoom * factor));
+    const scale = nextZoom / zoom;
+    ctx.setCamera({ zoom: nextZoom, panX: panX * scale, panY: panY * scale }, true);
+  }
   if (ctx?.el && ctx?.button && ctx?.lifecycle && ctx?.dom?.stage) {
     const cluster = ctx.el("div", "compass-corner");
+    const zoomOutBtn = ctx.button("compass-corner-btn compass-corner-zoom-out", "−", "Zoom out");
+    const zoomInBtn = ctx.button("compass-corner-btn compass-corner-zoom-in", "+", "Zoom in");
     const fitBtn = ctx.button("compass-corner-btn compass-corner-fit", "Fit", "Fit to screen");
+    const sep = ctx.el("span", "compass-corner-sep");
+    sep.setAttribute("aria-hidden", "true");
     zenBtn = ctx.button("compass-corner-btn compass-corner-zen", "Zen", "Toggle Zen mode");
     zenBtn.setAttribute("aria-pressed", "false");
     fullBtn = ctx.button("compass-corner-btn compass-corner-full", "Full", "Toggle fullscreen");
     fullBtn.setAttribute("aria-pressed", "false");
-    cluster.append(fitBtn, zenBtn, fullBtn);
+    cluster.append(zoomOutBtn, zoomInBtn, fitBtn, sep, zenBtn, fullBtn);
     ctx.lifecycle.node(cluster, ctx.dom.stage);
     ctx.lifecycle.event(cluster, "pointerdown", (event) => {
       event.stopPropagation();
@@ -12960,6 +13457,12 @@ function createZen(ctx) {
     });
     ctx.lifecycle.event(cluster, "dblclick", (event) => {
       event.stopPropagation();
+    });
+    ctx.lifecycle.event(zoomOutBtn, "click", () => {
+      stepZoom(1 / 1.2);
+    });
+    ctx.lifecycle.event(zoomInBtn, "click", () => {
+      stepZoom(1.2);
     });
     ctx.lifecycle.event(fitBtn, "click", () => {
       ctx?.fit?.(true);
@@ -14047,12 +14550,12 @@ function createExport(ctx) {
     prepareDialog("outline");
     let labelsMode = "visible";
     let currentMarkdown = "";
-    const dialog = el2("div", "compass-export-dialog compass-export-dialog-outline");
+    const dialog = el2("div", "compass-export-dialog compass-export-dialog-outline compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Export outline as Markdown");
     const head = el2("div", "compass-export-head");
-    head.append(el2("h2", "compass-export-title", "Export outline as Markdown"));
+    head.append(el2("h2", "compass-export-title compass-panel-title", "Export outline as Markdown"));
     const controls = el2("div", "compass-export-controls");
     const labelGroup = el2("div", "compass-export-group");
     labelGroup.append(el2("span", "compass-export-group-label", "Labels"));
@@ -14085,8 +14588,8 @@ function createExport(ctx) {
     preview.setAttribute("aria-label", "Markdown preview");
     const warningsEl = el2("ul", "compass-export-warnings");
     warningsEl.hidden = true;
-    const actions = el2("div", "compass-export-actions");
-    const copyBtn = button2("compass-export-primary compass-export-copy-md", "Copy Markdown");
+    const actions = el2("div", "compass-export-actions compass-panel-actions");
+    const copyBtn = button2("compass-export-primary compass-btn-primary compass-export-copy-md", "Copy Markdown");
     const saveBtn = button2("compass-export-save-md", "Save .md");
     const closeBtn = button2("compass-export-close", "Close");
     copyBtn.addEventListener("click", ctx.guard(async () => {
@@ -14321,12 +14824,12 @@ function createExport(ctx) {
     let transparent = false;
     let currentBlob = null;
     let lastPlanWarnings = [];
-    const dialog = el2("div", "compass-export-dialog compass-export-dialog-image");
+    const dialog = el2("div", "compass-export-dialog compass-export-dialog-image compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Export image");
     const head = el2("div", "compass-export-head");
-    head.append(el2("h2", "compass-export-title", "Export image"));
+    head.append(el2("h2", "compass-export-title compass-panel-title", "Export image"));
     const metaEl = el2("span", "compass-export-meta", "");
     head.append(metaEl);
     const controls = el2("div", "compass-export-controls");
@@ -14382,8 +14885,8 @@ function createExport(ctx) {
     frameEl.append(previewImg);
     const warningsEl = el2("ul", "compass-export-warnings");
     warningsEl.hidden = true;
-    const actions = el2("div", "compass-export-actions");
-    const copyBtn = button2("compass-export-primary compass-export-copy-png", "Copy PNG");
+    const actions = el2("div", "compass-export-actions compass-panel-actions");
+    const copyBtn = button2("compass-export-primary compass-btn-primary compass-export-copy-png", "Copy PNG");
     const saveBtn = button2("compass-export-save-png", "Save PNG");
     const closeBtn = button2("compass-export-close", "Close");
     copyBtn.disabled = true;
@@ -14763,18 +15266,18 @@ function createEdit(ctx) {
     if (backdrop || !ctx?.dom?.root || typeof ctx.el !== "function") return backdrop;
     backdrop = ctx.el("div", "compass-edit-backdrop");
     backdrop.hidden = true;
-    const dialog = ctx.el("div", "compass-edit-dialog");
+    const dialog = ctx.el("div", "compass-edit-dialog compass-panel");
     dialog.setAttribute("role", "alertdialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-labelledby", "compass-edit-title");
     dialog.setAttribute("aria-describedby", "compass-edit-body");
-    titleEl = ctx.el("h2", "compass-edit-title");
+    titleEl = ctx.el("h2", "compass-edit-title compass-panel-title");
     titleEl.id = "compass-edit-title";
     bodyEl = ctx.el("div", "compass-edit-body");
     bodyEl.id = "compass-edit-body";
-    const actions = ctx.el("div", "compass-edit-actions");
+    const actions = ctx.el("div", "compass-edit-actions compass-panel-actions");
     cancelBtn = ctx.button("compass-edit-cancel", "Cancel");
-    confirmBtn = ctx.button("compass-edit-confirm", "Unlink");
+    confirmBtn = ctx.button("compass-edit-confirm compass-btn-primary", "Unlink");
     actions.append(cancelBtn, confirmBtn);
     dialog.append(titleEl, bodyEl, actions);
     backdrop.append(dialog);
@@ -15746,14 +16249,14 @@ function createBoards(ctx) {
     });
     let drawArrows = full;
     returnFocus = globalThis.document?.activeElement ?? null;
-    const dialog = el2("div", "compass-board-dialog");
+    const dialog = el2("div", "compass-board-dialog compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Send map to board");
     const summary = el2("p", "compass-board-summary");
     dialog.append(summary);
     const refused3 = !full && plan.cards.length > BASIC_LIMIT;
-    const sendBtn = button2("compass-board-send", "Send");
+    const sendBtn = button2("compass-board-send compass-btn-primary", "Send");
     const cancelBtn = button2("compass-board-cancel", "Cancel");
     sendBtn.disabled = refused3 || plan.cards.length === 0;
     function paintSummary() {
@@ -15773,7 +16276,7 @@ function createBoards(ctx) {
       });
     }
     paintSummary();
-    const actions = el2("div", "compass-board-actions");
+    const actions = el2("div", "compass-board-actions compass-panel-actions");
     actions.append(cancelBtn, sendBtn);
     dialog.append(actions);
     cancelBtn.addEventListener("click", () => closeDialog());
@@ -16247,11 +16750,11 @@ function createDrawings(ctx) {
     if (backdrop) return;
     backdrop = ctx.el("div", "compass-draw-backdrop");
     backdrop.hidden = true;
-    dialogEl = ctx.el("div", "compass-draw-dialog");
+    dialogEl = ctx.el("div", "compass-draw-dialog compass-panel");
     dialogEl.setAttribute("role", "dialog");
     dialogEl.setAttribute("aria-modal", "true");
     dialogEl.setAttribute("aria-labelledby", "compass-draw-title");
-    const title = ctx.el("h2", "compass-draw-title", "Draw this map");
+    const title = ctx.el("h2", "compass-draw-title compass-panel-title", "Draw this map");
     title.id = "compass-draw-title";
     summaryEl = ctx.el("p", "compass-draw-summary");
     cutEl = ctx.el("p", "compass-draw-cut");
@@ -16269,9 +16772,9 @@ function createDrawings(ctx) {
       "Boxes become [[links]] you can Cmd-click, and the drawing shows up as related on those pages."
     );
     hint.id = "compass-draw-hint";
-    const actions = ctx.el("div", "compass-draw-actions");
+    const actions = ctx.el("div", "compass-draw-actions compass-panel-actions");
     cancelBtn = ctx.button("compass-draw-cancel", "Cancel");
-    goBtn = ctx.button("compass-draw-go", "Draw");
+    goBtn = ctx.button("compass-draw-go compass-btn-primary", "Draw");
     actions.append(cancelBtn, goBtn);
     dialogEl.append(title, summaryEl, cutEl, label, hint, actions);
     backdrop.append(dialogEl);
@@ -16631,6 +17134,18 @@ function createDrop(ctx) {
 }
 
 // src/view/features/more.js
+var FOLDED_COMMAND_IDS = Object.freeze([
+  "lenses-open",
+  "layout-open",
+  "labels",
+  "sidecar",
+  "pin",
+  "outline",
+  "layout-group",
+  "layout-expanded",
+  "trail-open",
+  "keys-help"
+]);
 var MORE_COMMAND_IDS = Object.freeze([
   "fit",
   "refresh",
@@ -16662,10 +17177,10 @@ function createMore(ctx) {
     };
   }
   const { button: button2, lifecycle, dom } = ctx;
-  const moreBtn = button2("compass-more", "More", "More actions");
+  const moreBtn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-more", "more", "More actions") : button2("compass-more", "More", "More actions");
   moreBtn.setAttribute("aria-haspopup", "menu");
   moreBtn.setAttribute("aria-expanded", "false");
-  ctx.addBarButton(moreBtn);
+  ctx.addBarButton(moreBtn, "end");
   let firstItem = null;
   let closedOnPointerDown = false;
   function isOpen() {
@@ -16697,7 +17212,9 @@ function createMore(ctx) {
       if (typeof cmd.run !== "function") continue;
       if (!byId.has(cmd.id)) byId.set(cmd.id, cmd);
     }
-    for (const id of MORE_COMMAND_IDS) {
+    const isNarrow = Boolean(dom.root.classList?.contains?.("compass-narrow"));
+    const order = isNarrow ? [.../* @__PURE__ */ new Set([...FOLDED_COMMAND_IDS, ...MORE_COMMAND_IDS])] : MORE_COMMAND_IDS;
+    for (const id of order) {
       const cmd = byId.get(id);
       if (!cmd) continue;
       const item = ctx.menuItem(cmd.title, cmd.run);
@@ -16815,7 +17332,7 @@ var FEATURES = Object.freeze([
 ]);
 
 // src/view/hover-dim.js
-var MARKS = ["compass-node-hot", "compass-node-dim", "compass-edge-hot", "compass-edge-dim"];
+var MARKS = ["compass-node-hot", "compass-node-dim", "compass-edge-hot", "compass-edge-dim", "compass-edge-reveal"];
 function visit(root, selector, apply) {
   for (const element of root?.querySelectorAll?.(selector) ?? []) apply(element);
 }
@@ -16829,13 +17346,31 @@ function hasSubUid(element, uid) {
   }
   return false;
 }
-function markHover(root, node) {
+function shouldDim(mode = "always", altKey = false) {
+  if (mode === "never") return false;
+  if (mode === "alt") return Boolean(altKey);
+  return true;
+}
+function markHover(root, node, options = {}) {
   const uid = node?.dataset?.uid;
   const center = Boolean(node?.classList?.contains?.("compass-node-center"));
+  const mode = options?.mode ?? "always";
+  const altKey = Boolean(options?.altKey);
   if (!uid || center) {
     root?.classList.toggle("compass-dimming", false);
     visit(root, ".compass-node", clearElement);
     visit(root, ".compass-edge", clearElement);
+    return;
+  }
+  if (!shouldDim(mode, altKey)) {
+    root?.classList.toggle("compass-dimming", false);
+    visit(root, ".compass-node", clearElement);
+    visit(root, ".compass-edge", (element) => {
+      const d = element.dataset;
+      const connected = d?.uid === uid || d?.source === uid || d?.target === uid;
+      clearElement(element);
+      if (connected) element.classList.toggle("compass-edge-reveal", true);
+    });
     return;
   }
   const litUids = /* @__PURE__ */ new Set([uid]);
@@ -16862,6 +17397,7 @@ function markHover(root, node) {
   visit(root, ".compass-edge", (element) => {
     const d = element.dataset;
     const hot = d?.uid === uid || d?.source === uid || d?.target === uid;
+    element.classList.toggle("compass-edge-reveal", false);
     element.classList.toggle("compass-edge-hot", hot);
     element.classList.toggle("compass-edge-dim", !hot);
   });
@@ -17021,6 +17557,31 @@ function button(className, text, label) {
   }
   return node;
 }
+function iconSpan(name, extraClass = "") {
+  const span = el("span", `bp3-icon bp3-icon-${name}${extraClass ? ` ${extraClass}` : ""}`);
+  span.setAttribute("aria-hidden", "true");
+  return span;
+}
+function iconButton(className, iconName, label) {
+  const node = button(className, "", label);
+  node.append(iconSpan(iconName));
+  return node;
+}
+function applyHue(element, hue) {
+  if (!element) return;
+  if (hue) {
+    element.classList.add("compass-hued");
+    element.dataset.hue = hue;
+  } else {
+    element.classList.remove("compass-hued");
+    delete element.dataset.hue;
+  }
+}
+function barSep(foldable = false) {
+  const sep = el("span", foldable ? "compass-bar-sep compass-bar-foldable" : "compass-bar-sep");
+  sep.setAttribute("aria-hidden", "true");
+  return sep;
+}
 function svg(tag, className) {
   const node = document.createElementNS(SVG_NS, tag);
   if (className) node.setAttribute("class", className);
@@ -17123,28 +17684,55 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   root.setAttribute("role", "dialog");
   root.setAttribute("aria-label", "Compass");
   const bar = el("div", "compass-bar");
-  const backButton = button("compass-back", "Back", "Back (Alt+Left)");
-  const forwardButton = button("compass-forward", "Forward", "Forward (Alt+Right)");
+  const backButton = iconButton("compass-back", "arrow-left", "Back (Alt+Left)");
+  const forwardButton = iconButton("compass-forward", "arrow-right", "Forward (Alt+Right)");
   const find = el("div", "compass-find");
   const searchInput = el("input", "compass-search");
   searchInput.type = "search";
   searchInput.autocomplete = "off";
   searchInput.placeholder = "Find a page";
   searchInput.setAttribute("aria-label", "Find a page");
-  const results = el("div", "compass-results");
+  const results = el("div", "compass-results compass-panel");
   results.hidden = true;
   results.setAttribute("role", "listbox");
   find.append(searchInput, results);
-  const pinButton = button("compass-pin", "Pin", "Pin the center");
-  const outlineButton = button("compass-outline", "Outline", "Expand the center into its blocks");
+  const viewSeg = el("div", "compass-view-seg");
+  viewSeg.setAttribute("role", "group");
+  viewSeg.setAttribute("aria-label", "Canvas view");
+  const viewSegButtons = /* @__PURE__ */ new Map();
+  for (const [viewId, viewLabel] of [["compass", "Compass"], ["mindmap", "Mind Map"], ["facets", "Facets"]]) {
+    const segBtn = button("compass-view-seg-btn", viewLabel);
+    segBtn.dataset.view = viewId;
+    segBtn.setAttribute("aria-pressed", viewId === "compass" ? "true" : "false");
+    viewSegButtons.set(viewId, segBtn);
+    viewSeg.append(segBtn);
+  }
+  const sepViews = barSep(true);
+  const sepDisplay = barSep(true);
+  const labelsButton = iconButton("compass-labels compass-bar-foldable", "label", "Show Name:: labels");
+  labelsButton.setAttribute("aria-pressed", "true");
+  const sidecarButton = iconButton("compass-sidecar compass-bar-foldable", "column-layout", "Keep center open in right sidebar");
+  sidecarButton.setAttribute("aria-pressed", "true");
+  const sepCanvas = barSep(true);
+  const pinButton = iconButton("compass-pin compass-bar-foldable", "pin", "Pin the center");
+  pinButton.setAttribute("aria-pressed", "false");
+  const outlineButton = iconButton("compass-outline compass-bar-foldable", "list", "Expand the center into its blocks");
   outlineButton.setAttribute("aria-pressed", "false");
   const status = el("span", "compass-status");
   status.setAttribute("role", "status");
-  const closeButton = button("compass-close", "Close", "Close (Esc)");
+  const closeButton = iconButton("compass-close", "cross", "Close (Esc)");
   bar.append(
     backButton,
     forwardButton,
+    barSep(false),
     find,
+    barSep(false),
+    viewSeg,
+    sepViews,
+    sepDisplay,
+    labelsButton,
+    sidecarButton,
+    sepCanvas,
     pinButton,
     outlineButton,
     status,
@@ -17172,7 +17760,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   const zoneAdds = {};
   for (const side of ["north", "south", "west", "east"]) {
-    const add = button(`compass-zone-add compass-zone-add-${side}`, "+", ZONE_ADD_LABEL[side]);
+    const add = iconButton(`compass-zone-add compass-zone-add-${side}`, "plus", ZONE_ADD_LABEL[side]);
     add.dataset.zone = side;
     zoneAdds[side] = add;
     stage.append(add);
@@ -17185,22 +17773,25 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     stage.append(label);
   }
   stage.prepend(world);
-  const menu = el("div", "compass-menu");
+  const menu = el("div", "compass-menu compass-panel");
   menu.hidden = true;
   menu.setAttribute("role", "menu");
-  const details = el("div", "compass-details");
+  const details = el("div", "compass-details compass-panel");
   details.hidden = true;
+  const edgeTip = el("div", "compass-edge-tip");
+  edgeTip.hidden = true;
+  edgeTip.setAttribute("role", "tooltip");
   const ghost = el("div", "compass-ghost");
   ghost.hidden = true;
   const hover = el("div", "compass-hover");
   hover.hidden = true;
-  const related = el("div", "compass-related");
+  const related = el("div", "compass-related compass-panel");
   related.hidden = true;
-  const zonePopEl = el("div", "compass-zone-pop");
+  const zonePopEl = el("div", "compass-zone-pop compass-panel");
   zonePopEl.hidden = true;
   zonePopEl.setAttribute("role", "dialog");
   zonePopEl.setAttribute("aria-label", "Add a related page");
-  const zoneTitle = el("div", "compass-zone-title");
+  const zoneTitle = el("div", "compass-zone-title compass-panel-title");
   const zoneSub = el("div", "compass-zone-sub");
   const zoneInput = el("input", "compass-zone-input");
   zoneInput.type = "search";
@@ -17210,7 +17801,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   const zoneResults = el("div", "compass-zone-results");
   zoneResults.setAttribute("role", "listbox");
   zonePopEl.append(zoneTitle, zoneSub, zoneInput, zoneResults);
-  root.append(bar, pinRow, urls, stage, menu, details, ghost, hover, related, zonePopEl);
+  root.append(bar, pinRow, urls, stage, menu, details, edgeTip, ghost, hover, related, zonePopEl);
   const features = createFeatures();
   const nodeEls = /* @__PURE__ */ new Map();
   const chipEls = /* @__PURE__ */ new Map();
@@ -17258,6 +17849,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let hoverUid = null;
   let hoverUrl = null;
   let hoverNode = null;
+  let hoverEdge = null;
   let hoverX = 0;
   let hoverY = 0;
   let lens = { pages: true, blocks: true, drawings: true, regions: true, keyword: "" };
@@ -17347,8 +17939,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function clampZonePop() {
     if (zoneAnchor && !zonePopEl.hidden) placeFloating(zonePopEl, zoneAnchor.x, zoneAnchor.y);
   }
+  function syncNarrow() {
+    if (root.hidden || typeof root.getBoundingClientRect !== "function") return;
+    const width = Math.round(root.getBoundingClientRect().width);
+    root.classList.toggle("compass-narrow", width > 0 && width < 720);
+  }
   function refitIfResized() {
     if (root.hidden || !geometry || typeof stage.getBoundingClientRect !== "function") return;
+    syncNarrow();
     const rect = stage.getBoundingClientRect();
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
@@ -17371,6 +17969,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       lastInset = inset;
       root.style.right = `${inset}px`;
     }
+    syncNarrow();
     refitIfResized();
     clampZonePop();
   }
@@ -17463,8 +18062,22 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (next) settings = next;
     features.each("onSettings", settings);
   }
-  function addBarButton(element) {
+  function addBarButton(element, slot = "") {
     if (!element) return element;
+    const cls = element.classList;
+    const resolvedSlot = slot || (cls?.contains("compass-vl-btn") || cls?.contains("compass-layout-btn") ? "views" : cls?.contains("compass-group") || cls?.contains("compass-expanded") || cls?.contains("compass-trail-btn") ? "canvas" : cls?.contains("compass-help-btn") || cls?.contains("compass-more") ? "end" : "");
+    if (resolvedSlot === "views") {
+      cls?.add("compass-bar-foldable");
+      return bar.insertBefore(element, sepDisplay);
+    }
+    if (resolvedSlot === "canvas") {
+      cls?.add("compass-bar-foldable");
+      return bar.insertBefore(element, status);
+    }
+    if (resolvedSlot === "end") {
+      if (cls?.contains("compass-help-btn")) cls.add("compass-bar-foldable");
+      return bar.insertBefore(element, closeButton);
+    }
     return bar.insertBefore(element, status);
   }
   async function toggleCrossLinks() {
@@ -17493,6 +18106,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       { id: "pin", title: "Pin or unpin the center", hint: "", run: () => togglePin() },
       { id: "outline", title: "Toggle outline", hint: "", run: () => toggleOutline() },
       { id: "close", title: "Close Compass", hint: "Esc", run: () => close() },
+      { id: "labels", title: settings?.labels !== false ? "✓ Node labels" : "Node labels", hint: "", run: () => toggleLabels() },
+      { id: "sidecar", title: settings?.sidecar !== false ? "✓ Sidecar" : "Sidecar", hint: "", run: () => toggleSidecar() },
       {
         id: "linked",
         title: "Show linked window",
@@ -17641,10 +18256,27 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function updateButtons() {
     backButton.disabled = back.length === 0;
     forwardButton.disabled = forward.length === 0;
+    const activeView = features.get("views")?.current?.()?.view || settings?.view || "compass";
+    for (const [viewId, segBtn] of viewSegButtons) {
+      segBtn.setAttribute("aria-pressed", viewId === activeView ? "true" : "false");
+    }
+    const labelsOn = settings?.labels !== false;
+    labelsButton.setAttribute("aria-pressed", labelsOn ? "true" : "false");
+    labelsButton.title = labelsOn ? "Showing Name:: labels (click for page titles)" : "Showing page titles (click for Name:: labels)";
+    labelsButton.setAttribute("aria-label", labelsButton.title);
+    const sidecarOn = settings?.sidecar !== false;
+    sidecarButton.setAttribute("aria-pressed", sidecarOn ? "true" : "false");
+    sidecarButton.title = sidecarOn ? "Sidecar on (keep center in right sidebar)" : "Sidecar off";
+    sidecarButton.setAttribute("aria-label", sidecarButton.title);
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === current);
-    pinButton.textContent = pinned ? "Unpin" : "Pin";
+    const pinLabel = pinned ? "Unpin the center" : "Pin the center";
+    pinButton.title = pinLabel;
+    pinButton.setAttribute("aria-label", pinLabel);
     pinButton.setAttribute("aria-pressed", pinned ? "true" : "false");
-    outlineButton.setAttribute("aria-pressed", settings?.outline ? "true" : "false");
+    const outlineOn = Boolean(settings?.outline);
+    outlineButton.setAttribute("aria-pressed", outlineOn ? "true" : "false");
+    const centerOutline = world.querySelector(".compass-center-outline");
+    if (centerOutline) centerOutline.setAttribute("aria-pressed", outlineOn ? "true" : "false");
   }
   function reveal(openInfo = {}) {
     if (!root.hidden) return;
@@ -17700,6 +18332,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     pointer = null;
     hideFloating();
     clearHover();
+    hideEdgeTip();
     markHover(root, null);
     hoverNode = null;
     endDrag();
@@ -17808,52 +18441,113 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (target) focusUid(target);
     else setStatus("Put the cursor in a block first.");
   }
+  function centerTypeFromSnapshot() {
+    const target = String(settings?.typeAttribute || "Type").trim().toLowerCase();
+    if (!target) return "";
+    for (const harc of snapshot?.out ?? []) {
+      if (String(harc?.attribute ?? "").trim().toLowerCase() !== target) continue;
+      for (const val of harc?.values ?? []) {
+        const text = typeof val?.title === "string" ? val.title.trim() : typeof val?.text === "string" ? val.text.trim() : "";
+        if (text) return text;
+      }
+    }
+    for (const badge of hood?.center?.badges ?? []) {
+      if (String(badge?.attribute ?? "").trim().toLowerCase() === target && badge?.text) {
+        return String(badge.text).trim();
+      }
+    }
+    return "";
+  }
+  function typeInfo(node, factMap = null) {
+    if (!node || typeof node !== "object") return { icon: "document", hue: null, type: "" };
+    let type = typeof node.type === "string" && node.type ? node.type : factMap?.get?.(node.uid)?.type ?? "";
+    if (!type && node.uid && node.uid === hood?.center?.uid) {
+      type = centerTypeFromSnapshot();
+    }
+    const enriched = type ? { ...node, type } : node;
+    return {
+      icon: iconFor(enriched, settings),
+      hue: hueFor(enriched, settings),
+      type
+    };
+  }
+  function centerTypeName(center, info) {
+    if (info.type) return info.type;
+    if (center?.kind === "block") return "Block";
+    const period = periodicKind(center, settings);
+    if (period === "day") return "Daily note";
+    if (period === "week") return "Week";
+    if (period === "month") return "Month";
+    if (period === "year") return "Year";
+    return "Page";
+  }
   function nodeClass(node, isCenter) {
     const parts = ["compass-node"];
     if (isCenter) parts.push("compass-node-center");
     if (!isCenter && node?.writable) parts.push("compass-writable");
     return parts.join(" ");
   }
-  function renderCenterContent(element, box) {
+  function renderCenterContent(element, box, factMap = null) {
     element.replaceChildren();
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
+    const info = typeInfo(hood.center, factMap);
     const head = el("div", "compass-center-head");
-    const kind = el("span", "compass-kind", hood.center.kind === "block" ? "Block" : "Page");
+    const chip = el("span", "compass-type-chip");
+    applyHue(chip, info.hue);
+    chip.append(iconSpan(info.icon, "compass-type-icon"), el("span", "compass-type-name", centerTypeName(hood.center, info)));
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
-    head.append(kind, title);
+    head.append(chip, title);
     element.append(head);
+    const actions = el("div", "compass-center-actions");
+    const peekFeature = features.get("peek");
+    const peekBtn = iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+    peekBtn.hidden = !peekFeature;
+    peekBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      features.get("peek")?.open?.(hood.center);
+    });
+    const outlineBtn = iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+    outlineBtn.setAttribute("aria-pressed", settings?.outline ? "true" : "false");
+    outlineBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void toggleOutline();
+    });
+    actions.append(peekBtn, outlineBtn);
+    element.append(actions);
     if (hood.center.badges.length) {
       const badges = el("div", "compass-badges");
       for (const badge of hood.center.badges) {
-        const chip = el("span", "compass-badge");
+        const chip2 = el("span", "compass-badge");
         const plain = `${badge.attribute}: ${badge.text}`;
         if (badge.parts) {
-          fillLabel(chip, plain, [{ text: `${badge.attribute}: ` }, ...badge.parts]);
+          fillLabel(chip2, plain, [{ text: `${badge.attribute}: ` }, ...badge.parts]);
         } else {
-          chip.textContent = plain;
+          chip2.textContent = plain;
         }
-        chip.title = plain;
-        badges.append(chip);
+        chip2.title = plain;
+        badges.append(chip2);
       }
       element.append(badges);
     }
     const top = box.y - box.h / 2;
     const open = rowsFor(current);
     for (const row of geometry.rows) {
-      const info = hood.outline.find((item) => item.uid === row.uid);
+      const info2 = hood.outline.find((item) => item.uid === row.uid);
       const line = el("div", "compass-row");
       line.dataset.uid = row.uid;
       line.style.top = `${row.y - row.h / 2 - top}px`;
       line.style.paddingLeft = `${4 + row.depth * 14}px`;
-      if (info?.childCount) {
+      if (info2?.childCount) {
         const caret = button("compass-caret", open.has(row.uid) ? "−" : "+", open.has(row.uid) ? "Fold" : "Unfold");
         caret.dataset.uid = row.uid;
         line.append(caret);
       } else {
         line.append(el("span", "compass-caret-space"));
       }
-      line.append(fillLabel(el("span", "compass-row-text"), info?.text ?? "", info?.parts));
-      line.title = info?.text ?? "";
+      line.append(fillLabel(el("span", "compass-row-text"), info2?.text ?? "", info2?.parts));
+      line.title = info2?.text ?? "";
       element.append(line);
     }
     if (geometry.more) {
@@ -18096,7 +18790,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       label.classList.toggle("compass-zone-count-empty", total === 0);
       if (total === 0) label.textContent = name;
       else if (shown === total) label.textContent = `${name} ${total}`;
-      else label.textContent = `${name} ${shown}/${total}`;
+      else label.textContent = `${name} ${shown} of ${total}`;
     }
   }
   function outlineStrings(nodes, out) {
@@ -18185,8 +18879,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const found = rankTitles(titleCache, trimmed, 20);
       const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
       const canLink = linkableTitle(trimmed);
+      const rowNodes = found.map((row) => ({ uid: row.uid, kind: "page", title: row.title }));
+      const rowFacts = facts(rowNodes);
       for (const row of found) {
-        const item = button("compass-result", row.title);
+        const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+        const item = button("compass-result");
+        const ic = iconSpan(info.icon, "compass-type-icon");
+        applyHue(ic, info.hue);
+        item.append(ic, el("span", "compass-result-title", row.title));
         item.tabIndex = -1;
         item.dataset.action = "page";
         item.dataset.uid = row.uid;
@@ -18542,6 +19242,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       nodeEls.delete(uid);
       dropThumb(uid);
     }
+    const factMap = facts(hood.nodes);
+    const showLabels = settings?.labels !== false;
     const entering = [];
     const place = (uid, box, isCenter, node) => {
       let element = nodeEls.get(uid);
@@ -18562,15 +19264,20 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.dataset.style = isCenter ? "center" : node.style;
       element.dataset.kind = isCenter ? hood.center.kind : node.kind;
       if (isCenter) {
-        renderCenterContent(element, box);
+        applyHue(element, null);
+        renderCenterContent(element, box, factMap);
         element.setAttribute("aria-label", `Center: ${hood.center.title}`);
         element.title = hood.center.title;
       } else {
-        const hasAlias = typeof node.alias === "string" && node.alias.length > 0;
+        const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
         const visible = hasAlias ? node.alias : node.title;
-        element.replaceChildren(fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts));
+        const info = typeInfo(node, factMap);
+        applyHue(element, info.hue);
+        const iconEl = iconSpan(info.icon, "compass-node-icon");
+        const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
+        element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {
-          const start = button("compass-start", "Start writing");
+          const start = iconButton("compass-start", "edit", "Start writing");
           start.dataset.uid = node.uid;
           element.append(start);
         }
@@ -18616,7 +19323,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.classList.toggle("compass-fade", hidden.has(node.uid));
       const empty2 = emptyNode(node);
       element.classList.toggle("compass-empty-page", empty2);
-      if (empty2) element.title = "Empty page";
+      if (empty2) element.title = `${node.title} — Empty page`;
     }
     renderZoneCounts(hidden);
     renderUrls();
@@ -18757,27 +19464,89 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       edgeLayer.append(group);
     }
   }
+  function boxesOverlap3(a, b, padX = 6, padY = 4) {
+    return a.left < b.right + padX && a.right + padX > b.left && a.top < b.bottom + padY && a.bottom + padY > b.top;
+  }
   function renderEdges(boxes) {
     edgeLayer.replaceChildren();
+    hideEdgeTip();
     const rowBoxes = new Map(geometry.rows.map((row) => [row.uid, row]));
+    const placedLabels = [];
+    const nodeRects = [];
+    if (geometry?.center) {
+      const cx = geometry.center.x ?? 0;
+      const cy = geometry.center.y ?? 0;
+      nodeRects.push({
+        left: cx - geometry.center.w / 2,
+        right: cx + geometry.center.w / 2,
+        top: cy - geometry.center.h / 2,
+        bottom: cy + geometry.center.h / 2
+      });
+    }
+    for (const box of boxes.values()) {
+      nodeRects.push({
+        left: box.x - box.w / 2,
+        right: box.x + box.w / 2,
+        top: box.y - box.h / 2,
+        bottom: box.y + box.h / 2
+      });
+    }
     const draw = (node, shape, label, sourceUid = "") => {
       const group = svg("g", "compass-edge");
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
+      group.dataset.side = edgeSideFor(node);
+      const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
+      if (tip) group.dataset.tip = tip;
       if (sourceUid) group.dataset.source = sourceUid;
       const hit = svg("path", "compass-edge-hit");
       hit.setAttribute("d", shape.d);
       const line = svg("path", "compass-edge-line");
       line.setAttribute("d", shape.d);
       group.append(hit, line);
+      let labelEl = null;
+      let shownLabel = "";
       if (label) {
-        const text = svg("text", "compass-edge-label");
-        text.setAttribute("x", String(shape.mid[0]));
-        text.setAttribute("y", String(shape.mid[1] - 4));
-        text.textContent = label.length > 48 ? `${label.slice(0, 47)}…` : label;
-        group.append(text);
+        shownLabel = label.length > 48 ? `${label.slice(0, 47)}…` : label;
+        labelEl = svg("text", "compass-edge-label");
+        labelEl.setAttribute("x", String(shape.mid[0]));
+        labelEl.setAttribute("y", String(shape.mid[1] - 4));
+        labelEl.textContent = shownLabel;
+        group.append(labelEl);
       }
       edgeLayer.append(group);
+      if (labelEl) {
+        let bbox = null;
+        if (typeof labelEl.getBBox === "function") {
+          try {
+            const b = labelEl.getBBox();
+            if (b && b.width > 0 && b.height > 0) {
+              bbox = { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+            }
+          } catch {
+            bbox = null;
+          }
+        }
+        if (!bbox) {
+          const estW = Math.max(24, shownLabel.length * 6.4 + 6);
+          const estH = 15;
+          bbox = {
+            left: shape.mid[0] - estW / 2,
+            right: shape.mid[0] + estW / 2,
+            top: shape.mid[1] - 4 - estH,
+            bottom: shape.mid[1] - 4
+          };
+        }
+        const overlapsNode = nodeRects.some((rect) => boxesOverlap3(rect, bbox, 4, 3));
+        const overlapsLabel = !overlapsNode && placedLabels.some((prev) => boxesOverlap3(prev, bbox, 6, 4));
+        if (overlapsNode) {
+          labelEl.classList.add("compass-edge-label-covered");
+        } else if (overlapsLabel) {
+          labelEl.classList.add("compass-edge-label-hidden");
+        } else {
+          placedLabels.push(bbox);
+        }
+      }
     };
     drawCardLinks(boxes);
     for (const node of hood.nodes) {
@@ -18805,10 +19574,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function renderPins() {
     const pins = settings?.pins ?? [];
     pinRow.replaceChildren();
+    const pinFacts = facts(pins.map((pin) => ({ uid: pin.uid, kind: "page", title: pin.title })));
     for (const pin of pins) {
       const chip = el("span", "compass-pin-chip");
-      const jump2 = button("compass-pin-jump", pin.title);
+      const info = typeInfo({ uid: pin.uid, kind: "page", title: pin.title }, pinFacts);
+      const jump2 = button("compass-pin-jump");
       jump2.dataset.uid = pin.uid;
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      jump2.append(ic, el("span", "compass-pin-jump-title", pin.title));
       const remove = button("compass-pin-remove", "×", `Unpin ${pin.title}`);
       remove.dataset.uid = pin.uid;
       chip.append(jump2, remove);
@@ -18838,11 +19612,62 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     await writeSetting(extensionAPI, SETTING_IDS.outline, settings.outline);
     render();
   }
+  async function toggleLabels() {
+    if (!settings) settings = readSettings();
+    if (!settings) return;
+    settings.labels = settings.labels === false;
+    await writeSetting(extensionAPI, SETTING_IDS.labels, settings.labels);
+    render();
+  }
+  async function toggleSidecar() {
+    if (!settings) settings = readSettings();
+    if (!settings) return;
+    settings.sidecar = settings.sidecar === false;
+    await writeSetting(extensionAPI, SETTING_IDS.sidecar, settings.sidecar);
+    updateButtons();
+    if (current && !root.hidden) {
+      try {
+        if (settings.sidecar) await host.syncSidecar(current, true);
+        else host.releaseSidecar();
+      } catch (error) {
+        console.error("[compass] sidecar", error);
+      }
+      placeFrame();
+    }
+  }
+  function hideEdgeTip() {
+    if (hoverEdge) {
+      hoverEdge.classList.remove("compass-edge-hovered");
+      hoverEdge = null;
+    }
+    edgeTip.hidden = true;
+    edgeTip.textContent = "";
+  }
+  function showEdgeTip(edgeEl, clientX, clientY) {
+    const tip = edgeEl?.dataset?.tip;
+    if (!tip) {
+      hideEdgeTip();
+      return;
+    }
+    if (hoverEdge && hoverEdge !== edgeEl) hoverEdge.classList.remove("compass-edge-hovered");
+    hoverEdge = edgeEl;
+    edgeEl.classList.add("compass-edge-hovered");
+    edgeTip.textContent = tip;
+    const rect = root.getBoundingClientRect();
+    edgeTip.hidden = false;
+    const width = edgeTip.offsetWidth || 200;
+    const height = edgeTip.offsetHeight || 28;
+    const left = clamp3(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
+    const top = clamp3(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
+    edgeTip.style.left = `${left}px`;
+    edgeTip.style.top = `${top}px`;
+  }
   function hideFloating() {
     menu.hidden = true;
     menu.replaceChildren();
     details.hidden = true;
     details.replaceChildren();
+    hideEdgeTip();
     hideResults();
     hideZonePop();
   }
@@ -18968,7 +19793,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     hideFloating();
     const node = nodeByUid.get(uid);
     if (!node) return;
-    details.append(el("p", "compass-details-title", node.title));
+    details.append(el("p", "compass-details-title compass-panel-title", node.title));
     details.append(el("p", "compass-details-side", `${SIDE_NAME[node.zone]}${node.writable ? " · drag to another side to rewrite" : ""}`));
     const list = el("ul", "compass-details-list");
     const seen = /* @__PURE__ */ new Set();
@@ -18997,14 +19822,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       list.append(entry);
     }
     details.append(list);
-    const actions = el("div", "compass-details-actions");
-    const focus = button("", "Focus here");
-    focus.addEventListener("click", () => focusUid(uid));
+    const actions = el("div", "compass-details-actions compass-panel-actions");
     const side = button("", "Open in sidebar");
     side.addEventListener("click", () => {
       void openSidebar(uid);
     });
-    actions.append(focus, side);
+    const focus = button("compass-btn-primary", "Focus here");
+    focus.addEventListener("click", () => focusUid(uid));
+    actions.append(side, focus);
     details.append(actions);
     placeFloating(details, clientX, clientY);
   }
@@ -19095,7 +19920,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-center-actions")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
@@ -19241,7 +20066,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     clickTimer = cancel(clickTimer);
     if (features.any("onStageDoubleClick", event)) return;
     const target = event.target;
-    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add")) return;
+    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add, .compass-center-actions")) return;
     const row = target.closest?.(".compass-row[data-uid]");
     const element = target.closest?.(".compass-node");
     if (!row && !element) return;
@@ -19329,8 +20154,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     results.replaceChildren();
     activeResult = 0;
+    const rowFacts = facts(rows.map((row) => ({ uid: row.uid, kind: "page", title: row.title })));
     for (const [index, row] of rows.entries()) {
-      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`, row.title);
+      const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`);
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      item.append(ic, el("span", "compass-result-title", row.title));
       item.dataset.uid = row.uid;
       item.setAttribute("role", "option");
       results.append(item);
@@ -19355,8 +20185,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const canDraw2 = Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus());
     if (!found.length) activeResult = -1;
     if (!found.length && !canDraw2) results.append(el("div", "compass-result-none", "No page by that name"));
+    const rowFacts = facts(found.map((row) => ({ uid: row.uid, kind: "page", title: row.title })));
     for (const [index, row] of found.entries()) {
-      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`, row.title);
+      const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`);
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      item.append(ic, el("span", "compass-result-title", row.title));
       item.dataset.uid = row.uid;
       item.setAttribute("role", "option");
       results.append(item);
@@ -19420,6 +20255,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if ((event.key === "Control" || event.key === "Meta") && hoverNode?.dataset?.uid) {
       showHover(hoverNode.dataset.uid, hoverX, hoverY);
     }
+    if (event.key === "Alt" && hoverNode?.dataset?.uid && settings?.hoverDim === "alt") {
+      markHover(root, hoverNode, { mode: "alt", altKey: true });
+    }
     if (!root.contains(event.target) && event.target !== document.body) return;
     const typing = isTypingTarget(event.target);
     if (event.key === "Escape") {
@@ -19476,6 +20314,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
   function onKeyUp(event) {
+    if (event.key === "Alt" && hoverNode?.dataset?.uid && settings?.hoverDim === "alt") {
+      markHover(root, hoverNode, { mode: "alt", altKey: false });
+      return;
+    }
     if (event.key !== "Control" && event.key !== "Meta") return;
     clearHover();
   }
@@ -19546,6 +20388,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     dom,
     el,
     button,
+    iconSpan,
+    iconButton,
+    applyHue,
+    typeInfo,
+    centerTypeName,
     svg,
     guard,
     clamp: clamp3,
@@ -19575,6 +20422,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     openMain,
     openBoard,
     togglePin,
+    toggleOutline,
     savePins,
     clientToWorld,
     setCamera,
@@ -19590,6 +20438,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   lifecycle.event(closeButton, "click", () => close());
   lifecycle.event(backButton, "click", () => goBack());
   lifecycle.event(forwardButton, "click", () => goForward());
+  lifecycle.event(viewSeg, "click", (event) => {
+    const segBtn = event.target.closest?.(".compass-view-seg-btn");
+    if (!segBtn?.dataset?.view) return;
+    guard(() => features.get("views")?.set?.(segBtn.dataset.view))();
+  });
+  lifecycle.event(labelsButton, "click", guard(() => toggleLabels()));
+  lifecycle.event(sidecarButton, "click", guard(() => toggleSidecar()));
   lifecycle.event(pinButton, "click", guard(() => togglePin()));
   lifecycle.event(outlineButton, "click", guard(() => toggleOutline()));
   lifecycle.event(zoneInput, "input", () => paintZoneResults(zoneInput.value));
@@ -19615,9 +20470,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     void host.openInMain(uid);
   });
   lifecycle.event(stage, "pointerover", (event) => {
+    const edge = event.target.closest?.(".compass-edge");
+    if (edge) {
+      showEdgeTip(edge, event.clientX, event.clientY);
+      return;
+    }
     const node = event.target.closest?.(".compass-node");
     if (!node?.dataset.uid) return;
-    markHover(root, node);
+    hideEdgeTip();
+    markHover(root, node, { mode: settings?.hoverDim ?? "always", altKey: event.altKey });
     hoverNode = node;
     hoverX = event.clientX;
     hoverY = event.clientY;
@@ -19625,7 +20486,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     else clearHover();
     markCross(node.dataset.uid);
   });
+  lifecycle.event(stage, "pointermove", (event) => {
+    const edge = event.target.closest?.(".compass-edge");
+    if (edge && !pointer?.dragging) {
+      showEdgeTip(edge, event.clientX, event.clientY);
+    } else if (hoverEdge && !edge) {
+      hideEdgeTip();
+    }
+  });
   lifecycle.event(stage, "pointerout", (event) => {
+    if (hoverEdge && !event.relatedTarget?.closest?.(".compass-edge")) {
+      hideEdgeTip();
+    }
     if (event.relatedTarget?.closest?.(".compass-node")) return;
     clearHover();
     markHover(root, null);

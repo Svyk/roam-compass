@@ -85,6 +85,10 @@ export function createTrail(ctx) {
     if (!entries.length) {
       listEl.append(ctx.el("div", "compass-trail-empty", "No visits yet"));
     } else {
+      const pageNodes = entries
+        .filter((entry) => entry.kind !== "block")
+        .map((entry) => ({ uid: entry.uid, kind: "page", title: entry.title }));
+      const factMap = typeof ctx?.facts === "function" && pageNodes.length ? ctx.facts(pageNodes) : null;
       for (const [index, entry] of entries.entries()) {
         const live = ctx?.host?.entity?.(entry.uid) ?? null;
         const missing = live == null;
@@ -106,6 +110,12 @@ export function createTrail(ctx) {
         }
         const displayTitle = (!missing && live?.title) ? live.title : (entry.title || entry.uid);
         row.title = displayTitle;
+        if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+          const info = ctx.typeInfo({ uid: entry.uid, kind: entry.kind, title: displayTitle }, factMap);
+          const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+          ctx.applyHue?.(ic, info.hue);
+          row.append(ic);
+        }
         const titleSpan = ctx.el("span", "compass-trail-title", displayTitle);
         const timeSpan = ctx.el("span", "compass-trail-time", formatRelativeTime(entry.at, nowMs));
         row.append(titleSpan, timeSpan);
@@ -193,24 +203,26 @@ export function createTrail(ctx) {
   }
 
   if (hasDom) {
-    barBtn = ctx.button("compass-trail-btn", "Footprints", "Footprints (Alt+H)");
+    barBtn = typeof ctx.iconButton === "function"
+      ? ctx.iconButton("compass-trail-btn", "history", "Footprints (Alt+H)")
+      : ctx.button("compass-trail-btn", "Footprints", "Footprints (Alt+H)");
     barBtn.setAttribute("aria-pressed", "false");
     barBtn.setAttribute("aria-expanded", "false");
-    ctx.addBarButton?.(barBtn);
+    ctx.addBarButton?.(barBtn, "canvas");
 
-    panel = ctx.el("div", "compass-trail-panel");
+    panel = ctx.el("div", "compass-trail-panel compass-panel");
     panel.hidden = true;
     panel.setAttribute("role", "dialog");
     panel.setAttribute("aria-label", "Footprints");
 
     const header = ctx.el("div", "compass-trail-header");
-    const heading = ctx.el("span", "compass-trail-heading", "Footprints");
+    const heading = ctx.el("span", "compass-trail-heading compass-panel-title", "Footprints");
     countEl = ctx.el("span", "compass-trail-count", "0 visits");
     header.append(heading, countEl);
 
     listEl = ctx.el("div", "compass-trail-list");
 
-    const footer = ctx.el("div", "compass-trail-footer");
+    const footer = ctx.el("div", "compass-trail-footer compass-panel-actions");
     copyBtn = ctx.button("compass-trail-copy", "Copy as Markdown");
     startBtn = ctx.button("compass-trail-start", "Start here");
     footer.append(copyBtn, startBtn);

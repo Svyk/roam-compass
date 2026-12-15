@@ -1,22 +1,4 @@
 /* facets */
-.compass-root {
-  --compass-zone-north: #2563eb;
-  --compass-zone-south: #16a34a;
-  --compass-zone-west: #d97706;
-  --compass-zone-east: #dc2626;
-  --compass-zone-siblings: #64748b;
-  --compass-error-accent: #dc2626;
-}
-
-.compass-root[data-tone="dark"] {
-  --compass-zone-north: #60a5fa;
-  --compass-zone-south: #4ade80;
-  --compass-zone-west: #fbbf24;
-  --compass-zone-east: #f87171;
-  --compass-zone-siblings: #94a3b8;
-  --compass-error-accent: #f87171;
-}
-
 .compass-root .compass-facets {
   position: absolute;
   top: 0;
@@ -129,33 +111,12 @@
 
 .compass-root .compass-facets .compass-facet-card {
   border: 1px solid var(--compass-line);
-  border-left: 3.5px solid var(--compass-line);
   background: var(--compass-paper);
   cursor: pointer;
 }
 
 .compass-root .compass-facets .compass-facet-card:hover {
   background: var(--compass-hover);
-}
-
-.compass-root .compass-facets .compass-facet-card[data-zone="north"] {
-  border-left-color: var(--compass-zone-north);
-}
-
-.compass-root .compass-facets .compass-facet-card[data-zone="south"] {
-  border-left-color: var(--compass-zone-south);
-}
-
-.compass-root .compass-facets .compass-facet-card[data-zone="west"] {
-  border-left-color: var(--compass-zone-west);
-}
-
-.compass-root .compass-facets .compass-facet-card[data-zone="east"] {
-  border-left-color: var(--compass-zone-east);
-}
-
-.compass-root .compass-facets .compass-facet-card[data-zone="siblings"] {
-  border-left-color: var(--compass-zone-siblings);
 }
 
 .compass-root .compass-facet-more {
@@ -276,11 +237,8 @@
   flex-direction: column;
   width: min(760px, 100%);
   max-height: min(600px, 100%);
+  padding: 0;
   overflow: hidden;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
 }
 
 .compass-root .compass-facets-dialog-head {

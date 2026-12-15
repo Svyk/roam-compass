@@ -6,6 +6,7 @@ import { rankDrawings } from "../model/related.js";
 import { crossEdges, hiddenUids, isEmptyPage, linkableTitle, planZoneCreate, urlGroups, ZONE_ATTR } from "../model/batch7.js";
 import { factsFor } from "../model/facts.js";
 import { emptyQueryRows, rankTitles } from "../model/search.js";
+import { edgeSideFor, edgeTooltipText, hueFor, iconFor, periodicKind } from "../model/types.js";
 import { readCompassSettings, SETTING_IDS, writeSetting } from "../settings.js";
 import { createFeatures } from "./features.js";
 import { FEATURES } from "./features/index.js";
@@ -171,6 +172,35 @@ function button(className, text, label) {
   return node;
 }
 
+function iconSpan(name, extraClass = "") {
+  const span = el("span", `bp3-icon bp3-icon-${name}${extraClass ? ` ${extraClass}` : ""}`);
+  span.setAttribute("aria-hidden", "true");
+  return span;
+}
+
+function iconButton(className, iconName, label) {
+  const node = button(className, "", label);
+  node.append(iconSpan(iconName));
+  return node;
+}
+
+function applyHue(element, hue) {
+  if (!element) return;
+  if (hue) {
+    element.classList.add("compass-hued");
+    element.dataset.hue = hue;
+  } else {
+    element.classList.remove("compass-hued");
+    delete element.dataset.hue;
+  }
+}
+
+function barSep(foldable = false) {
+  const sep = el("span", foldable ? "compass-bar-sep compass-bar-foldable" : "compass-bar-sep");
+  sep.setAttribute("aria-hidden", "true");
+  return sep;
+}
+
 function svg(tag, className) {
   const node = document.createElementNS(SVG_NS, tag);
   if (className) node.setAttribute("class", className);
@@ -272,26 +302,58 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   root.setAttribute("aria-label", "Compass");
 
   const bar = el("div", "compass-bar");
-  const backButton = button("compass-back", "Back", "Back (Alt+Left)");
-  const forwardButton = button("compass-forward", "Forward", "Forward (Alt+Right)");
+  const backButton = iconButton("compass-back", "arrow-left", "Back (Alt+Left)");
+  const forwardButton = iconButton("compass-forward", "arrow-right", "Forward (Alt+Right)");
   const find = el("div", "compass-find");
   const searchInput = el("input", "compass-search");
   searchInput.type = "search";
   searchInput.autocomplete = "off";
   searchInput.placeholder = "Find a page";
   searchInput.setAttribute("aria-label", "Find a page");
-  const results = el("div", "compass-results");
+  const results = el("div", "compass-results compass-panel");
   results.hidden = true;
   results.setAttribute("role", "listbox");
   find.append(searchInput, results);
-  const pinButton = button("compass-pin", "Pin", "Pin the center");
-  const outlineButton = button("compass-outline", "Outline", "Expand the center into its blocks");
+
+  const viewSeg = el("div", "compass-view-seg");
+  viewSeg.setAttribute("role", "group");
+  viewSeg.setAttribute("aria-label", "Canvas view");
+  const viewSegButtons = new Map();
+  for (const [viewId, viewLabel] of [["compass", "Compass"], ["mindmap", "Mind Map"], ["facets", "Facets"]]) {
+    const segBtn = button("compass-view-seg-btn", viewLabel);
+    segBtn.dataset.view = viewId;
+    segBtn.setAttribute("aria-pressed", viewId === "compass" ? "true" : "false");
+    viewSegButtons.set(viewId, segBtn);
+    viewSeg.append(segBtn);
+  }
+
+  const sepViews = barSep(true);
+  const sepDisplay = barSep(true);
+  const labelsButton = iconButton("compass-labels compass-bar-foldable", "label", "Show Name:: labels");
+  labelsButton.setAttribute("aria-pressed", "true");
+  const sidecarButton = iconButton("compass-sidecar compass-bar-foldable", "column-layout", "Keep center open in right sidebar");
+  sidecarButton.setAttribute("aria-pressed", "true");
+  const sepCanvas = barSep(true);
+  const pinButton = iconButton("compass-pin compass-bar-foldable", "pin", "Pin the center");
+  pinButton.setAttribute("aria-pressed", "false");
+  const outlineButton = iconButton("compass-outline compass-bar-foldable", "list", "Expand the center into its blocks");
   outlineButton.setAttribute("aria-pressed", "false");
   const status = el("span", "compass-status");
   status.setAttribute("role", "status");
-  const closeButton = button("compass-close", "Close", "Close (Esc)");
+  const closeButton = iconButton("compass-close", "cross", "Close (Esc)");
   bar.append(
-    backButton, forwardButton, find, pinButton, outlineButton, status, closeButton,
+    backButton, forwardButton,
+    barSep(false),
+    find,
+    barSep(false),
+    viewSeg,
+    sepViews,
+    sepDisplay,
+    labelsButton, sidecarButton,
+    sepCanvas,
+    pinButton, outlineButton,
+    status,
+    closeButton,
   );
 
   const pinRow = el("div", "compass-pins");
@@ -317,7 +379,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   const zoneAdds = {};
   for (const side of ["north", "south", "west", "east"]) {
-    const add = button(`compass-zone-add compass-zone-add-${side}`, "+", ZONE_ADD_LABEL[side]);
+    const add = iconButton(`compass-zone-add compass-zone-add-${side}`, "plus", ZONE_ADD_LABEL[side]);
     add.dataset.zone = side;
     zoneAdds[side] = add;
     stage.append(add);
@@ -331,22 +393,25 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   stage.prepend(world);
 
-  const menu = el("div", "compass-menu");
+  const menu = el("div", "compass-menu compass-panel");
   menu.hidden = true;
   menu.setAttribute("role", "menu");
-  const details = el("div", "compass-details");
+  const details = el("div", "compass-details compass-panel");
   details.hidden = true;
+  const edgeTip = el("div", "compass-edge-tip");
+  edgeTip.hidden = true;
+  edgeTip.setAttribute("role", "tooltip");
   const ghost = el("div", "compass-ghost");
   ghost.hidden = true;
   const hover = el("div", "compass-hover");
   hover.hidden = true;
-  const related = el("div", "compass-related");
+  const related = el("div", "compass-related compass-panel");
   related.hidden = true;
-  const zonePopEl = el("div", "compass-zone-pop");
+  const zonePopEl = el("div", "compass-zone-pop compass-panel");
   zonePopEl.hidden = true;
   zonePopEl.setAttribute("role", "dialog");
   zonePopEl.setAttribute("aria-label", "Add a related page");
-  const zoneTitle = el("div", "compass-zone-title");
+  const zoneTitle = el("div", "compass-zone-title compass-panel-title");
   const zoneSub = el("div", "compass-zone-sub");
   const zoneInput = el("input", "compass-zone-input");
   zoneInput.type = "search";
@@ -356,7 +421,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   const zoneResults = el("div", "compass-zone-results");
   zoneResults.setAttribute("role", "listbox");
   zonePopEl.append(zoneTitle, zoneSub, zoneInput, zoneResults);
-  root.append(bar, pinRow, urls, stage, menu, details, ghost, hover, related, zonePopEl);
+  root.append(bar, pinRow, urls, stage, menu, details, edgeTip, ghost, hover, related, zonePopEl);
 
   const features = createFeatures();
   const nodeEls = new Map();
@@ -405,6 +470,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let hoverUid = null;
   let hoverUrl = null;
   let hoverNode = null;
+  let hoverEdge = null;
   let hoverX = 0;
   let hoverY = 0;
   let lens = { pages: true, blocks: true, drawings: true, regions: true, keyword: "" };
@@ -505,8 +571,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (zoneAnchor && !zonePopEl.hidden) placeFloating(zonePopEl, zoneAnchor.x, zoneAnchor.y);
   }
 
+  function syncNarrow() {
+    if (root.hidden || typeof root.getBoundingClientRect !== "function") return;
+    const width = Math.round(root.getBoundingClientRect().width);
+    root.classList.toggle("compass-narrow", width > 0 && width < 720);
+  }
+
   function refitIfResized() {
     if (root.hidden || !geometry || typeof stage.getBoundingClientRect !== "function") return;
+    syncNarrow();
     const rect = stage.getBoundingClientRect();
     const w = Math.round(rect.width);
     const h = Math.round(rect.height);
@@ -530,6 +603,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       lastInset = inset;
       root.style.right = `${inset}px`;
     }
+    syncNarrow();
     refitIfResized();
     clampZonePop();
   }
@@ -637,8 +711,26 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     features.each("onSettings", settings);
   }
 
-  function addBarButton(element) {
+  function addBarButton(element, slot = "") {
     if (!element) return element;
+    const cls = element.classList;
+    const resolvedSlot = slot
+      || (cls?.contains("compass-vl-btn") || cls?.contains("compass-layout-btn") ? "views"
+        : cls?.contains("compass-group") || cls?.contains("compass-expanded") || cls?.contains("compass-trail-btn") ? "canvas"
+        : cls?.contains("compass-help-btn") || cls?.contains("compass-more") ? "end"
+        : "");
+    if (resolvedSlot === "views") {
+      cls?.add("compass-bar-foldable");
+      return bar.insertBefore(element, sepDisplay);
+    }
+    if (resolvedSlot === "canvas") {
+      cls?.add("compass-bar-foldable");
+      return bar.insertBefore(element, status);
+    }
+    if (resolvedSlot === "end") {
+      if (cls?.contains("compass-help-btn")) cls.add("compass-bar-foldable");
+      return bar.insertBefore(element, closeButton);
+    }
     return bar.insertBefore(element, status);
   }
 
@@ -669,6 +761,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       { id: "pin", title: "Pin or unpin the center", hint: "", run: () => togglePin() },
       { id: "outline", title: "Toggle outline", hint: "", run: () => toggleOutline() },
       { id: "close", title: "Close Compass", hint: "Esc", run: () => close() },
+      { id: "labels", title: settings?.labels !== false ? "✓ Node labels" : "Node labels", hint: "", run: () => toggleLabels() },
+      { id: "sidecar", title: settings?.sidecar !== false ? "✓ Sidecar" : "Sidecar", hint: "", run: () => toggleSidecar() },
       {
         id: "linked",
         title: "Show linked window",
@@ -829,10 +923,30 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function updateButtons() {
     backButton.disabled = back.length === 0;
     forwardButton.disabled = forward.length === 0;
+    const activeView = features.get("views")?.current?.()?.view || settings?.view || "compass";
+    for (const [viewId, segBtn] of viewSegButtons) {
+      segBtn.setAttribute("aria-pressed", viewId === activeView ? "true" : "false");
+    }
+    const labelsOn = settings?.labels !== false;
+    labelsButton.setAttribute("aria-pressed", labelsOn ? "true" : "false");
+    labelsButton.title = labelsOn ? "Showing Name:: labels (click for page titles)" : "Showing page titles (click for Name:: labels)";
+    labelsButton.setAttribute("aria-label", labelsButton.title);
+
+    const sidecarOn = settings?.sidecar !== false;
+    sidecarButton.setAttribute("aria-pressed", sidecarOn ? "true" : "false");
+    sidecarButton.title = sidecarOn ? "Sidecar on (keep center in right sidebar)" : "Sidecar off";
+    sidecarButton.setAttribute("aria-label", sidecarButton.title);
+
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === current);
-    pinButton.textContent = pinned ? "Unpin" : "Pin";
+    const pinLabel = pinned ? "Unpin the center" : "Pin the center";
+    pinButton.title = pinLabel;
+    pinButton.setAttribute("aria-label", pinLabel);
     pinButton.setAttribute("aria-pressed", pinned ? "true" : "false");
-    outlineButton.setAttribute("aria-pressed", settings?.outline ? "true" : "false");
+
+    const outlineOn = Boolean(settings?.outline);
+    outlineButton.setAttribute("aria-pressed", outlineOn ? "true" : "false");
+    const centerOutline = world.querySelector(".compass-center-outline");
+    if (centerOutline) centerOutline.setAttribute("aria-pressed", outlineOn ? "true" : "false");
   }
 
   function reveal(openInfo = {}) {
@@ -893,6 +1007,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     pointer = null;
     hideFloating();
     clearHover();
+    hideEdgeTip();
     markHover(root, null);
     hoverNode = null;
     endDrag();
@@ -1015,6 +1130,53 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   // ---- rendering ----
 
+  function centerTypeFromSnapshot() {
+    const target = String(settings?.typeAttribute || "Type").trim().toLowerCase();
+    if (!target) return "";
+    for (const harc of snapshot?.out ?? []) {
+      if (String(harc?.attribute ?? "").trim().toLowerCase() !== target) continue;
+      for (const val of harc?.values ?? []) {
+        const text = typeof val?.title === "string" ? val.title.trim()
+          : typeof val?.text === "string" ? val.text.trim()
+          : "";
+        if (text) return text;
+      }
+    }
+    for (const badge of hood?.center?.badges ?? []) {
+      if (String(badge?.attribute ?? "").trim().toLowerCase() === target && badge?.text) {
+        return String(badge.text).trim();
+      }
+    }
+    return "";
+  }
+
+  function typeInfo(node, factMap = null) {
+    if (!node || typeof node !== "object") return { icon: "document", hue: null, type: "" };
+    let type = typeof node.type === "string" && node.type
+      ? node.type
+      : (factMap?.get?.(node.uid)?.type ?? "");
+    if (!type && node.uid && node.uid === hood?.center?.uid) {
+      type = centerTypeFromSnapshot();
+    }
+    const enriched = type ? { ...node, type } : node;
+    return {
+      icon: iconFor(enriched, settings),
+      hue: hueFor(enriched, settings),
+      type,
+    };
+  }
+
+  function centerTypeName(center, info) {
+    if (info.type) return info.type;
+    if (center?.kind === "block") return "Block";
+    const period = periodicKind(center, settings);
+    if (period === "day") return "Daily note";
+    if (period === "week") return "Week";
+    if (period === "month") return "Month";
+    if (period === "year") return "Year";
+    return "Page";
+  }
+
   function nodeClass(node, isCenter) {
     const parts = ["compass-node"];
     if (isCenter) parts.push("compass-node-center");
@@ -1022,14 +1184,37 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     return parts.join(" ");
   }
 
-  function renderCenterContent(element, box) {
+  function renderCenterContent(element, box, factMap = null) {
     element.replaceChildren();
     element.style.setProperty("--compass-head-h", `${box.headerH ?? 56}px`);
+    const info = typeInfo(hood.center, factMap);
     const head = el("div", "compass-center-head");
-    const kind = el("span", "compass-kind", hood.center.kind === "block" ? "Block" : "Page");
+    const chip = el("span", "compass-type-chip");
+    applyHue(chip, info.hue);
+    chip.append(iconSpan(info.icon, "compass-type-icon"), el("span", "compass-type-name", centerTypeName(hood.center, info)));
     const title = fillLabel(el("span", "compass-node-title"), hood.center.title, hood.center.parts);
-    head.append(kind, title);
+    head.append(chip, title);
     element.append(head);
+
+    const actions = el("div", "compass-center-actions");
+    const peekFeature = features.get("peek");
+    const peekBtn = iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
+    peekBtn.hidden = !peekFeature;
+    peekBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      features.get("peek")?.open?.(hood.center);
+    });
+    const outlineBtn = iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+    outlineBtn.setAttribute("aria-pressed", settings?.outline ? "true" : "false");
+    outlineBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void toggleOutline();
+    });
+    actions.append(peekBtn, outlineBtn);
+    element.append(actions);
+
     if (hood.center.badges.length) {
       const badges = el("div", "compass-badges");
       for (const badge of hood.center.badges) {
@@ -1320,7 +1505,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       label.classList.toggle("compass-zone-count-empty", total === 0);
       if (total === 0) label.textContent = name;
       else if (shown === total) label.textContent = `${name} ${total}`;
-      else label.textContent = `${name} ${shown}/${total}`;
+      else label.textContent = `${name} ${shown} of ${total}`;
     }
   }
 
@@ -1418,8 +1603,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const found = rankTitles(titleCache, trimmed, 20);
       const exactMatch = (titleCache ?? []).some((row) => row?.title === trimmed);
       const canLink = linkableTitle(trimmed);
+      const rowNodes = found.map((row) => ({ uid: row.uid, kind: "page", title: row.title }));
+      const rowFacts = facts(rowNodes);
       for (const row of found) {
-        const item = button("compass-result", row.title);
+        const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+        const item = button("compass-result");
+        const ic = iconSpan(info.icon, "compass-type-icon");
+        applyHue(ic, info.hue);
+        item.append(ic, el("span", "compass-result-title", row.title));
         item.tabIndex = -1;
         item.dataset.action = "page";
         item.dataset.uid = row.uid;
@@ -1781,6 +1972,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       dropThumb(uid);
     }
 
+    const factMap = facts(hood.nodes);
+    const showLabels = settings?.labels !== false;
     const entering = [];
     const place = (uid, box, isCenter, node) => {
       let element = nodeEls.get(uid);
@@ -1801,15 +1994,20 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.dataset.style = isCenter ? "center" : node.style;
       element.dataset.kind = isCenter ? hood.center.kind : node.kind;
       if (isCenter) {
-        renderCenterContent(element, box);
+        applyHue(element, null);
+        renderCenterContent(element, box, factMap);
         element.setAttribute("aria-label", `Center: ${hood.center.title}`);
         element.title = hood.center.title;
       } else {
-        const hasAlias = typeof node.alias === "string" && node.alias.length > 0;
+        const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
         const visible = hasAlias ? node.alias : node.title;
-        element.replaceChildren(fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts));
+        const info = typeInfo(node, factMap);
+        applyHue(element, info.hue);
+        const iconEl = iconSpan(info.icon, "compass-node-icon");
+        const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
+        element.replaceChildren(iconEl, titleEl);
         if (emptyNode(node)) {
-          const start = button("compass-start", "Start writing");
+          const start = iconButton("compass-start", "edit", "Start writing");
           start.dataset.uid = node.uid;
           element.append(start);
         }
@@ -1857,7 +2055,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       element.classList.toggle("compass-fade", hidden.has(node.uid));
       const empty = emptyNode(node);
       element.classList.toggle("compass-empty-page", empty);
-      if (empty) element.title = "Empty page";
+      if (empty) element.title = `${node.title} — Empty page`;
     }
     renderZoneCounts(hidden);
     renderUrls();
@@ -2004,27 +2202,90 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
 
+  function boxesOverlap(a, b, padX = 6, padY = 4) {
+    return a.left < b.right + padX && a.right + padX > b.left && a.top < b.bottom + padY && a.bottom + padY > b.top;
+  }
+
   function renderEdges(boxes) {
     edgeLayer.replaceChildren();
+    hideEdgeTip();
     const rowBoxes = new Map(geometry.rows.map((row) => [row.uid, row]));
+    const placedLabels = [];
+    const nodeRects = [];
+    if (geometry?.center) {
+      const cx = geometry.center.x ?? 0;
+      const cy = geometry.center.y ?? 0;
+      nodeRects.push({
+        left: cx - geometry.center.w / 2,
+        right: cx + geometry.center.w / 2,
+        top: cy - geometry.center.h / 2,
+        bottom: cy + geometry.center.h / 2,
+      });
+    }
+    for (const box of boxes.values()) {
+      nodeRects.push({
+        left: box.x - box.w / 2,
+        right: box.x + box.w / 2,
+        top: box.y - box.h / 2,
+        bottom: box.y + box.h / 2,
+      });
+    }
     const draw = (node, shape, label, sourceUid = "") => {
       const group = svg("g", "compass-edge");
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
+      group.dataset.side = edgeSideFor(node);
+      const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
+      if (tip) group.dataset.tip = tip;
       if (sourceUid) group.dataset.source = sourceUid;
       const hit = svg("path", "compass-edge-hit");
       hit.setAttribute("d", shape.d);
       const line = svg("path", "compass-edge-line");
       line.setAttribute("d", shape.d);
       group.append(hit, line);
+      let labelEl = null;
+      let shownLabel = "";
       if (label) {
-        const text = svg("text", "compass-edge-label");
-        text.setAttribute("x", String(shape.mid[0]));
-        text.setAttribute("y", String(shape.mid[1] - 4));
-        text.textContent = label.length > 48 ? `${label.slice(0, 47)}…` : label;
-        group.append(text);
+        shownLabel = label.length > 48 ? `${label.slice(0, 47)}…` : label;
+        labelEl = svg("text", "compass-edge-label");
+        labelEl.setAttribute("x", String(shape.mid[0]));
+        labelEl.setAttribute("y", String(shape.mid[1] - 4));
+        labelEl.textContent = shownLabel;
+        group.append(labelEl);
       }
       edgeLayer.append(group);
+      if (labelEl) {
+        let bbox = null;
+        if (typeof labelEl.getBBox === "function") {
+          try {
+            const b = labelEl.getBBox();
+            if (b && b.width > 0 && b.height > 0) {
+              bbox = { left: b.x, right: b.x + b.width, top: b.y, bottom: b.y + b.height };
+            }
+          } catch {
+            bbox = null;
+          }
+        }
+        if (!bbox) {
+          const estW = Math.max(24, shownLabel.length * 6.4 + 6);
+          const estH = 15;
+          bbox = {
+            left: shape.mid[0] - estW / 2,
+            right: shape.mid[0] + estW / 2,
+            top: shape.mid[1] - 4 - estH,
+            bottom: shape.mid[1] - 4,
+          };
+        }
+        const overlapsNode = nodeRects.some((rect) => boxesOverlap(rect, bbox, 4, 3));
+        const overlapsLabel = !overlapsNode && placedLabels.some((prev) => boxesOverlap(prev, bbox, 6, 4));
+        if (overlapsNode) {
+          labelEl.classList.add("compass-edge-label-covered");
+        } else if (overlapsLabel) {
+          labelEl.classList.add("compass-edge-label-hidden");
+        } else {
+          placedLabels.push(bbox);
+        }
+      }
     };
     drawCardLinks(boxes);
     for (const node of hood.nodes) {
@@ -2053,10 +2314,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function renderPins() {
     const pins = settings?.pins ?? [];
     pinRow.replaceChildren();
+    const pinFacts = facts(pins.map((pin) => ({ uid: pin.uid, kind: "page", title: pin.title })));
     for (const pin of pins) {
       const chip = el("span", "compass-pin-chip");
-      const jump = button("compass-pin-jump", pin.title);
+      const info = typeInfo({ uid: pin.uid, kind: "page", title: pin.title }, pinFacts);
+      const jump = button("compass-pin-jump");
       jump.dataset.uid = pin.uid;
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      jump.append(ic, el("span", "compass-pin-jump-title", pin.title));
       const remove = button("compass-pin-remove", "×", `Unpin ${pin.title}`);
       remove.dataset.uid = pin.uid;
       chip.append(jump, remove);
@@ -2090,13 +2356,68 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     render();
   }
 
+  async function toggleLabels() {
+    if (!settings) settings = readSettings();
+    if (!settings) return;
+    settings.labels = settings.labels === false;
+    await writeSetting(extensionAPI, SETTING_IDS.labels, settings.labels);
+    render();
+  }
+
+  async function toggleSidecar() {
+    if (!settings) settings = readSettings();
+    if (!settings) return;
+    settings.sidecar = settings.sidecar === false;
+    await writeSetting(extensionAPI, SETTING_IDS.sidecar, settings.sidecar);
+    updateButtons();
+    if (current && !root.hidden) {
+      try {
+        if (settings.sidecar) await host.syncSidecar(current, true);
+        else host.releaseSidecar();
+      } catch (error) {
+        console.error("[compass] sidecar", error);
+      }
+      placeFrame();
+    }
+  }
+
   // ---- floating UI ----
+
+  function hideEdgeTip() {
+    if (hoverEdge) {
+      hoverEdge.classList.remove("compass-edge-hovered");
+      hoverEdge = null;
+    }
+    edgeTip.hidden = true;
+    edgeTip.textContent = "";
+  }
+
+  function showEdgeTip(edgeEl, clientX, clientY) {
+    const tip = edgeEl?.dataset?.tip;
+    if (!tip) {
+      hideEdgeTip();
+      return;
+    }
+    if (hoverEdge && hoverEdge !== edgeEl) hoverEdge.classList.remove("compass-edge-hovered");
+    hoverEdge = edgeEl;
+    edgeEl.classList.add("compass-edge-hovered");
+    edgeTip.textContent = tip;
+    const rect = root.getBoundingClientRect();
+    edgeTip.hidden = false;
+    const width = edgeTip.offsetWidth || 200;
+    const height = edgeTip.offsetHeight || 28;
+    const left = clamp(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
+    const top = clamp(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
+    edgeTip.style.left = `${left}px`;
+    edgeTip.style.top = `${top}px`;
+  }
 
   function hideFloating() {
     menu.hidden = true;
     menu.replaceChildren();
     details.hidden = true;
     details.replaceChildren();
+    hideEdgeTip();
     hideResults();
     hideZonePop();
   }
@@ -2232,7 +2553,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     hideFloating();
     const node = nodeByUid.get(uid);
     if (!node) return;
-    details.append(el("p", "compass-details-title", node.title));
+    details.append(el("p", "compass-details-title compass-panel-title", node.title));
     details.append(el("p", "compass-details-side", `${SIDE_NAME[node.zone]}${node.writable ? " · drag to another side to rewrite" : ""}`));
     const list = el("ul", "compass-details-list");
     const seen = new Set();
@@ -2259,12 +2580,12 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       list.append(entry);
     }
     details.append(list);
-    const actions = el("div", "compass-details-actions");
-    const focus = button("", "Focus here");
-    focus.addEventListener("click", () => focusUid(uid));
+    const actions = el("div", "compass-details-actions compass-panel-actions");
     const side = button("", "Open in sidebar");
     side.addEventListener("click", () => { void openSidebar(uid); });
-    actions.append(focus, side);
+    const focus = button("compass-btn-primary", "Focus here");
+    focus.addEventListener("click", () => focusUid(uid));
+    actions.append(side, focus);
     details.append(actions);
     placeFloating(details, clientX, clientY);
   }
@@ -2368,7 +2689,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-center-actions")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
@@ -2522,7 +2843,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     clickTimer = cancel(clickTimer);
     if (features.any("onStageDoubleClick", event)) return;
     const target = event.target;
-    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add")) return;
+    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add, .compass-center-actions")) return;
     const row = target.closest?.(".compass-row[data-uid]");
     const element = target.closest?.(".compass-node");
     if (!row && !element) return;
@@ -2617,8 +2938,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     results.replaceChildren();
     activeResult = 0;
+    const rowFacts = facts(rows.map((row) => ({ uid: row.uid, kind: "page", title: row.title })));
     for (const [index, row] of rows.entries()) {
-      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`, row.title);
+      const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`);
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      item.append(ic, el("span", "compass-result-title", row.title));
       item.dataset.uid = row.uid;
       item.setAttribute("role", "option");
       results.append(item);
@@ -2645,8 +2971,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const canDraw = Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus());
     if (!found.length) activeResult = -1;
     if (!found.length && !canDraw) results.append(el("div", "compass-result-none", "No page by that name"));
+    const rowFacts = facts(found.map((row) => ({ uid: row.uid, kind: "page", title: row.title })));
     for (const [index, row] of found.entries()) {
-      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`, row.title);
+      const info = typeInfo({ uid: row.uid, kind: "page", title: row.title }, rowFacts);
+      const item = button(`compass-result${index === 0 ? " compass-result-active" : ""}`);
+      const ic = iconSpan(info.icon, "compass-type-icon");
+      applyHue(ic, info.hue);
+      item.append(ic, el("span", "compass-result-title", row.title));
       item.dataset.uid = row.uid;
       item.setAttribute("role", "option");
       results.append(item);
@@ -2718,6 +3049,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if ((event.key === "Control" || event.key === "Meta") && hoverNode?.dataset?.uid) {
       showHover(hoverNode.dataset.uid, hoverX, hoverY);
     }
+    if (event.key === "Alt" && hoverNode?.dataset?.uid && settings?.hoverDim === "alt") {
+      markHover(root, hoverNode, { mode: "alt", altKey: true });
+    }
     // Keys typed in Roam itself (the sidecar, a block) belong to Roam.
     if (!root.contains(event.target) && event.target !== document.body) return;
     const typing = isTypingTarget(event.target);
@@ -2783,6 +3117,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
 
   function onKeyUp(event) {
+    if (event.key === "Alt" && hoverNode?.dataset?.uid && settings?.hoverDim === "alt") {
+      markHover(root, hoverNode, { mode: "alt", altKey: false });
+      return;
+    }
     if (event.key !== "Control" && event.key !== "Meta") return;
     clearHover();
   }
@@ -2836,6 +3174,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     dom,
     el,
     button,
+    iconSpan,
+    iconButton,
+    applyHue,
+    typeInfo,
+    centerTypeName,
     svg,
     guard,
     clamp,
@@ -2865,6 +3208,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     openMain,
     openBoard,
     togglePin,
+    toggleOutline,
     savePins,
     clientToWorld,
     setCamera,
@@ -2883,6 +3227,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   lifecycle.event(closeButton, "click", () => close());
   lifecycle.event(backButton, "click", () => goBack());
   lifecycle.event(forwardButton, "click", () => goForward());
+  lifecycle.event(viewSeg, "click", (event) => {
+    const segBtn = event.target.closest?.(".compass-view-seg-btn");
+    if (!segBtn?.dataset?.view) return;
+    guard(() => features.get("views")?.set?.(segBtn.dataset.view))();
+  });
+  lifecycle.event(labelsButton, "click", guard(() => toggleLabels()));
+  lifecycle.event(sidecarButton, "click", guard(() => toggleSidecar()));
   lifecycle.event(pinButton, "click", guard(() => togglePin()));
   lifecycle.event(outlineButton, "click", guard(() => toggleOutline()));
   lifecycle.event(zoneInput, "input", () => paintZoneResults(zoneInput.value));
@@ -2908,9 +3259,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     void host.openInMain(uid);
   });
   lifecycle.event(stage, "pointerover", (event) => {
+    const edge = event.target.closest?.(".compass-edge");
+    if (edge) {
+      showEdgeTip(edge, event.clientX, event.clientY);
+      return;
+    }
     const node = event.target.closest?.(".compass-node");
     if (!node?.dataset.uid) return;
-    markHover(root, node);
+    hideEdgeTip();
+    markHover(root, node, { mode: settings?.hoverDim ?? "always", altKey: event.altKey });
     hoverNode = node;
     hoverX = event.clientX;
     hoverY = event.clientY;
@@ -2918,7 +3275,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     else clearHover();
     markCross(node.dataset.uid);
   });
+  lifecycle.event(stage, "pointermove", (event) => {
+    const edge = event.target.closest?.(".compass-edge");
+    if (edge && !pointer?.dragging) {
+      showEdgeTip(edge, event.clientX, event.clientY);
+    } else if (hoverEdge && !edge) {
+      hideEdgeTip();
+    }
+  });
   lifecycle.event(stage, "pointerout", (event) => {
+    if (hoverEdge && !event.relatedTarget?.closest?.(".compass-edge")) {
+      hideEdgeTip();
+    }
     if (event.relatedTarget?.closest?.(".compass-node")) return;
     clearHover();
     markHover(root, null);

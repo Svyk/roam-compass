@@ -34,16 +34,10 @@
 }
 
 .compass-root .compass-edit-dialog {
-  box-sizing: border-box;
   width: min(560px, 100%);
   max-height: calc(100% - 48px);
   overflow: auto;
   padding: 18px 20px;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.28);
 }
 
 .compass-root .compass-edit-title {

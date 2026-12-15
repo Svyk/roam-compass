@@ -159,21 +159,22 @@ export function createLenses(ctx) {
   let importState = null;
   let savingCount = 0;
 
-  const barBtn = ctx.button("compass-vl-btn", "", "Views and lenses");
+  const barBtn = typeof ctx.iconButton === "function"
+    ? ctx.iconButton("compass-vl-btn", "filter", "Views and lenses")
+    : ctx.button("compass-vl-btn", "", "Views and lenses");
   barBtn.setAttribute("aria-expanded", "false");
-  const barBtnText = ctx.el("span", "compass-vl-btn-text", "Views and lenses");
   const badgeEl = ctx.el("span", "compass-vl-badge");
   badgeEl.hidden = true;
-  barBtn.append(barBtnText, badgeEl);
-  ctx.addBarButton(barBtn);
+  barBtn.append(badgeEl);
+  ctx.addBarButton(barBtn, "views");
 
-  const panel = ctx.el("div", "compass-vl-panel");
+  const panel = ctx.el("div", "compass-vl-panel compass-panel");
   panel.hidden = true;
   panel.setAttribute("role", "region");
   panel.setAttribute("aria-label", "Views and lenses");
 
   const head = ctx.el("div", "compass-vl-head");
-  const titleEl = ctx.el("p", "compass-vl-title", "Views and lenses");
+  const titleEl = ctx.el("p", "compass-vl-title compass-panel-title", "Views and lenses");
   const closeBtn = ctx.button("compass-vl-close", "×", "Close panel");
   head.append(titleEl, closeBtn);
 

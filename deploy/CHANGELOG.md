@@ -4,8 +4,16 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+### Added
+
+- Colorblind-safe light and dark palettes for side hues (`--compass-side-*`) and eight type hues (`--compass-hue-*`), plus shared floating panel classes (`compass-panel`, `compass-panel-title`, `compass-panel-actions`, `compass-btn-primary`).
+- Deterministic node type icons (Roam Blueprint icons for periodic pages, blocks, drawings, boards, groups, and pages) and 3 px leading hue bars across Compass, Mind Map, Facets, pins, search results, and Footprints, with optional JSON overrides in the new `compass-type-styles` setting.
+- Floating edge hover tooltips (`Relation · declared on Page · N blocks` / `Plain link from Page`), automatic hiding of overlapping or card-covered edge labels, and a `compass-hover-dim` setting (`always`, `alt`, `never`).
+- Toolbar segmented view switch (`Compass | Mind Map | Facets`), **Labels** (`compass-labels`) and **Sidecar** toggles, **Layout** popover, automatic folding into **More** under 720 px, corner `−`/`+` zoom buttons, and center card type chip with hover **Outline** and **Peek** actions.
+
 ### Changed
 
+- Redesigned the toolbar into grouped icon-only buttons, gave node cards 8 px corners with diagonal hatching on empty pages, styled small-caps side labels with filtered `X of Y` counts and paper-colored backing, and added 120 ms panel fade-ins respecting `prefers-reduced-motion: reduce`.
 - Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.
 
 ### Fixed

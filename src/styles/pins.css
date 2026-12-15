@@ -34,15 +34,10 @@
 }
 
 .compass-root .compass-pin-cal {
-  display: inline-block;
   flex: none;
-  box-sizing: border-box;
-  width: 10px;
-  height: 10px;
-  border: 1.25px solid currentColor;
-  border-top-width: 3px;
-  border-radius: 2px;
-  opacity: 0.65;
+  font-size: 12px;
+  line-height: 1;
+  color: var(--compass-muted);
 }
 
 .compass-root .compass-pin-confirm {
@@ -117,16 +112,11 @@
 .compass-root .compass-pins-picker {
   position: absolute;
   z-index: 11;
-  box-sizing: border-box;
   min-width: 240px;
   max-width: 360px;
   max-height: 320px;
   overflow-y: auto;
   padding: 6px;
-  border: 1px solid var(--compass-line);
-  border-radius: 6px;
-  background: var(--compass-paper);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.22);
   font-size: 13px;
 }
 

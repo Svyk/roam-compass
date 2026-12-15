@@ -6,7 +6,7 @@ Run **Compass: Open** from the command palette. It opens on the page in the main
 
 ## Three views
 
-The same neighbors can be drawn three ways. Switch in **Views and lenses**, with the canvas context menu, or from the command palette. Your choice is remembered.
+The same neighbors can be drawn three ways. Switch with the segmented control in the toolbar (`Compass | Mind Map | Facets`), in **Views and lenses**, with the canvas context menu, or from the command palette. Your choice is remembered.
 
 | View | Shows | Use it to |
 |---|---|---|
@@ -101,15 +101,25 @@ The **Views and lenses** panel holds the view switch and the filters. Filters an
 - **After filtering.** Keep layout leaves the surviving nodes where they were. Reflow closes the gaps.
 - **Lenses.** A saved rule that shows, hides or colors matching nodes. Conditions test the title, kind, type, any attribute, or the relationship (role, side, typed or plain, label). Enable several at once. Copy JSON and Import share them.
 
+## Colors and icons
+
+Compass separates directions from page types so busy maps stay readable in both light and dark themes:
+
+- **Directions use side hues.** Typed edges and small-caps side labels carry a colorblind-safe side palette: Parents (blue), Children (teal), Friends (purple), Challengers (orange), and Previous/Next (amber). Plain links draw as dashed grey lines, structural edges (namespaces, adjacent days, block parents) as solid grey lines, and siblings as dotted grey arcs.
+- **Types use icons and a 3 px leading bar.** Every node card shows a Blueprint icon — built-in icons for daily notes, periodic week/month/year pages, blocks, drawings, boards, and groups, or a document icon for ordinary pages. A page with a `Type::` value gets a deterministic 3 px hue bar on its leading edge and a tinted type chip on the center card; the same type always gets the same hue across Compass, Mind Map, and Facets. Untyped pages stay neutral. Empty pages show a dashed border with a subtle diagonal hatch.
+- **Custom type styles.** The **Type styles** setting (`compass-type-styles`) accepts JSON mapping type names to a Blueprint icon and one of eight hues (`blue`, `teal`, `green`, `amber`, `orange`, `red`, `purple`, `grey`).
+
 ## Reading a busy map
 
+- **Toolbar.** The bar groups navigation, search, the segmented view switch (`Compass | Mind Map | Facets`), view filters and **Layout** (Flip East–West, One-sided layout, Trackpad navigation), display toggles (**Labels** to switch between `Name::` aliases and page titles, and **Sidecar**), and canvas tools (**Pin**, **Outline**, **Group**, **Expanded**, **Footprints**). When Compass is narrower than 720 px, middle controls fold into **More**.
+- **Center card.** The center card shows its type chip and reveals **Outline** (and **Peek**, when installed) in its top-right corner on hover or keyboard focus.
 - **Group** folds neighbors of the same type into one named group on each side, with a count. Click a group to unfold it. Each newly centered page starts folded.
 - **Expanded** shows each neighbor's own children under it, one level further out.
 - **Outline** expands the center into its blocks. Edges leave the card at the block that holds the link. Click a block to center it.
 - **Show all** under a crowded side lifts its limit.
-- Each side shows its name and count (or its name alone when empty). Click **?** in the bar or press Alt+? to open **How Compass works**, which also opens once on first run in a graph.
-- Hovering a neighbor highlights its edges and keeps the center, cross-link peers, and expanded parents or children lit while dimming the rest. Hovering the center dims nothing. Hold Ctrl or Cmd for a drawing thumbnail.
-- Block references (`((uid))`) in labels show the referenced block's text with a dotted underline, resolved up to two levels. SmartBlock buttons render as inline chips.
+- **Side labels and zoom.** Each side shows a small-caps name and count (or `X of Y` while a filter is active) with a paper backing so it stays readable when panned over cards or edges. Click `?` in the bar or press `Alt+?` to open **How Compass works**, which also opens once on first run in a graph. Corner `−`, `+`, and **Fit** buttons sit beside **Zen** and **Full** at the bottom right.
+- **Edges and hover.** Overlapping or card-covered edge labels hide automatically and reveal on hover; hovering any edge shows a floating tooltip (`Relation · declared on Page · N blocks` or `Plain link from Page`). Hovering a neighbor highlights its edges and keeps the center, cross-link peers, and expanded parents or children lit while dimming the rest (configurable under **Hover dimming**: Always, Hold Alt, or Never). Hovering the center dims nothing. Hold Ctrl or Cmd for a drawing thumbnail.
+- **Inline markup.** Block references (`((uid))`) in labels show the referenced block's text with a dotted underline, resolved up to two levels. SmartBlock buttons render as inline chips.
 - **Flip East–West** puts friends on the right and challengers on the left. **One-sided layout** puts both in one list on the left. Meanings do not change.
 
 ## Finding your way back
@@ -186,12 +196,12 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 ## Settings
 
 - **Relations.** Parents, Children, Friends, Challengers, Previous and Next are comma-separated attribute names, matched without case. In Parents, Children, Previous and Next, `Name|Partner` pairs two fields. Hidden lists attributes to leave out.
-- **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses and Facets use it.
+- **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses, Facets, and node hue bars use it. **Type styles** (`compass-type-styles`) stores optional JSON icon and hue overrides per type name.
 - **View.** Canvas view, Mind Map direction and generations.
 - **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.
-- **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace.
+- **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace, Hover dimming (Always, Hold Alt, Never).
 - **Pins.** Pin Today, Pin This week, Pin This month, the week and month page title patterns, and the first day of the week.
-- **Switches** for plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings and cross links.
+- **Switches** for Name:: labels, plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings and cross links.
 
 The **Sidecar** setting keeps the center open in the right sidebar. Compass only closes sidebar windows it opened.
 

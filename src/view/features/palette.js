@@ -22,7 +22,7 @@ export function createPalette(ctx) {
     backdrop = ctx.el("div", "compass-palette-backdrop");
     backdrop.hidden = true;
 
-    dialog = ctx.el("div", "compass-palette");
+    dialog = ctx.el("div", "compass-palette compass-panel");
     dialog.setAttribute("role", "dialog");
     dialog.setAttribute("aria-modal", "true");
     dialog.setAttribute("aria-label", "Command palette");
