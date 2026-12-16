@@ -291,6 +291,8 @@ function describe(item, titleOf) {
 
 const TYPING_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
 const RELOAD_DELAY_MS = 300;
+const BOARD_LOOKUP_MS = 400;
+const BOARD_CACHE_CAP = 200;
 const RELOAD_TYPING_DELAY_MS = 800;
 
 function isTypingTarget(target) {
@@ -477,6 +479,10 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
   let snapshot = null;
   let hood = null;
   let openBoardUid = null;
+  const boardCache = new Map();
+  let boardTimer = null;
+  let boardTimerUid = null;
+  let shownBoards = [];
   let geometry = null;
   let settings = null;
   let nodeByUid = new Map();
@@ -967,6 +973,42 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     return uids;
   }
 
+  function cancelBoardLookup() {
+    boardTimer = cancel(boardTimer);
+    boardTimerUid = null;
+  }
+
+  function sameBoards(a, b) {
+    if (a.length !== b.length) return false;
+    return a.every((row, index) => row.uid === b[index].uid && row.label === b[index].label);
+  }
+
+  function askBoardLookup(uid) {
+    if (boardTimer != null) {
+      if (boardTimerUid === uid) return;
+      cancelBoardLookup();
+    }
+    boardTimerUid = uid;
+    boardTimer = later(() => {
+      boardTimer = null;
+      boardTimerUid = null;
+      if (root.hidden || current !== uid || settings?.boards === false || !canBoards) return;
+      const diagram = diagramApi();
+      if (!diagram) return;
+      const rows = boardPlan(diagram, uid);
+      boardCache.delete(uid);
+      boardCache.set(uid, { rows, stale: false });
+      while (boardCache.size > BOARD_CACHE_CAP) boardCache.delete(boardCache.keys().next().value);
+      if (sameBoards(rows, shownBoards)) return;
+      rebuild();
+      render();
+    }, BOARD_LOOKUP_MS);
+  }
+
+  function boardsStale() {
+    for (const entry of boardCache.values()) entry.stale = true;
+  }
+
   function rebuild() {
     if (!snapshot || !settings) return;
     const diagram = canBoards && settings.boards !== false ? diagramApi() : null;
@@ -975,9 +1017,13 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     let boards = [];
     let cards = [];
     if (diagram && current) {
-      boards = boardPlan(diagram, current);
+      const entry = boardCache.get(current);
+      if (entry) boards = entry.rows;
+      if (!entry || entry.stale) askBoardLookup(current);
       if (openBoardUid) cards = cardPlan(diagram, openBoardUid, limit);
     }
+    if (boardTimer != null && boardTimerUid !== current) cancelBoardLookup();
+    shownBoards = boards;
     let preEmptyCounts = null;
     if (settings.model?.emptyPages === false) {
       try {
@@ -1191,6 +1237,9 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     host.releaseSidecar?.();
     reloadTimer = cancel(reloadTimer);
     clickTimer = cancel(clickTimer);
+    cancelBoardLookup();
+    boardCache.clear();
+    shownBoards = [];
     titleCache = null;
     recentCache = null;
     pointer = null;
@@ -3548,6 +3597,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     curve,
     later,
     cancel,
+    boardsStale,
     frame,
     state,
     titleOf,

@@ -104,13 +104,18 @@ export const SCENARIOS = {
       boardsWith: () => boards.map((board) => ({ ...board })),
     });
     await h.open("p-alpha");
+    h.assert(drawnCards(h).length > 0, "the map is drawn first");
+    h.equal(boardNodes(h).length, 0, "no board node before the lookup delay");
+    h.equal(diagram.calls.filter((call) => call[0] === "boardsWith").length, 0, "no board lookup before the delay");
+    await h.wait(500);
+    h.equal(diagram.calls.filter((call) => call[0] === "boardsWith").length, 1, "one board lookup after the delay");
     h.assert(
       boardNodes(h).some((el) => (el.getAttribute("aria-label") || "").includes("Planning")),
       "the first board is drawn",
     );
     boards.push({ uid: "board-arch", title: "Archive" });
     diagram.emit("change", { boardUid: "board-arch" });
-    await h.wait(800);
+    await h.wait(1200);
     const labels = boardNodes(h).map((el) => el.getAttribute("aria-label") || "");
     h.assert(labels.some((label) => label.includes("Archive")), "the second board appears after change");
     h.assert(labels.some((label) => label.includes("Planning")), "the first board stays");
@@ -128,6 +133,7 @@ export const SCENARIOS = {
       ] : []),
     });
     await h.open("p-alpha");
+    await h.wait(500);
     const nodes = boardNodes(h);
     const labels = nodes.map((el) => el.getAttribute("aria-label") || el.title || "");
     h.assert(
@@ -150,6 +156,7 @@ export const SCENARIOS = {
       ] : []),
     });
     await h.open("p-alpha");
+    await h.wait(500);
     const node = boardNodes(h).find((el) => el.dataset.uid === "board-v");
     h.assert(node, "the board node is drawn");
     h.contextmenu(node);

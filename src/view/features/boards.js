@@ -82,6 +82,7 @@ export function createBoards(ctx) {
   }
 
   function queueReload() {
+    ctx.boardsStale?.();
     if (!ctx.state?.isOpen || typeof ctx.later !== "function") return;
     if (typeof ctx.cancel === "function") reloadTimer = ctx.cancel(reloadTimer);
     reloadTimer = ctx.later(() => {
@@ -292,6 +293,7 @@ export function createBoards(ctx) {
     const at = placeBelow(cards);
     try {
       await api.addCard(board.uid, { ref: subject.text, at });
+      queueReload();
       if (ctx.state?.isOpen) ctx.setStatus?.(`Added to ${board.title}.`, true);
     } catch (error) {
       if (ctx.state?.isOpen) ctx.setStatus?.(addFailure(error));
@@ -405,6 +407,7 @@ export function createBoards(ctx) {
       const added = full
         ? await writeFull(api, board, plan, drawArrows)
         : await writeBasic(api, board, plan);
+      queueReload();
       if (!ctx.state?.isOpen) return;
       const count = plan.cards.length;
       const word = count === 1 ? "card" : "cards";

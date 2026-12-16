@@ -745,6 +745,7 @@ test("open hides Find a page and Show on board uses the shipped plan", async () 
     assert.notEqual(manyPlan.boards[0].card, manyPlan.boards[0].page);
     boards = [one];
     compass.open("page-1");
+    await new Promise((resolve) => setTimeout(resolve, 450));
     const boardNode = [...doc.querySelectorAll(".compass-node")].find((node) => node.dataset.uid === "board-1");
     assert.ok(boardNode);
     fire(boardNode, "click");
@@ -918,4 +919,154 @@ test("new settings read rules parse JSON arrays, clamp integers, trim strings, a
   });
   assert.equal(high.mindmapGenerations, 1);
   assert.equal(high.wanderSeconds, 15);
+});
+
+async function withBoardLookups(rowsFor, run) {
+  const api = fakeExtensionApi();
+  installRoam(api.calls);
+  const previous = {
+    document: globalThis.document,
+    window: globalThis.window,
+    computed: globalThis.getComputedStyle,
+    add: globalThis.addEventListener,
+    remove: globalThis.removeEventListener,
+    dispatch: globalThis.dispatchEvent,
+  };
+  const doc = installDocument();
+  globalThis.document = doc;
+  globalThis.window = globalThis;
+  globalThis.getComputedStyle = () => ({ backgroundColor: "rgb(255, 255, 255)", color: "rgb(0, 0, 0)" });
+  listen(globalThis);
+  const counts = { boardsWith: 0, boardsOn: 0 };
+  const listeners = new Set();
+  globalThis.PlexusDiagram = {
+    boardsWith(uid) {
+      counts.boardsWith += 1;
+      counts.last = uid;
+      return rowsFor(uid);
+    },
+    boardsOn() {
+      counts.boardsOn += 1;
+      return [];
+    },
+    cardsOf() {
+      return [];
+    },
+    addEventListener(type, fn) {
+      if (type === "change") listeners.add(fn);
+    },
+    removeEventListener(type, fn) {
+      if (type === "change") listeners.delete(fn);
+    },
+  };
+  const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+  const nodes = () => [...doc.querySelectorAll(".compass-node")];
+  const boardUids = () => nodes().filter((node) => String(node.dataset.uid).startsWith("board-")).map((node) => node.dataset.uid);
+  try {
+    await extension.onload({ extensionAPI: api, extension: { version: "lookup" } });
+    const compass = versionHost().RoamCompass;
+    await run({ compass, doc, counts, wait, nodes, boardUids, emitChange: () => { for (const fn of [...listeners]) fn({}); } });
+  } finally {
+    await wait(0);
+    await extension.onunload();
+    delete globalThis.PlexusDiagram;
+    delete globalThis.roamAlphaAPI;
+    for (const [key, name] of [["document", "document"], ["window", "window"], ["computed", "getComputedStyle"], ["add", "addEventListener"], ["remove", "removeEventListener"], ["dispatch", "dispatchEvent"]]) {
+      if (previous[key] === undefined) delete globalThis[name];
+      else globalThis[name] = previous[key];
+    }
+    delete globalThis._listeners;
+  }
+}
+
+test("the map is drawn before the board lookup, which runs once 400 ms later", async () => {
+  await withBoardLookups(() => [{ uid: "board-1", title: "One" }, { uid: "board-2", title: "Two" }], async ({ compass, counts, wait, nodes, boardUids }) => {
+    compass.open("page-1");
+    assert.deepEqual([counts.boardsWith, counts.boardsOn], [0, 0]);
+    assert.ok(nodes().length > 0);
+    assert.deepEqual(boardUids(), []);
+    await wait(300);
+    assert.deepEqual([counts.boardsWith, counts.boardsOn], [0, 0]);
+    await wait(250);
+    assert.deepEqual([counts.boardsWith, counts.boardsOn], [1, 1]);
+    assert.deepEqual(boardUids().sort(), ["board-1", "board-2"]);
+    const titles = nodes().filter((node) => String(node.dataset.uid).startsWith("board-")).map((node) => node.title).sort();
+    assert.deepEqual(titles, ["One \u2014 On board", "Two \u2014 On board"]);
+    compass.open("page-1");
+    compass.open("page-1");
+    await wait(500);
+    assert.deepEqual([counts.boardsWith, counts.boardsOn], [1, 1], "a second rebuild of the same center adds no call");
+    assert.deepEqual(boardUids().sort(), ["board-1", "board-2"]);
+  });
+});
+
+test("each center is looked up once, and a center left early is never looked up", async () => {
+  const seen = [];
+  await withBoardLookups((uid) => { seen.push(uid); return [{ uid: "board-1", title: "One" }]; }, async ({ compass, wait }) => {
+    compass.open("page-1");
+    await wait(450);
+    compass.focus("page-2");
+    await wait(450);
+    compass.focus("page-1");
+    await wait(450);
+    assert.deepEqual(seen, ["page-1", "page-2"]);
+    compass.focus("page-3");
+    await wait(150);
+    compass.focus("page-1");
+    await wait(550);
+    assert.deepEqual(seen, ["page-1", "page-2"], "page-3 was left before 400 ms");
+  });
+});
+
+test("repeated rebuilds do not postpone the lookup", async () => {
+  await withBoardLookups(() => [{ uid: "board-1", title: "One" }], async ({ compass, counts, wait, boardUids }) => {
+    compass.open("page-1");
+    for (let i = 0; i < 3; i += 1) {
+      await wait(100);
+      compass.open("page-1");
+    }
+    await wait(150);
+    assert.equal(counts.boardsWith, 1);
+    assert.deepEqual(boardUids(), ["board-1"]);
+  });
+});
+
+test("a diagram change keeps the board nodes and looks up again once", async () => {
+  let rows = [{ uid: "board-1", title: "One" }];
+  await withBoardLookups(() => rows, async ({ compass, counts, wait, boardUids, emitChange }) => {
+    compass.open("page-1");
+    await wait(450);
+    assert.equal(counts.boardsWith, 1);
+    emitChange();
+    emitChange();
+    await wait(350);
+    assert.deepEqual(boardUids(), ["board-1"], "stale rows stay on the map");
+    assert.equal(counts.boardsWith, 1);
+    await wait(500);
+    assert.equal(counts.boardsWith, 2);
+    assert.deepEqual(boardUids(), ["board-1"]);
+    rows = [{ uid: "board-1", title: "One" }, { uid: "board-2", title: "Two" }];
+    emitChange();
+    await wait(850);
+    assert.equal(counts.boardsWith, 3);
+    assert.deepEqual(boardUids().sort(), ["board-1", "board-2"]);
+  });
+});
+
+test("close empties the board cache; reopening draws first and looks up later", async () => {
+  await withBoardLookups(() => [{ uid: "board-1", title: "One" }], async ({ compass, doc, counts, wait, boardUids }) => {
+    compass.open("page-1");
+    await wait(450);
+    assert.equal(counts.boardsWith, 1);
+    for (let press = 0; press < 8 && compass.isOpen(); press += 1) {
+      doc.dispatchEvent({ type: "keydown", key: "Escape", target: doc.body, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+    }
+    assert.equal(compass.isOpen(), false);
+    compass.open("page-1");
+    assert.deepEqual(boardUids(), []);
+    assert.equal(counts.boardsWith, 1);
+    await wait(450);
+    assert.equal(counts.boardsWith, 2);
+    assert.deepEqual(boardUids(), ["board-1"]);
+  });
 });
