@@ -794,6 +794,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     return [...builtIn, ...features.collect("commands")];
   }
 
+  function cachedFacts(nodes) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const emptyUids = new Set();
+    for (const node of list) {
+      if (node && typeof node.uid === "string" && emptyNode(node)) {
+        emptyUids.add(node.uid);
+      }
+    }
+    const typeAttribute = settings?.typeAttribute || "Type";
+    return factsFor(list, pageAttrCache, { typeAttribute, emptyUids });
+  }
+
   function facts(nodes) {
     const list = Array.isArray(nodes) ? nodes : [];
     const missing = [];
@@ -817,14 +829,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         }
       }
     }
-    const emptyUids = new Set();
-    for (const node of list) {
-      if (node && typeof node.uid === "string" && emptyNode(node)) {
-        emptyUids.add(node.uid);
-      }
-    }
-    const typeAttribute = settings?.typeAttribute || "Type";
-    return factsFor(list, pageAttrCache, { typeAttribute, emptyUids });
+    return cachedFacts(list);
   }
 
   // ---- loading ----
@@ -832,6 +837,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function expandedFor(uid) {
     if (!expandedZones.has(uid)) expandedZones.set(uid, new Set());
     return expandedZones.get(uid);
+  }
+
+  function isZoneExpanded(zone) {
+    return Boolean(current && zone && expandedFor(current).has(zone));
   }
 
   function rowsFor(uid) {
@@ -845,6 +854,51 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     return isEmptyPage(node?.kind, emptyCounts[node?.uid]);
   }
 
+  function snapshotPageUids(snap) {
+    const uids = [];
+    const seen = new Set();
+    const add = (entity) => {
+      if (typeof entity?.title !== "string" || !entity.title) return;
+      const uid = entity.uid;
+      if (typeof uid !== "string" || !uid || seen.has(uid)) return;
+      seen.add(uid);
+      uids.push(uid);
+    };
+    for (const harc of snap?.out ?? []) {
+      for (const v of harc.values ?? []) add(v);
+    }
+    for (const harc of snap?.in ?? []) add(harc.entity);
+    for (const m of snap?.mentions ?? []) {
+      add(m.page);
+      for (const r of m.refs ?? []) add(r);
+    }
+    if (snap?.namespace) {
+      add(snap.namespace.parent);
+      for (const p of snap.namespace.children ?? []) add(p);
+      for (const p of snap.namespace.siblings ?? []) add(p);
+    }
+    if (snap?.days) {
+      for (const key of ["previous", "next", "previousWithContent", "nextWithContent", "week", "month", "year", "yearAgo"]) {
+        add(snap.days[key]);
+      }
+      for (const p of snap.days.days ?? []) add(p);
+      for (const p of snap.days.weeks ?? []) add(p);
+      for (const p of snap.days.months ?? []) add(p);
+    }
+    const walkRefs = (blocks) => {
+      for (const b of blocks ?? []) {
+        for (const r of b?.refs ?? []) add(r);
+        walkRefs(b?.children);
+      }
+    };
+    walkRefs(snap?.outline);
+    for (const peer of snap?.peers ?? []) {
+      for (const row of peer?.incoming ?? []) add(row?.entity);
+      for (const row of peer?.outgoing ?? []) add(row?.value);
+    }
+    return uids;
+  }
+
   function rebuild() {
     if (!snapshot || !settings) return;
     const diagram = settings.boards === false ? null : diagramApi();
@@ -856,11 +910,23 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       boards = boardPlan(diagram, current);
       if (openBoardUid) cards = cardPlan(diagram, openBoardUid, limit);
     }
+    let preEmptyCounts = null;
+    if (settings.model?.emptyPages === false) {
+      try {
+        const candidatePages = snapshotPageUids(snapshot);
+        if (typeof host.hasChildren === "function") preEmptyCounts = host.hasChildren(candidatePages) ?? {};
+        else if (typeof host.childCounts === "function") preEmptyCounts = host.childCounts(candidatePages) ?? {};
+      } catch (error) {
+        console.error("[compass] child counts", error);
+        preEmptyCounts = {};
+      }
+    }
     hood = buildNeighborhood(snapshot, settings.model, {
       expanded: expandedFor(current),
       regionLabel: plexusRegionLabels(plexus()),
       boards,
       cards,
+      ...(preEmptyCounts ? { emptyCounts: preEmptyCounts } : {}),
     });
     const refreshEmptyCounts = (nodes) => {
       try {
@@ -871,12 +937,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         emptyCounts = {};
       }
     };
-    refreshEmptyCounts(hood.nodes);
+    if (preEmptyCounts) emptyCounts = preEmptyCounts;
+    else refreshEmptyCounts(hood.nodes);
     const initialPages = hood.nodes.filter((node) => node.kind === "page").map((node) => node.uid).join("\0");
     hood = features.pipe("transformHood", hood);
-    nodeByUid = new Map(hood.nodes.map((node) => [node.uid, node]));
+    nodeByUid = new Map();
+    if (hood.allByZone) {
+      for (const list of Object.values(hood.allByZone)) {
+        for (const node of list ?? []) if (node?.uid) nodeByUid.set(node.uid, node);
+      }
+    }
+    for (const node of hood.nodes) if (node?.uid) nodeByUid.set(node.uid, node);
     const finalPages = hood.nodes.filter((node) => node.kind === "page").map((node) => node.uid).join("\0");
-    if (finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
+    if (!preEmptyCounts && finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
   }
 
   function load({ navigate = false } = {}) {
@@ -1187,6 +1260,10 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       hue: hueFor(enriched, settings),
       type,
     };
+  }
+
+  function cachedTypeInfo(node) {
+    return typeInfo(node, node ? cachedFacts([node]) : null);
   }
 
   function centerTypeName(center, info) {
@@ -1524,7 +1601,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   function renderZoneCounts(hidden) {
     for (const side of ["north", "south", "west", "east", "siblings"]) {
-      const members = hood.nodes.filter((node) => node.zone === side);
+      const members = !settings?.group && hood.allByZone?.[side]
+        ? hood.allByZone[side]
+        : hood.nodes.filter((node) => node.zone === side);
       const label = zoneCounts[side];
       const total = members.length;
       const shown = members.filter((node) => !hidden.has(node.uid)).length;
@@ -1819,7 +1898,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const keep = new Set([hood.center.uid, ...boxes.keys()]);
 
     for (const [uid, element] of nodeEls) {
-      if (keep.has(uid)) continue;
+      if (keep.has(uid) || element.closest?.(".compass-stack")) continue;
       element.remove();
       nodeEls.delete(uid);
       dropThumb(uid);
@@ -1830,6 +1909,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const entering = [];
     const place = (uid, box, isCenter, node) => {
       let element = nodeEls.get(uid);
+      if (element?.closest?.(".compass-stack")) element = null;
       if (!element) {
         element = el("div");
         element.dataset.uid = uid;
@@ -1923,7 +2003,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       empty.style.transform = `translate(-50%, ${geometry.center.h / 2 + 36}px)`;
     }
     updateButtons();
-    features.each("afterRender", { hood, geometry, boxes, nodeEls, view: "compass" });
+    features.each("afterRender", { hood, geometry, boxes, nodeEls, view: "compass", hidden });
     if (navigate) fit(true);
   }
 
@@ -2092,13 +2172,21 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
       group.dataset.side = edgeSideFor(node);
+      group.setAttribute("tabindex", "0");
+      group.setAttribute("role", "button");
       if (node.style === "typed") {
-        const primaryAttr = node.evidence?.find?.((item) => item?.kind === "typed")?.attribute;
-        const wordColor = primaryAttr ? features.get("words")?.describe?.(primaryAttr)?.color : "";
+        const primary = node.evidence?.find?.((item) => item?.kind === "typed");
+        const wordsFeature = features.get("words");
+        const wordColor = (primary?.attribute && wordsFeature?.describe?.(primary.attribute)?.color)
+          || (primary?.caption && wordsFeature?.describe?.(primary.caption)?.color)
+          || "";
         if (isHue(wordColor)) group.dataset.wordHue = wordColor.toLowerCase();
       }
       const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
-      if (tip) group.dataset.tip = tip;
+      if (tip) {
+        group.dataset.tip = tip;
+        group.setAttribute("aria-label", tip);
+      }
       if (sourceUid) group.dataset.source = sourceUid;
       const hit = svg("path", "compass-edge-hit");
       hit.setAttribute("d", shape.d);
@@ -2330,6 +2418,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     });
     menu.append(item);
     return item;
+  }
+
+  function showEdgeMenu(uid, clientX, clientY) {
+    hideFloating();
+    const node = nodeByUid.get(uid);
+    if (!node) return;
+    menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
+    for (const extra of features.collect("edgeMenu", uid, node)) {
+      if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
+    }
+    placeFloating(menu, clientX, clientY);
+    menu.querySelector("button")?.focus();
   }
 
   function showMenu(uid, clientX, clientY) {
@@ -2582,7 +2682,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle, .compass-stack-head, .compass-stack-filter, .compass-stack-resize")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
@@ -2794,7 +2894,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       placeFloating(menu, event.clientX, event.clientY);
       return;
     }
-    if (element.classList.contains("compass-edge")) showDetails(element.dataset.uid, event.clientX, event.clientY);
+    if (element.classList.contains("compass-edge")) showEdgeMenu(element.dataset.uid, event.clientX, event.clientY);
     else showMenu(element.dataset.uid, event.clientX, event.clientY);
   }
 
@@ -3018,6 +3118,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       else if (!element.classList.contains("compass-node-center")) focusUid(element.dataset.uid);
       return;
     }
+    const focusedEdge = event.target.closest?.(".compass-edge");
+    if (focusedEdge?.dataset?.uid && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
+      event.preventDefault();
+      const rect = focusedEdge.getBoundingClientRect();
+      showEdgeMenu(focusedEdge.dataset.uid, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return;
+    }
     if (element && (event.key === "ContextMenu" || (event.shiftKey && event.key === "F10"))) {
       event.preventDefault();
       const rect = element.getBoundingClientRect();
@@ -3096,7 +3203,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     iconButton,
     applyHue,
     typeInfo,
+    cachedTypeInfo,
     centerTypeName,
+    emptyNode,
+    edgeFromCenter,
+    isZoneExpanded,
     svg,
     guard,
     clamp,
@@ -3120,6 +3231,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     hideFloating,
     menuItem,
     showMenu,
+    showEdgeMenu,
     showDetails,
     openZonePop,
     openSidebar,
@@ -3136,6 +3248,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     addBarButton,
     commands,
     facts,
+    cachedFacts,
   });
   for (const create of FEATURES) features.add(create(ctx));
 

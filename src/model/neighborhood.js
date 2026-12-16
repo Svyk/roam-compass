@@ -103,11 +103,17 @@ export function modelSettings(raw = {}) {
     notRelations,
     wordLabels,
     links: flag(raw?.links, true),
+    mentions: flag(raw?.mentions, true),
     siblings: flag(raw?.siblings, true),
+    emptyPages: flag(raw?.emptyPages, true),
+    blocks: flag(raw?.blocks, true),
+    drawings: flag(raw?.drawings, true),
+    boards: flag(raw?.boards, true),
     badges: flag(raw?.badges, true),
     skipEmptyDays: flag(raw?.skipEmptyDays, true),
     onThisDay: flag(raw?.onThisDay, true),
     doneTasks: flag(raw?.doneTasks, false),
+    linksSide: raw?.linksSide === "friends" ? "friends" : "children",
     weekFormat: typeof raw?.weekFormat === "string" && raw.weekFormat.trim() ? raw.weekFormat.trim() : "YYYY-[W]WW",
     monthFormat: typeof raw?.monthFormat === "string" && raw.monthFormat.trim() ? raw.monthFormat.trim() : "MMMM YYYY",
     weekStart: raw?.weekStart === "sunday" ? "sunday" : "monday",
@@ -704,15 +710,18 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   }
 
   const mentionBlocks = [];
+  const linkRole = settings.linksSide === "friends" ? "friend" : "child";
   if (settings.links) {
     walk(source.outline, (block) => {
       if (typedValueBlocks.has(block.uid)) return;
       const attribute = parseAttribute(block.string);
       if (attribute && typedSources.has(block.uid) && tailShape(attribute.tail).kind === "refs") return;
       for (const ref of linkRefs(block)) {
-        add(ref, { kind: "link", role: "child", sourceUid: block.uid });
+        add(ref, { kind: "link", role: linkRole, sourceUid: block.uid });
       }
     });
+  }
+  if (settings.mentions) {
     for (const mention of source.mentions ?? []) {
       if (!mention?.uid || inboundSources.has(mention.uid) || outline.index.has(mention.uid)) continue;
       if (mention.uid === centerUid || !mention.page?.uid || mention.page.uid === centerUid) continue;
@@ -721,13 +730,31 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     }
   }
 
+  const emptyCounts = options.emptyCounts && typeof options.emptyCounts === "object"
+    ? options.emptyCounts
+    : (source.childCounts && typeof source.childCounts === "object" ? source.childCounts : null);
+  const isExcluded = (entity, kind, task) => {
+    const drawing = kind === "block" && isDrawingLike(entity);
+    if (drawing && !settings.drawings) return true;
+    if (!drawing && kind === "block" && !settings.blocks) return true;
+    if (!settings.doneTasks && task === "done") return true;
+    if (!settings.emptyPages && kind === "page") {
+      if (emptyCounts && Object.prototype.hasOwnProperty.call(emptyCounts, entity.uid)) {
+        if (emptyCounts[entity.uid] === 0) return true;
+      } else if (Number.isFinite(entity?.childCount) && entity.childCount === 0) {
+        return true;
+      }
+    }
+    return false;
+  };
+
   const nodes = [];
   const periodOrders = new Map();
   for (const [uid, items] of evidence) {
     const entity = entities.get(uid);
     const kind = kindOf(entity);
     const task = kind === "block" ? taskState(entity?.string) : null;
-    if (!settings.doneTasks && task === "done") continue;
+    if (isExcluded(entity, kind, task)) continue;
     const picked = pickRole(items);
     const typed = picked.strongest.filter((item) => item.kind === "typed");
     const built = labelOf(entity, resolveRegion, refMap);
@@ -770,7 +797,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       if (!isNode(entity) || entity.uid === centerUid || placed.has(entity.uid) || !north.has(via)) return;
       const kind = kindOf(entity);
       const task = kind === "block" ? taskState(entity?.string) : null;
-      if (!settings.doneTasks && task === "done") return;
+      if (isExcluded(entity, kind, task)) return;
       const existing = siblings.get(entity.uid);
       if (existing) {
         existing.evidence.push(item);
@@ -829,18 +856,28 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
 
   const overflow = {};
   const kept = [];
+  const allByZone = {};
   for (const zone of ZONES) {
     const members = nodes
       .filter((node) => node.zone === zone)
       .sort((a, b) => compareNodes(a, b, settings.sort, periodOrders));
-    const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, 200) : settings.maxPerZone;
+    allByZone[zone] = members;
+    const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, members.length) : settings.maxPerZone;
     kept.push(...members.slice(0, limit));
     if (members.length > settings.maxPerZone) {
       overflow[zone] = { shown: Math.min(limit, members.length), total: members.length };
     }
   }
-  appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
-  appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+  if (settings.boards) {
+    const beforeKept = new Set(kept.map((node) => node.uid));
+    appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
+    appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+    for (const node of kept) {
+      if (beforeKept.has(node.uid)) continue;
+      const bucket = allByZone[node.zone];
+      if (bucket && !bucket.some((item) => item.uid === node.uid)) bucket.push(node);
+    }
+  }
   const keptUids = new Set(kept.map((node) => node.uid));
   for (const node of kept) if (node.via && !keptUids.has(node.via)) node.via = null;
 
@@ -860,6 +897,7 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   return {
     center: centerOut,
     nodes: kept,
+    allByZone,
     overflow,
     outline: outline.rows,
     outlineIndex: outline.index,

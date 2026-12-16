@@ -1,3 +1,10 @@
+import {
+  DEFAULT_HIDDEN_HERE_JSON,
+  DEFAULT_SIDE_SIZES_JSON,
+  LINKS_SIDE_OPTIONS,
+  parseHiddenHere,
+  parseSideSizes,
+} from "./model/busy.js";
 import { MODEL_DEFAULTS } from "./model/neighborhood.js";
 import { DEFAULT_TYPE_STYLES_JSON, parseTypeStyles } from "./model/types.js";
 import { VIEWS } from "./model/views.js";
@@ -12,7 +19,11 @@ export const SETTING_IDS = Object.freeze({
   next: "compass-next",
   hidden: "compass-hidden",
   links: "compass-links",
+  mentions: "compass-mentions",
   siblings: "compass-siblings",
+  emptyPages: "compass-empty-pages",
+  blocks: "compass-blocks",
+  linksSide: "compass-links-side",
   badges: "compass-badges",
   sidecar: "compass-sidecar",
   outline: "compass-outline",
@@ -53,6 +64,8 @@ export const SETTING_IDS = Object.freeze({
   labels: "compass-labels",
   hoverDim: "compass-hover-dim",
   words: "compass-words",
+  sideSizes: "compass-side-sizes",
+  hiddenHere: "compass-hidden-here",
 });
 
 export const DEFAULTS = Object.freeze({
@@ -64,7 +77,11 @@ export const DEFAULTS = Object.freeze({
   "compass-next": MODEL_DEFAULTS.next,
   "compass-hidden": MODEL_DEFAULTS.hidden,
   "compass-links": true,
+  "compass-mentions": true,
   "compass-siblings": true,
+  "compass-empty-pages": true,
+  "compass-blocks": true,
+  "compass-links-side": "children",
   "compass-badges": true,
   "compass-sidecar": true,
   "compass-outline": false,
@@ -105,11 +122,16 @@ export const DEFAULTS = Object.freeze({
   "compass-labels": true,
   "compass-hover-dim": "always",
   "compass-words": DEFAULT_WORDS_JSON,
+  "compass-side-sizes": DEFAULT_SIDE_SIZES_JSON,
+  "compass-hidden-here": DEFAULT_HIDDEN_HERE_JSON,
 });
 
 const SWITCHES = new Set([
   SETTING_IDS.links,
+  SETTING_IDS.mentions,
   SETTING_IDS.siblings,
+  SETTING_IDS.emptyPages,
+  SETTING_IDS.blocks,
   SETTING_IDS.badges,
   SETTING_IDS.sidecar,
   SETTING_IDS.outline,
@@ -140,6 +162,7 @@ const SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
   [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
   [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"]),
+  [SETTING_IDS.linksSide]: LINKS_SIDE_OPTIONS,
 });
 
 const ROWS = [
@@ -150,8 +173,12 @@ const ROWS = [
   [SETTING_IDS.previous, "Previous (west)", "The value sits left; seen from the value, this page sits right. Write `Name|Partner` to pair two fields so each end gets its own word."],
   [SETTING_IDS.next, "Next (east)", "The value sits right; seen from the value, this page sits left. Write `Name|Partner` to pair two fields so each end gets its own word."],
   [SETTING_IDS.hidden, "Hidden", "Attributes Compass leaves out."],
-  [SETTING_IDS.links, "Plain links", "Show [[links]] inside the outline (south) and linked references (north)."],
+  [SETTING_IDS.links, "Plain links", "Show [[links]] inside the outline."],
+  [SETTING_IDS.mentions, "Mentions", "Show pages that link to the center (linked references, north)."],
+  [SETTING_IDS.linksSide, "Plain links side", "Where plain [[links]] from the center land: children (south) or friends (west)."],
   [SETTING_IDS.siblings, "Siblings", "Show other children of the center's parents."],
+  [SETTING_IDS.emptyPages, "Empty pages", "Show linked pages that have no blocks yet."],
+  [SETTING_IDS.blocks, "Blocks", "Show block neighbors on the map."],
   [SETTING_IDS.badges, "Text values", "Show Name:: text values on the center card."],
   [SETTING_IDS.sidecar, "Sidecar", "Keep the center open in the right sidebar."],
   [SETTING_IDS.outline, "Outline", "Expand the center into its blocks."],
@@ -257,6 +284,16 @@ export function readCompassSettings(extensionAPI) {
   const skipEmptyDays = flag(read(SETTING_IDS.skipEmptyDays), true);
   const onThisDay = flag(read(SETTING_IDS.onThisDay), true);
   const doneTasks = flag(read(SETTING_IDS.doneTasks), false);
+  const links = flag(read(SETTING_IDS.links), true);
+  const mentions = flag(read(SETTING_IDS.mentions), true);
+  const siblings = flag(read(SETTING_IDS.siblings), true);
+  const emptyPages = flag(read(SETTING_IDS.emptyPages), true);
+  const blocks = flag(read(SETTING_IDS.blocks), true);
+  const drawings = flag(read(SETTING_IDS.drawings), true);
+  const boards = flag(read(SETTING_IDS.boards), true);
+  const linksSide = readChoice(read(SETTING_IDS.linksSide), SELECT_ITEMS[SETTING_IDS.linksSide], "children");
+  const sideSizes = parseSideSizes(read(SETTING_IDS.sideSizes));
+  const hiddenHere = parseHiddenHere(read(SETTING_IDS.hiddenHere));
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -267,8 +304,14 @@ export function readCompassSettings(extensionAPI) {
       next: read(SETTING_IDS.next),
       hidden: read(SETTING_IDS.hidden),
       words,
-      links: flag(read(SETTING_IDS.links), true),
-      siblings: flag(read(SETTING_IDS.siblings), true),
+      links,
+      mentions,
+      siblings,
+      emptyPages,
+      blocks,
+      drawings,
+      boards,
+      linksSide,
       badges: flag(read(SETTING_IDS.badges), true),
       skipEmptyDays,
       onThisDay,
@@ -281,8 +324,16 @@ export function readCompassSettings(extensionAPI) {
     },
     sidecar: flag(read(SETTING_IDS.sidecar), true),
     outline: flag(read(SETTING_IDS.outline), false),
-    drawings: flag(read(SETTING_IDS.drawings), true),
-    boards: flag(read(SETTING_IDS.boards), true),
+    links,
+    mentions,
+    siblings,
+    emptyPages,
+    blocks,
+    drawings,
+    boards,
+    linksSide,
+    sideSizes,
+    hiddenHere,
     follow: flag(read(SETTING_IDS.follow), false),
     relatedDrawings: flag(read(SETTING_IDS.relatedDrawings), true),
     pins: readPins(read(SETTING_IDS.pins)),

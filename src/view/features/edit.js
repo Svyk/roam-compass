@@ -348,6 +348,15 @@ export function createEdit(ctx) {
       return items;
     },
 
+    edgeMenu(_uid, node) {
+      const target = node?.writable
+        ?? node?.evidence?.find?.((item) => item?.kind === "typed" && item?.writable === true && item?.sourceUid);
+      if (!target) return [];
+      const resolved = resolveContext(node, target);
+      if (!resolved) return [];
+      return [{ title: "Unlink", run: () => openDialog("unlink", resolved) }];
+    },
+
     onEscape() {
       if (!pending || !backdrop || backdrop.hidden) return false;
       closeDialog();

@@ -2714,11 +2714,17 @@ function modelSettings(raw = {}) {
     notRelations,
     wordLabels,
     links: flag(raw?.links, true),
+    mentions: flag(raw?.mentions, true),
     siblings: flag(raw?.siblings, true),
+    emptyPages: flag(raw?.emptyPages, true),
+    blocks: flag(raw?.blocks, true),
+    drawings: flag(raw?.drawings, true),
+    boards: flag(raw?.boards, true),
     badges: flag(raw?.badges, true),
     skipEmptyDays: flag(raw?.skipEmptyDays, true),
     onThisDay: flag(raw?.onThisDay, true),
     doneTasks: flag(raw?.doneTasks, false),
+    linksSide: raw?.linksSide === "friends" ? "friends" : "children",
     weekFormat: typeof raw?.weekFormat === "string" && raw.weekFormat.trim() ? raw.weekFormat.trim() : "YYYY-[W]WW",
     monthFormat: typeof raw?.monthFormat === "string" && raw.monthFormat.trim() ? raw.monthFormat.trim() : "MMMM YYYY",
     weekStart: raw?.weekStart === "sunday" ? "sunday" : "monday",
@@ -3243,15 +3249,18 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     }
   }
   const mentionBlocks = [];
+  const linkRole = settings.linksSide === "friends" ? "friend" : "child";
   if (settings.links) {
     walk(source.outline, (block) => {
       if (typedValueBlocks.has(block.uid)) return;
       const attribute = parseAttribute(block.string);
       if (attribute && typedSources.has(block.uid) && tailShape(attribute.tail).kind === "refs") return;
       for (const ref of linkRefs(block)) {
-        add(ref, { kind: "link", role: "child", sourceUid: block.uid });
+        add(ref, { kind: "link", role: linkRole, sourceUid: block.uid });
       }
     });
+  }
+  if (settings.mentions) {
     for (const mention of source.mentions ?? []) {
       if (!mention?.uid || inboundSources.has(mention.uid) || outline.index.has(mention.uid)) continue;
       if (mention.uid === centerUid || !mention.page?.uid || mention.page.uid === centerUid) continue;
@@ -3259,13 +3268,28 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       mentionBlocks.push(mention);
     }
   }
+  const emptyCounts = options.emptyCounts && typeof options.emptyCounts === "object" ? options.emptyCounts : source.childCounts && typeof source.childCounts === "object" ? source.childCounts : null;
+  const isExcluded = (entity, kind, task) => {
+    const drawing = kind === "block" && isDrawingLike(entity);
+    if (drawing && !settings.drawings) return true;
+    if (!drawing && kind === "block" && !settings.blocks) return true;
+    if (!settings.doneTasks && task === "done") return true;
+    if (!settings.emptyPages && kind === "page") {
+      if (emptyCounts && Object.prototype.hasOwnProperty.call(emptyCounts, entity.uid)) {
+        if (emptyCounts[entity.uid] === 0) return true;
+      } else if (Number.isFinite(entity?.childCount) && entity.childCount === 0) {
+        return true;
+      }
+    }
+    return false;
+  };
   const nodes = [];
   const periodOrders = /* @__PURE__ */ new Map();
   for (const [uid, items] of evidence) {
     const entity = entities.get(uid);
     const kind = kindOf(entity);
     const task = kind === "block" ? taskState(entity?.string) : null;
-    if (!settings.doneTasks && task === "done") continue;
+    if (isExcluded(entity, kind, task)) continue;
     const picked = pickRole(items);
     const typed = picked.strongest.filter((item) => item.kind === "typed");
     const built = labelOf(entity, resolveRegion, refMap);
@@ -3305,7 +3329,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
       if (!isNode(entity) || entity.uid === centerUid || placed.has(entity.uid) || !north.has(via)) return;
       const kind = kindOf(entity);
       const task = kind === "block" ? taskState(entity?.string) : null;
-      if (!settings.doneTasks && task === "done") return;
+      if (isExcluded(entity, kind, task)) return;
       const existing = siblings.get(entity.uid);
       if (existing) {
         existing.evidence.push(item);
@@ -3363,16 +3387,26 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   }
   const overflow = {};
   const kept = [];
+  const allByZone = {};
   for (const zone of ZONES) {
     const members = nodes.filter((node) => node.zone === zone).sort((a, b) => compareNodes(a, b, settings.sort, periodOrders));
-    const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, 200) : settings.maxPerZone;
+    allByZone[zone] = members;
+    const limit = expanded.has(zone) ? Math.max(settings.maxPerZone, members.length) : settings.maxPerZone;
     kept.push(...members.slice(0, limit));
     if (members.length > settings.maxPerZone) {
       overflow[zone] = { shown: Math.min(limit, members.length), total: members.length };
     }
   }
-  appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
-  appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+  if (settings.boards) {
+    const beforeKept = new Set(kept.map((node) => node.uid));
+    appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
+    appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+    for (const node of kept) {
+      if (beforeKept.has(node.uid)) continue;
+      const bucket = allByZone[node.zone];
+      if (bucket && !bucket.some((item) => item.uid === node.uid)) bucket.push(node);
+    }
+  }
   const keptUids = new Set(kept.map((node) => node.uid));
   for (const node of kept) if (node.via && !keptUids.has(node.via)) node.via = null;
   const centerBuilt = center.kind === "block" ? blockLabel(centerUid, center.string, 120, resolveRegion, refMap) : { text: center.title || "", parts: null };
@@ -3388,6 +3422,7 @@ function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   return {
     center: centerOut,
     nodes: kept,
+    allByZone,
     overflow,
     outline: outline.rows,
     outlineIndex: outline.index,
@@ -3599,6 +3634,823 @@ function planAttributeWrite({ attribute, title, targetUid, existing } = {}) {
   return safeWrite([createOp]);
 }
 
+// src/model/layout.js
+var NODE = Object.freeze({ w: 180, h: 34 });
+var SIBLING = Object.freeze({ w: 148, h: 28 });
+var ROW_H = 24;
+var SUB_H = 20;
+var COL_GAP = 14;
+var ROW_GAP = 12;
+var V_GAP = 64;
+var H_GAP = 72;
+var CHIP_GAP = 22;
+var HEADER_H = 56;
+var HEADER_TWO_H = 76;
+var BADGE_H = 24;
+var MAX_ROWS = 40;
+function nodeHeight(uid, baseH, sub) {
+  const count2 = sub?.[uid];
+  return typeof count2 === "number" && Number.isFinite(count2) && count2 > 0 ? baseH + count2 * SUB_H : baseH;
+}
+function gridWidth(count2, columns, width) {
+  const used = Math.min(count2, columns);
+  return used ? used * width + (used - 1) * COL_GAP : 0;
+}
+function grid(nodes, columns, direction, edge, sub) {
+  const rows = Math.ceil(nodes.length / columns);
+  const out = [];
+  let cursor = edge;
+  for (let row = 0; row < rows; row += 1) {
+    const start = row * columns;
+    const rowNodes = nodes.slice(start, start + columns);
+    const inRow = rowNodes.length;
+    const width = gridWidth(inRow, columns, NODE.w);
+    let rowH = 0;
+    for (const node of rowNodes) {
+      const h = nodeHeight(node.uid, NODE.h, sub);
+      if (h > rowH) rowH = h;
+    }
+    for (let column2 = 0; column2 < inRow; column2 += 1) {
+      const node = rowNodes[column2];
+      const h = nodeHeight(node.uid, NODE.h, sub);
+      out.push({
+        uid: node.uid,
+        zone: node.zone,
+        x: -width / 2 + column2 * (NODE.w + COL_GAP) + NODE.w / 2,
+        y: direction * (cursor + h / 2),
+        w: NODE.w,
+        h
+      });
+    }
+    cursor += rowH + ROW_GAP;
+  }
+  return out;
+}
+function column(nodes, x, top, size, gap, sub) {
+  let cursor = top;
+  return nodes.map((node) => {
+    const h = nodeHeight(node.uid, size.h, sub);
+    const item = {
+      uid: node.uid,
+      zone: node.zone,
+      x,
+      y: cursor + h / 2,
+      w: size.w,
+      h
+    };
+    cursor += h + gap;
+    return item;
+  });
+}
+function columnHeight(nodes, size, gap, sub) {
+  if (!nodes.length) return 0;
+  let total = (nodes.length - 1) * gap;
+  for (const node of nodes) total += nodeHeight(node.uid, size.h, sub);
+  return total;
+}
+var EMOJI_RE = /\p{Extended_Pictographic}/u;
+function isWideChar(ch) {
+  if (EMOJI_RE.test(ch)) return true;
+  const cp = ch.codePointAt(0);
+  return cp >= 4352 && cp <= 4447 || cp === 9001 || cp === 9002 || cp >= 11904 && cp <= 12350 || cp >= 12352 && cp <= 42191 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65040 && cp <= 65049 || cp >= 65072 && cp <= 65135 || cp >= 65281 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 131072 && cp <= 262141;
+}
+function displayWidth(text) {
+  let width = 0;
+  for (const ch of text) {
+    width += isWideChar(ch) ? 2 : 1;
+  }
+  return width;
+}
+function headerHeight(title, expanded = false) {
+  const text = typeof title === "string" ? title.trim() : "";
+  const limit = expanded ? 26 : 20;
+  return displayWidth(text) > limit ? HEADER_TWO_H : HEADER_H;
+}
+function centerSize({ badges = 0, rows = 0, more = false, title = "" } = {}) {
+  const expanded = rows > 0 || more;
+  const shown = Math.min(rows, MAX_ROWS) + (more ? 1 : 0);
+  const headerH = headerHeight(title, expanded);
+  return {
+    w: expanded ? 320 : 240,
+    h: headerH + (badges ? BADGE_H : 0) + (expanded ? shown * ROW_H + 8 : 0),
+    headerH
+  };
+}
+function layout(neighborhood, options = {}) {
+  const nodes = Array.isArray(neighborhood?.nodes) ? neighborhood.nodes : [];
+  const rowsIn = Array.isArray(options.rows) ? options.rows.slice(0, MAX_ROWS) : [];
+  const more = rowsIn.length < (options.rows?.length ?? 0);
+  const badges = neighborhood?.center?.badges?.length ?? 0;
+  const title = neighborhood?.center?.title ?? "";
+  const size = centerSize({ badges, rows: rowsIn.length, more, title });
+  const cw = size.w;
+  const ch = size.h;
+  const headH = size.headerH;
+  const flip = options.flip === true;
+  const oneSided = options.oneSided === true;
+  const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
+  const stackSpecs = options.stacks && typeof options.stacks === "object" ? options.stacks : null;
+  const hasStack = (name) => Boolean(stackSpecs && stackSpecs[name]);
+  const zone = (name) => hasStack(name) ? [] : nodes.filter((node) => node.zone === name);
+  const north = zone("north");
+  const south = zone("south");
+  const west = zone("west");
+  const east = zone("east");
+  const siblings = zone("siblings");
+  const northColumns = 3;
+  const southColumns = 4;
+  const stacks = {};
+  const makeStackFrame = (name, x, y, spec) => {
+    const w = spec.frameW;
+    const h = spec.frameH;
+    const left = x - w / 2;
+    const top = y - h / 2;
+    const vpLeft = left + spec.padX;
+    const vpTop = top + spec.headerH + spec.padY;
+    stacks[name] = {
+      zone: name,
+      x,
+      y,
+      w,
+      h,
+      left,
+      top,
+      right: left + w,
+      bottom: top + h,
+      viewport: {
+        left: vpLeft,
+        top: vpTop,
+        right: vpLeft + spec.viewportW,
+        bottom: vpTop + spec.viewportH,
+        w: spec.viewportW,
+        h: spec.viewportH
+      },
+      ...spec
+    };
+  };
+  const items = [];
+  if (hasStack("north")) {
+    const spec = stackSpecs.north;
+    const y = -(ch / 2 + V_GAP + spec.frameH / 2);
+    makeStackFrame("north", 0, y, spec);
+  } else {
+    items.push(...grid(north, northColumns, -1, ch / 2 + V_GAP, sub));
+  }
+  if (hasStack("south")) {
+    const spec = stackSpecs.south;
+    const y = ch / 2 + V_GAP + spec.frameH / 2;
+    makeStackFrame("south", 0, y, spec);
+  } else {
+    items.push(...grid(south, southColumns, 1, ch / 2 + V_GAP, sub));
+  }
+  const northHalfW = hasStack("north") ? stackSpecs.north.frameW / 2 : gridWidth(north.length, northColumns, NODE.w) / 2;
+  const southHalfW = hasStack("south") ? stackSpecs.south.frameW / 2 : gridWidth(south.length, southColumns, NODE.w) / 2;
+  const wideHalf = Math.max(cw / 2, northHalfW, southHalfW);
+  const lateralX = (height, colW = NODE.w) => {
+    const half = height / 2;
+    const clear = half <= ch / 2 + V_GAP - ROW_GAP;
+    return (clear ? cw / 2 : wideHalf) + H_GAP + colW / 2;
+  };
+  let eastOuter = 0;
+  if (oneSided) {
+    const westH = hasStack("west") ? stackSpecs.west.frameH : columnHeight(west, NODE, ROW_GAP, sub);
+    const eastH = hasStack("east") ? stackSpecs.east.frameH : columnHeight(east, NODE, ROW_GAP, sub);
+    const hasW = hasStack("west") || west.length > 0;
+    const hasE = hasStack("east") || east.length > 0;
+    const gapBetween = hasW && hasE ? ROW_GAP * 2 : 0;
+    const sharedH = westH + gapBetween + eastH;
+    const sharedClear = sharedH / 2 <= ch / 2;
+    const colW = Math.max(
+      NODE.w,
+      hasStack("west") ? stackSpecs.west.frameW : 0,
+      hasStack("east") ? stackSpecs.east.frameW : 0
+    );
+    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + colW / 2);
+    const sharedTop = -sharedH / 2;
+    if (hasStack("west")) makeStackFrame("west", sharedX, sharedTop + westH / 2, stackSpecs.west);
+    else items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
+    const eastTop = hasW ? sharedTop + westH + gapBetween : sharedTop;
+    if (hasStack("east")) makeStackFrame("east", sharedX, eastTop + eastH / 2, stackSpecs.east);
+    else items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
+  } else {
+    const westH = hasStack("west") ? stackSpecs.west.frameH : columnHeight(west, NODE, ROW_GAP, sub);
+    const eastH = hasStack("east") ? stackSpecs.east.frameH : columnHeight(east, NODE, ROW_GAP, sub);
+    const westW = hasStack("west") ? stackSpecs.west.frameW : NODE.w;
+    const eastW = hasStack("east") ? stackSpecs.east.frameW : NODE.w;
+    const westX = -lateralX(westH, westW);
+    const eastX = lateralX(eastH, eastW);
+    if (hasStack("west")) makeStackFrame("west", westX, 0, stackSpecs.west);
+    else items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
+    if (hasStack("east")) makeStackFrame("east", eastX, 0, stackSpecs.east);
+    else items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
+    eastOuter = hasStack("east") || east.length ? eastX + eastW / 2 : 0;
+  }
+  const sibW = hasStack("siblings") ? stackSpecs.siblings.frameW : SIBLING.w;
+  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + sibW / 2;
+  const siblingTop = -(ch / 2 + V_GAP + NODE.h);
+  if (hasStack("siblings")) {
+    makeStackFrame("siblings", siblingX, siblingTop + stackSpecs.siblings.frameH / 2, stackSpecs.siblings);
+  } else {
+    items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
+  }
+  if (flip) {
+    for (const item of items) {
+      if (item.zone === "west" || item.zone === "east" || item.zone === "siblings") {
+        item.x = item.x === 0 ? 0 : -item.x;
+      }
+    }
+    for (const name of ["west", "east", "siblings"]) {
+      const st = stacks[name];
+      if (!st) continue;
+      const nx = st.x === 0 ? 0 : -st.x;
+      makeStackFrame(name, nx, st.y, stackSpecs[name]);
+    }
+  }
+  const rowTop = -ch / 2 + headH + (badges ? BADGE_H : 0);
+  const rows = rowsIn.map((row, index) => ({
+    uid: row.uid,
+    depth: row.depth,
+    x: 0,
+    y: rowTop + ROW_H / 2 + index * ROW_H,
+    w: cw - 16,
+    h: ROW_H
+  }));
+  const chips = [];
+  const byZone = (name) => items.filter((item) => item.zone === name);
+  for (const name of Object.keys(neighborhood?.overflow ?? {})) {
+    const st = stacks[name];
+    if (st) {
+      const x2 = name === "north" || name === "south" ? 0 : st.x;
+      chips.push({ zone: name, x: x2, y: name === "north" ? st.top - CHIP_GAP : st.bottom + CHIP_GAP });
+      continue;
+    }
+    const members = byZone(name);
+    if (!members.length) continue;
+    const top = Math.min(...members.map((item) => item.y - item.h / 2));
+    const bottom = Math.max(...members.map((item) => item.y + item.h / 2));
+    const x = members[0].zone === "north" || members[0].zone === "south" ? 0 : members[0].x;
+    chips.push({ zone: name, x, y: name === "north" ? top - CHIP_GAP : bottom + CHIP_GAP });
+  }
+  let minX = -cw / 2;
+  let maxX = cw / 2;
+  let minY = -ch / 2;
+  let maxY = ch / 2;
+  for (const item of items) {
+    minX = Math.min(minX, item.x - item.w / 2);
+    maxX = Math.max(maxX, item.x + item.w / 2);
+    minY = Math.min(minY, item.y - item.h / 2);
+    maxY = Math.max(maxY, item.y + item.h / 2);
+  }
+  for (const st of Object.values(stacks)) {
+    minX = Math.min(minX, st.left);
+    maxX = Math.max(maxX, st.right);
+    minY = Math.min(minY, st.top);
+    maxY = Math.max(maxY, st.bottom);
+  }
+  for (const chip of chips) {
+    minY = Math.min(minY, chip.y - 12);
+    maxY = Math.max(maxY, chip.y + 12);
+  }
+  const out = {
+    center: { x: 0, y: 0, w: cw, h: ch, headerH: headH },
+    items,
+    rows,
+    more,
+    chips,
+    bounds: { minX, minY, maxX, maxY }
+  };
+  if (Object.keys(stacks).length > 0) out.stacks = stacks;
+  if (flip) out.flip = true;
+  if (oneSided) out.oneSided = true;
+  return out;
+}
+function sideAt(point, center, flip = false) {
+  const halfW = center.w / 2;
+  const halfH = center.h / 2;
+  if (Math.abs(point.x) <= halfW && Math.abs(point.y) <= halfH) return null;
+  const nx = point.x / (halfW + H_GAP);
+  const ny = point.y / (halfH + V_GAP);
+  if (Math.abs(ny) >= Math.abs(nx)) return ny < 0 ? "north" : "south";
+  if (flip) return nx < 0 ? "east" : "west";
+  return nx < 0 ? "west" : "east";
+}
+
+// src/model/busy.js
+var VISIBILITY_SWITCHES = Object.freeze([
+  Object.freeze({ key: "links", settingId: "compass-links", label: "Plain links" }),
+  Object.freeze({ key: "mentions", settingId: "compass-mentions", label: "Mentions" }),
+  Object.freeze({ key: "siblings", settingId: "compass-siblings", label: "Siblings" }),
+  Object.freeze({ key: "crossLinks", settingId: "compass-cross-links", label: "Cross-links" }),
+  Object.freeze({ key: "emptyPages", settingId: "compass-empty-pages", label: "Empty pages" }),
+  Object.freeze({ key: "blocks", settingId: "compass-blocks", label: "Blocks" }),
+  Object.freeze({ key: "drawings", settingId: "compass-drawings", label: "Drawings" }),
+  Object.freeze({ key: "boards", settingId: "compass-boards", label: "Boards" }),
+  Object.freeze({ key: "doneTasks", settingId: "compass-done-tasks", label: "Done tasks" })
+]);
+var LINKS_SIDE_OPTIONS = Object.freeze(["children", "friends"]);
+var FORBIDDEN_KEYS2 = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+var STACK_SIDES = Object.freeze(["north", "south", "west", "east", "siblings"]);
+var DEFAULT_NORTH_COLS = 3;
+var DEFAULT_SOUTH_COLS = 4;
+var STACK_HEADER_H = 26;
+var STACK_PAD_X = 14;
+var STACK_PAD_Y = 8;
+var STACK_COL_GAP = 14;
+var STACK_ROW_GAP = 12;
+var STACK_SIBLING_GAP = 8;
+var SIDE_SIZE_LIMITS = Object.freeze({
+  north: Object.freeze({ min: 1, max: 8, axis: "columns", fallback: DEFAULT_NORTH_COLS }),
+  south: Object.freeze({ min: 1, max: 8, axis: "columns", fallback: DEFAULT_SOUTH_COLS }),
+  west: Object.freeze({ min: 2, max: 30, axis: "rows", fallback: 12 }),
+  east: Object.freeze({ min: 2, max: 30, axis: "rows", fallback: 12 }),
+  siblings: Object.freeze({ min: 2, max: 30, axis: "rows", fallback: 12 })
+});
+var DEFAULT_SIDE_SIZES_JSON = '{"version":1,"sides":{}}';
+function parseSideSizes(raw) {
+  const empty = { version: 1, sides: {} };
+  if (raw == null || raw === "") return empty;
+  let parsed = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return empty;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+  if (parsed.version !== 1) return empty;
+  const rawSides = parsed.sides;
+  if (!rawSides || typeof rawSides !== "object" || Array.isArray(rawSides)) return empty;
+  const sides = {};
+  for (const side of STACK_SIDES) {
+    if (!Object.prototype.hasOwnProperty.call(rawSides, side)) continue;
+    const value = Number(rawSides[side]);
+    if (!Number.isFinite(value)) continue;
+    const limits = SIDE_SIZE_LIMITS[side];
+    sides[side] = Math.min(limits.max, Math.max(limits.min, Math.round(value)));
+  }
+  return { version: 1, sides };
+}
+function serializeSideSizes(data) {
+  return JSON.stringify(parseSideSizes(data));
+}
+function setSideSize(current, side, value) {
+  const base = parseSideSizes(current);
+  const limits = SIDE_SIZE_LIMITS[side];
+  if (!limits) return base;
+  const num2 = Number(value);
+  if (!Number.isFinite(num2)) return base;
+  const clamped = Math.min(limits.max, Math.max(limits.min, Math.round(num2)));
+  return { version: 1, sides: { ...base.sides, [side]: clamped } };
+}
+function resetSideSize(current, side) {
+  const base = parseSideSizes(current);
+  if (!Object.prototype.hasOwnProperty.call(base.sides, side)) return base;
+  const next = { ...base.sides };
+  delete next[side];
+  return { version: 1, sides: next };
+}
+var HIDDEN_HERE_CENTER_CAP = 200;
+var HIDDEN_HERE_UID_CAP = 500;
+var DEFAULT_HIDDEN_HERE_JSON = '{"version":1,"centers":{}}';
+function parseHiddenHere(raw) {
+  const empty = { version: 1, centers: {} };
+  if (raw == null || raw === "") return empty;
+  let parsed = raw;
+  if (typeof raw === "string") {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return empty;
+    }
+  }
+  if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return empty;
+  if (parsed.version !== 1) return empty;
+  const rawCenters = parsed.centers;
+  if (!rawCenters || typeof rawCenters !== "object" || Array.isArray(rawCenters)) return empty;
+  const entries = [];
+  for (const [rawKey, rawList] of Object.entries(rawCenters)) {
+    const centerUid = typeof rawKey === "string" ? rawKey.trim() : "";
+    if (!centerUid || FORBIDDEN_KEYS2.has(centerUid) || !Array.isArray(rawList)) continue;
+    const seen = /* @__PURE__ */ new Set();
+    const list = [];
+    for (const item of rawList) {
+      if (typeof item !== "string") continue;
+      const uid = item.trim();
+      if (!uid || uid === centerUid || seen.has(uid)) continue;
+      seen.add(uid);
+      list.push(uid);
+      if (list.length >= HIDDEN_HERE_UID_CAP) break;
+    }
+    if (list.length > 0) entries.push([centerUid, list]);
+  }
+  const trimmed = entries.length > HIDDEN_HERE_CENTER_CAP ? entries.slice(entries.length - HIDDEN_HERE_CENTER_CAP) : entries;
+  const centers = {};
+  for (const [centerUid, list] of trimmed) centers[centerUid] = list;
+  return { version: 1, centers };
+}
+function serializeHiddenHere(data) {
+  return JSON.stringify(parseHiddenHere(data));
+}
+function hiddenUidsForCenter(data, centerUid) {
+  if (typeof centerUid !== "string" || !centerUid) return [];
+  const parsed = parseHiddenHere(data);
+  const list = parsed.centers[centerUid];
+  return Array.isArray(list) ? [...list] : [];
+}
+function addHiddenHere(data, centerUid, uid) {
+  const base = parseHiddenHere(data);
+  const cUid = typeof centerUid === "string" ? centerUid.trim() : "";
+  const targetUid = typeof uid === "string" ? uid.trim() : "";
+  if (!cUid || !targetUid || cUid === targetUid || FORBIDDEN_KEYS2.has(cUid)) return base;
+  const prev = base.centers[cUid] ?? [];
+  const nextList = prev.includes(targetUid) ? [...prev] : [...prev, targetUid].slice(-HIDDEN_HERE_UID_CAP);
+  const nextCenters = {};
+  for (const [key, list] of Object.entries(base.centers)) {
+    if (key !== cUid) nextCenters[key] = [...list];
+  }
+  nextCenters[cUid] = nextList;
+  const keys = Object.keys(nextCenters);
+  if (keys.length > HIDDEN_HERE_CENTER_CAP) {
+    const drop = keys.slice(0, keys.length - HIDDEN_HERE_CENTER_CAP);
+    for (const oldKey of drop) delete nextCenters[oldKey];
+  }
+  return { version: 1, centers: nextCenters };
+}
+function removeHiddenHere(data, centerUid, uid) {
+  const base = parseHiddenHere(data);
+  const cUid = typeof centerUid === "string" ? centerUid.trim() : "";
+  const targetUid = typeof uid === "string" ? uid.trim() : "";
+  if (!cUid || !targetUid || !base.centers[cUid]) return base;
+  const filtered = base.centers[cUid].filter((item) => item !== targetUid);
+  const nextCenters = {};
+  for (const [key, list] of Object.entries(base.centers)) {
+    if (key === cUid) {
+      if (filtered.length > 0) nextCenters[key] = filtered;
+    } else {
+      nextCenters[key] = [...list];
+    }
+  }
+  return { version: 1, centers: nextCenters };
+}
+function clearHiddenHere(data, centerUid) {
+  const base = parseHiddenHere(data);
+  const cUid = typeof centerUid === "string" ? centerUid.trim() : "";
+  if (!cUid || !base.centers[cUid]) return base;
+  const nextCenters = {};
+  for (const [key, list] of Object.entries(base.centers)) {
+    if (key !== cUid) nextCenters[key] = [...list];
+  }
+  return { version: 1, centers: nextCenters };
+}
+function stackDimensions(side, { maxPerZone = 12, sideSizes = null } = {}) {
+  const cap = Number.isFinite(Number(maxPerZone)) && Number(maxPerZone) >= 1 ? Math.floor(Number(maxPerZone)) : 12;
+  const parsedSizes = sideSizes?.sides ? sideSizes.sides : parseSideSizes(sideSizes).sides;
+  const custom = parsedSizes?.[side];
+  const isHorizontalBand = side === "north" || side === "south";
+  const card = side === "siblings" ? SIBLING : NODE;
+  const gap = side === "siblings" ? STACK_SIBLING_GAP : STACK_ROW_GAP;
+  let cols;
+  let visRows;
+  if (isHorizontalBand) {
+    const defaultCols = side === "north" ? DEFAULT_NORTH_COLS : DEFAULT_SOUTH_COLS;
+    cols = Number.isFinite(custom) ? Math.min(SIDE_SIZE_LIMITS[side].max, Math.max(SIDE_SIZE_LIMITS[side].min, Math.round(custom))) : defaultCols;
+    visRows = Math.max(1, Math.ceil(cap / defaultCols));
+  } else {
+    cols = 1;
+    visRows = Number.isFinite(custom) ? Math.min(SIDE_SIZE_LIMITS[side].max, Math.max(SIDE_SIZE_LIMITS[side].min, Math.round(custom))) : Math.min(SIDE_SIZE_LIMITS[side].max, Math.max(SIDE_SIZE_LIMITS[side].min, cap));
+  }
+  const colStride = card.w + STACK_COL_GAP;
+  const rowStride = card.h + gap;
+  const viewportW = cols * card.w + Math.max(0, cols - 1) * STACK_COL_GAP;
+  const viewportH = visRows * card.h + Math.max(0, visRows - 1) * gap;
+  const frameW = viewportW + STACK_PAD_X * 2;
+  const frameH = STACK_HEADER_H + viewportH + STACK_PAD_Y * 2;
+  return {
+    side,
+    axis: isHorizontalBand ? "columns" : "rows",
+    cols,
+    visRows,
+    capacity: cols * visRows,
+    cardW: card.w,
+    cardH: card.h,
+    gap,
+    colGap: STACK_COL_GAP,
+    rowStride,
+    colStride,
+    headerH: STACK_HEADER_H,
+    padX: STACK_PAD_X,
+    padY: STACK_PAD_Y,
+    viewportW,
+    viewportH,
+    frameW,
+    frameH
+  };
+}
+function filterSideNodes(nodes, query) {
+  const list = Array.isArray(nodes) ? nodes : [];
+  const needle = String(query ?? "").trim().toLowerCase();
+  if (!needle) return list;
+  return list.filter((node) => {
+    if (!node || typeof node !== "object") return false;
+    const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
+    const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
+    const label = typeof node.label === "string" ? node.label.toLowerCase() : "";
+    return title.includes(needle) || alias.includes(needle) || label.includes(needle);
+  });
+}
+function visibleWindow({ total = 0, cols = 1, viewportH = 120, cardH = 34, gap = 12, scrollTop = 0, overscan = 1 } = {}) {
+  const count2 = Math.max(0, Math.floor(Number(total) || 0));
+  const columns = Math.max(1, Math.floor(Number(cols) || 1));
+  const rowStride = Math.max(1, (Number(cardH) || 34) + (Number(gap) || 12));
+  const totalRows = Math.ceil(count2 / columns);
+  const contentH = totalRows > 0 ? totalRows * (Number(cardH) || 34) + (totalRows - 1) * (Number(gap) || 12) : 0;
+  const maxScrollTop = Math.max(0, contentH - (Number(viewportH) || 0));
+  const clampedScroll = Math.max(0, Math.min(maxScrollTop, Number(scrollTop) || 0));
+  if (count2 === 0) {
+    return {
+      firstRow: 0,
+      lastRow: -1,
+      startIndex: 0,
+      endIndex: 0,
+      totalRows: 0,
+      contentH: 0,
+      maxScrollTop: 0,
+      scrollTop: 0
+    };
+  }
+  const buffer = Math.max(0, Math.floor(Number(overscan) || 0));
+  const firstVisible = Math.floor(clampedScroll / rowStride);
+  const lastVisible = Math.floor((clampedScroll + Math.max(0, Number(viewportH) || 0)) / rowStride);
+  const firstRow = Math.max(0, firstVisible - buffer);
+  const lastRow = Math.min(totalRows - 1, lastVisible + buffer);
+  const startIndex = firstRow * columns;
+  const endIndex = Math.min(count2, (lastRow + 1) * columns);
+  return {
+    firstRow,
+    lastRow,
+    startIndex,
+    endIndex,
+    totalRows,
+    contentH,
+    maxScrollTop,
+    scrollTop: clampedScroll
+  };
+}
+function formatNum(value) {
+  const n = Math.max(0, Math.floor(Number(value) || 0));
+  return n.toLocaleString("en-US");
+}
+function stackHeaderText({ capacity = 0, total = 0, filteredTotal = total, filtering = false } = {}) {
+  const tot = Math.max(0, Math.floor(Number(total) || 0));
+  if (filtering) {
+    const matched = Math.max(0, Math.floor(Number(filteredTotal) || 0));
+    return `${formatNum(matched)} of ${formatNum(tot)} match`;
+  }
+  const shown = Math.min(Math.max(0, Math.floor(Number(capacity) || 0)), tot);
+  return `${formatNum(shown)} of ${formatNum(tot)}`;
+}
+function edgeColorPrecedence({ side = "south", wordHue = "", lensEdge = "" } = {}) {
+  const rawLens = typeof lensEdge === "string" ? lensEdge.trim() : "";
+  if (rawLens) {
+    const lower = rawLens.toLowerCase();
+    return {
+      source: "lens",
+      hue: isHue(lower) ? lower : "",
+      value: isHue(lower) ? `var(--compass-hue-${lower})` : rawLens
+    };
+  }
+  const rawWord = typeof wordHue === "string" ? wordHue.trim().toLowerCase() : "";
+  if (isHue(rawWord)) {
+    return {
+      source: "word",
+      hue: rawWord,
+      value: `var(--compass-hue-${rawWord})`
+    };
+  }
+  const safeSide = side === "north" || side === "south" || side === "west" || side === "east" || side === "seq" ? side : "south";
+  return {
+    source: "side",
+    hue: "",
+    side: safeSide,
+    value: `var(--compass-side-${safeSide})`
+  };
+}
+function formatHubTotal(loaded, total) {
+  const l = Math.max(0, Math.floor(Number(loaded) || 0));
+  const t = Math.max(0, Math.floor(Number(total) || 0));
+  if (!(t > l) || l === 0) return "";
+  return `Showing ${formatNum(l)} of ${formatNum(t)} links to this page`;
+}
+var STRENGTH2 = Object.freeze({ typed: 3, structural: 2, link: 1, mention: 1 });
+function asList(value) {
+  if (value == null) return [];
+  return Array.isArray(value) ? value : [value];
+}
+function rawTreeNode(raw, parentUid = null) {
+  const uid = raw?.[":block/uid"];
+  if (typeof uid !== "string" || !uid) return null;
+  const node = { uid };
+  if (typeof raw[":node/title"] === "string") node.title = raw[":node/title"];
+  if (typeof raw[":block/string"] === "string") node.string = raw[":block/string"];
+  if (Number.isFinite(raw[":block/order"])) node.order = raw[":block/order"];
+  if (typeof parentUid === "string") node.parentUid = parentUid;
+  if (raw[":block/refs"] != null) {
+    const refs = asList(raw[":block/refs"]).map((ref) => {
+      const rUid = ref?.[":block/uid"];
+      if (typeof rUid !== "string" || !rUid) return null;
+      if (typeof ref[":node/title"] === "string") return { uid: rUid, title: ref[":node/title"] };
+      if (typeof ref[":block/string"] === "string") return { uid: rUid, string: ref[":block/string"] };
+      return { uid: rUid };
+    }).filter(Boolean);
+    if (refs.length) node.refs = refs;
+  }
+  if (raw[":block/children"] != null) {
+    node.children = asList(raw[":block/children"]).map((child) => rawTreeNode(child, uid)).filter(Boolean);
+  }
+  return node;
+}
+function walkTree(blocks, visit2) {
+  for (const block of blocks ?? []) {
+    if (!block?.uid) continue;
+    visit2(block);
+    walkTree(block.children, visit2);
+  }
+}
+function isCountableTarget(entity) {
+  return Boolean(entity?.uid) && (typeof entity.title === "string" || typeof entity.string === "string");
+}
+function shouldKeepCountEntity(entity, settings) {
+  const kind = typeof entity?.title === "string" && entity.title ? "page" : "block";
+  const drawing = kind === "block" && isDrawingLike(entity);
+  if (drawing && !settings.drawings) return false;
+  if (!drawing && kind === "block" && !settings.blocks) return false;
+  if (!settings.doneTasks && kind === "block" && taskState(entity?.string) === "done") return false;
+  return true;
+}
+function neighborCountsFromPull(pulled, uid, rawSettings = {}) {
+  const zero = { north: 0, south: 0, west: 0, east: 0 };
+  if (!pulled || typeof pulled !== "object" || typeof uid !== "string" || !uid) return zero;
+  const settings = modelSettings(rawSettings);
+  const proxyNames = /* @__PURE__ */ new Set(["roam/meta"]);
+  const isPage = typeof pulled[":node/title"] === "string";
+  const centerTarget = isPage ? { uid, title: pulled[":node/title"] } : { uid };
+  const entities = /* @__PURE__ */ new Map();
+  const evidence = /* @__PURE__ */ new Map();
+  const add = (entity, item) => {
+    if (!entity?.uid || entity.uid === uid) return;
+    if (!entities.has(entity.uid)) entities.set(entity.uid, entity);
+    else if (!entities.get(entity.uid).title && entity.title) entities.set(entity.uid, entity);
+    const list = evidence.get(entity.uid);
+    if (list) list.push(item);
+    else evidence.set(entity.uid, [item]);
+  };
+  const typedSources = /* @__PURE__ */ new Set();
+  const typedValueBlocks = /* @__PURE__ */ new Set();
+  const harcOutSources = /* @__PURE__ */ new Set();
+  for (const harc of asList(pulled[":harc/_e"])) {
+    const attr = asList(harc?.[":harc/a"])[0]?.[":node/title"];
+    if (typeof attr !== "string" || !attr.trim()) continue;
+    const srcUid = asList(harc?.[":harc/a-source"])[0]?.[":block/uid"];
+    if (typeof srcUid === "string" && srcUid) {
+      harcOutSources.add(srcUid);
+      typedSources.add(srcUid);
+    }
+    if (isNotRelation(attr, settings)) continue;
+    const mapping = roleOf(attr, settings);
+    if (!mapping) continue;
+    for (const rawVal of asList(harc?.[":harc/v"])) {
+      const vUid = rawVal?.[":block/uid"];
+      if (typeof vUid !== "string" || !vUid) continue;
+      const ent = typeof rawVal[":node/title"] === "string" ? { uid: vUid, title: rawVal[":node/title"] } : typeof rawVal[":block/string"] === "string" ? { uid: vUid, string: rawVal[":block/string"] } : null;
+      if (!ent) continue;
+      add(ent, { kind: "typed", role: mapping.role, explicit: mapping.explicit });
+    }
+  }
+  const rootTree = rawTreeNode(pulled);
+  const outlineUids = /* @__PURE__ */ new Set();
+  if (rootTree) {
+    walkTree(rootTree.children, (b) => outlineUids.add(b.uid));
+    const derivedOut = deriveEntityAssertions(rootTree, { proxyNames });
+    for (const assertion of derivedOut) {
+      if (assertion.source?.uid && harcOutSources.has(assertion.source.uid)) continue;
+      if (assertion.source?.uid) typedSources.add(assertion.source.uid);
+      if (assertion.source && tailShape(parseAttribute(assertion.source.string)?.tail).kind === "bare") {
+        for (const child of assertion.source.children ?? []) {
+          if (!parseAttribute(child.string)) typedValueBlocks.add(child.uid);
+        }
+      }
+      if (isNotRelation(assertion.attribute, settings)) continue;
+      const mapping = roleOf(assertion.attribute, settings);
+      if (!mapping) continue;
+      for (const val of assertion.values ?? []) {
+        if (!isCountableTarget(val)) continue;
+        add(val, { kind: "typed", role: mapping.role, explicit: mapping.explicit });
+      }
+    }
+  }
+  const inboundSources = /* @__PURE__ */ new Set();
+  for (const harc of asList(pulled[":harc/_v"])) {
+    const attr = asList(harc?.[":harc/a"])[0]?.[":node/title"];
+    const srcUid = asList(harc?.[":harc/a-source"])[0]?.[":block/uid"];
+    if (typeof srcUid === "string" && srcUid) inboundSources.add(srcUid);
+    if (typeof attr !== "string" || !attr.trim()) continue;
+    const mapping = roleOf(attr, settings);
+    if (!mapping) continue;
+    const rawEnt = asList(harc?.[":harc/e"])[0];
+    const eUid = rawEnt?.[":block/uid"];
+    if (typeof eUid !== "string" || !eUid) continue;
+    const ent = typeof rawEnt[":node/title"] === "string" ? { uid: eUid, title: rawEnt[":node/title"] } : typeof rawEnt[":block/string"] === "string" ? { uid: eUid, string: rawEnt[":block/string"] } : { uid: eUid, title: eUid };
+    add(ent, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
+  }
+  for (const refBlock of asList(pulled[":block/_refs"])) {
+    const bUid = refBlock?.[":block/uid"];
+    const bStr = refBlock?.[":block/string"];
+    if (typeof bUid !== "string" || !bUid || typeof bStr !== "string") continue;
+    if (bUid === uid || outlineUids.has(bUid)) continue;
+    const pageRaw = refBlock[":block/page"];
+    const pageUid = pageRaw?.[":block/uid"];
+    const parentRaw = asList(refBlock[":block/_children"])[0];
+    const parentUid = parentRaw?.[":block/uid"];
+    const parentStr = parentRaw?.[":block/string"];
+    const parsed = parseAttribute(bStr);
+    if (parsed && !isProxyAttribute(parsed.name, proxyNames)) {
+      const shape = tailShape(parsed.tail);
+      if (shape.kind === "refs" && shape.values.some((token) => tokenMatches(token, centerTarget))) {
+        if (!inboundSources.has(bUid)) {
+          inboundSources.add(bUid);
+          const mapping = roleOf(parsed.name, settings);
+          if (mapping) {
+            const ownerUid = parentUid || pageUid;
+            if (ownerUid && ownerUid !== uid) {
+              const ownerEnt = typeof parentStr === "string" ? { uid: ownerUid, string: parentStr } : { uid: ownerUid, title: ownerUid };
+              add(ownerEnt, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
+            }
+          }
+        }
+        continue;
+      }
+    }
+    if (typeof parentStr === "string") {
+      const parsedParent = parseAttribute(parentStr);
+      if (parsedParent && !isProxyAttribute(parsedParent.name, proxyNames) && tailShape(parsedParent.tail).kind === "bare") {
+        const shape = tailShape(bStr);
+        if (shape.kind === "refs" && shape.values.some((token) => tokenMatches(token, centerTarget))) {
+          if (parentUid && !inboundSources.has(parentUid)) {
+            inboundSources.add(parentUid);
+            const mapping = roleOf(parsedParent.name, settings);
+            if (mapping && pageUid && pageUid !== uid) {
+              add({ uid: pageUid, title: pageUid }, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
+            }
+          }
+          inboundSources.add(bUid);
+          continue;
+        }
+      }
+    }
+    if (settings.mentions && !inboundSources.has(bUid) && typeof pageUid === "string" && pageUid && pageUid !== uid) {
+      add({ uid: pageUid, title: pageUid }, { kind: "mention", role: "parent" });
+    }
+  }
+  if (!isPage) {
+    const pageUid = pulled?.[":block/page"]?.[":block/uid"];
+    if (typeof pageUid === "string" && pageUid && pageUid !== uid) {
+      add({ uid: pageUid, title: pageUid }, { kind: "structural", role: "parent" });
+    }
+    const parentRaw = asList(pulled?.[":block/_children"])[0];
+    const parentUid = parentRaw?.[":block/uid"];
+    if (typeof parentUid === "string" && parentUid && parentUid !== uid && parentUid !== pageUid) {
+      add({ uid: parentUid, string: parentRaw?.[":block/string"] ?? "" }, { kind: "structural", role: "parent" });
+    }
+  }
+  if (settings.links && rootTree) {
+    const linkRole = settings.linksSide === "friends" ? "friend" : "child";
+    walkTree(rootTree.children, (block) => {
+      if (typedValueBlocks.has(block.uid)) return;
+      const attribute = parseAttribute(block.string);
+      if (attribute && typedSources.has(block.uid) && tailShape(attribute.tail).kind === "refs") return;
+      for (const ref of linkRefs(block)) {
+        add(ref, { kind: "link", role: linkRole });
+      }
+    });
+  }
+  const counts = { north: 0, south: 0, west: 0, east: 0 };
+  for (const [nUid, items] of evidence) {
+    const entity = entities.get(nUid);
+    if (!shouldKeepCountEntity(entity, settings)) continue;
+    const top = Math.max(...items.map((item) => STRENGTH2[item.kind] ?? 0));
+    let strongest = items.filter((item) => (STRENGTH2[item.kind] ?? 0) === top);
+    if (strongest.some((item) => item.explicit)) strongest = strongest.filter((item) => item.explicit);
+    const roles = [...new Set(strongest.map((item) => item.role))];
+    const role = roles.length === 1 ? roles[0] : "friend";
+    const zone = ZONE_OF[role];
+    if (zone === "north" || zone === "south" || zone === "west" || zone === "east") {
+      counts[zone] += 1;
+    }
+  }
+  return counts;
+}
+
 // src/model/rewrite.js
 var FORBIDDEN = [":harc", ":entity/attrs", ":attr/proxy"];
 function same(a, b) {
@@ -3695,6 +4547,16 @@ var WATCHES = [
   "[:block/uid :block/string {:block/children ...}]"
 ];
 var WATCH_DETAIL_BACKLINK_CAP = 200;
+var BACKLINK_PULL_CAP = 1e3;
+var BACKLINK_COUNT_QUERY = "[:find (count ?b) . :in $ ?uid :where [?p :block/uid ?uid] [?b :block/refs ?p]]";
+var NEIGHBOR_COUNTS_PULL = `[:block/uid :node/title :block/string
+ {:block/page [:block/uid]}
+ {:block/_children [:block/uid :block/string]}
+ {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]}]}]}
+ {:harc/_e [{:harc/a [:node/title]} {:harc/v [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
+ {:harc/_v [{:harc/a [:node/title]} {:harc/e [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
+ {:block/_refs [:block/uid :block/string {:block/page [:block/uid]} {:block/_children [:block/uid :block/string]}]}]`;
+var HAS_CHILDREN_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]}]";
 var WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]";
 var PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
 var BACKLINKS_PULL = "[:block/uid :node/title :block/string {:block/_refs [:block/uid :block/string]}]";
@@ -3755,7 +4617,7 @@ function roamApi() {
   const host = globalThis.window ?? globalThis;
   return host.roamAlphaAPI ?? globalThis.roamAlphaAPI ?? null;
 }
-function asList(value) {
+function asList2(value) {
   if (value == null) return [];
   return Array.isArray(value) ? value : [value];
 }
@@ -3785,7 +4647,7 @@ function entityOf(node) {
     const entity = { uid, string: node[":block/string"] };
     if (Number.isFinite(node[":block/order"])) entity.order = node[":block/order"];
     if (node[":block/refs"] != null) {
-      const refs = asList(node[":block/refs"]).map(entityOf).filter(Boolean);
+      const refs = asList2(node[":block/refs"]).map(entityOf).filter(Boolean);
       if (refs.length) entity.refs = refs;
     }
     return withTimes2(entity, node);
@@ -3808,10 +4670,10 @@ function displayText(node) {
 }
 function labelsOf(harc) {
   const labels = [];
-  for (const nested of asList(harc?.[":harc/_e"])) {
-    const attribute = asList(nested?.[":harc/a"])[0]?.[":node/title"];
+  for (const nested of asList2(harc?.[":harc/_e"])) {
+    const attribute = asList2(nested?.[":harc/a"])[0]?.[":node/title"];
     if (typeof attribute !== "string" || !attribute.trim()) continue;
-    const text = asList(nested[":harc/v"]).map(displayText).filter(Boolean).join(", ");
+    const text = asList2(nested[":harc/v"]).map(displayText).filter(Boolean).join(", ");
     labels.push({ attribute: attribute.trim(), text });
   }
   return labels;
@@ -3819,34 +4681,34 @@ function labelsOf(harc) {
 function sourceOf(node) {
   const uid = node?.[":block/uid"];
   if (typeof uid !== "string" || !uid || typeof node[":block/string"] !== "string") return null;
-  const parentUid = asList(node[":block/_children"])[0]?.[":block/uid"];
+  const parentUid = asList2(node[":block/_children"])[0]?.[":block/uid"];
   const out = {
     uid,
     string: node[":block/string"],
     order: Number.isFinite(node[":block/order"]) ? node[":block/order"] : null,
     parentUid: typeof parentUid === "string" ? parentUid : null,
-    children: asList(node[":block/children"]).map((child) => entityOf(child)).filter((child) => child?.string != null).sort(byOrder2)
+    children: asList2(node[":block/children"]).map((child) => entityOf(child)).filter((child) => child?.string != null).sort(byOrder2)
   };
   if (node[":block/refs"] != null) {
-    const refs = asList(node[":block/refs"]).map(entityOf).filter(Boolean);
+    const refs = asList2(node[":block/refs"]).map(entityOf).filter(Boolean);
     if (refs.length) out.refs = refs;
   }
   return out;
 }
 function attributeOf(harc) {
-  const title = asList(harc?.[":harc/a"])[0]?.[":node/title"];
+  const title = asList2(harc?.[":harc/a"])[0]?.[":node/title"];
   return typeof title === "string" && title.trim() ? title.trim() : null;
 }
 function normalizeOut(list) {
   const harcs = [];
-  for (const harc of asList(list)) {
+  for (const harc of asList2(list)) {
     const attribute = attributeOf(harc);
     if (!attribute) continue;
     harcs.push({
       uid: harc[":block/uid"] ?? null,
       attribute,
-      source: sourceOf(asList(harc[":harc/a-source"])[0]),
-      values: asList(harc[":harc/v"]).map(entityOf).filter(Boolean),
+      source: sourceOf(asList2(harc[":harc/a-source"])[0]),
+      values: asList2(harc[":harc/v"]).map(entityOf).filter(Boolean),
       labels: labelsOf(harc)
     });
   }
@@ -3854,16 +4716,16 @@ function normalizeOut(list) {
 }
 function normalizeIn(list) {
   const harcs = [];
-  for (const harc of asList(list)) {
+  for (const harc of asList2(list)) {
     const attribute = attributeOf(harc);
-    const entity = entityOf(asList(harc?.[":harc/e"])[0]);
+    const entity = entityOf(asList2(harc?.[":harc/e"])[0]);
     if (!attribute || !entity) continue;
     harcs.push({
       uid: harc[":block/uid"] ?? null,
       attribute,
       entity,
-      source: sourceOf(asList(harc[":harc/a-source"])[0]),
-      valueSourceUids: asList(harc[":harc/v-source"]).map((item) => item?.[":block/uid"]).filter(Boolean),
+      source: sourceOf(asList2(harc[":harc/a-source"])[0]),
+      valueSourceUids: asList2(harc[":harc/v-source"]).map((item) => item?.[":block/uid"]).filter(Boolean),
       labels: labelsOf(harc)
     });
   }
@@ -3871,7 +4733,7 @@ function normalizeIn(list) {
 }
 function normalizeMentions(list, cap = MENTION_CAP) {
   const mentions = [];
-  for (const block of asList(list)) {
+  for (const block of asList2(list)) {
     const uid = block?.[":block/uid"];
     const page = entityOf(block?.[":block/page"]);
     if (typeof uid !== "string" || typeof block[":block/string"] !== "string" || !page?.title) continue;
@@ -3879,21 +4741,21 @@ function normalizeMentions(list, cap = MENTION_CAP) {
       uid,
       string: block[":block/string"],
       page,
-      refs: asList(block[":block/refs"]).map(entityOf).filter(Boolean)
+      refs: asList2(block[":block/refs"]).map(entityOf).filter(Boolean)
     });
   }
   mentions.sort((a, b) => a.uid < b.uid ? -1 : a.uid > b.uid ? 1 : 0);
   return mentions.slice(0, cap);
 }
 function normalizeOutline(root) {
-  const blocks = (node) => asList(node?.[":block/children"]).map((child) => {
+  const blocks = (node) => asList2(node?.[":block/children"]).map((child) => {
     const entity = entityOf(child);
     if (!entity || entity.string == null) return null;
     return {
       uid: entity.uid,
       string: entity.string,
       order: entity.order ?? 0,
-      refs: asList(child[":block/refs"]).map(entityOf).filter(Boolean),
+      refs: asList2(child[":block/refs"]).map(entityOf).filter(Boolean),
       children: blocks(child)
     };
   }).filter(Boolean).sort(byOrder2);
@@ -3902,7 +4764,7 @@ function normalizeOutline(root) {
 function normalizeCenter(pulled, uid) {
   const title = pulled?.[":node/title"];
   if (typeof title === "string") return { uid, kind: "page", title };
-  const parentNode = asList(pulled?.[":block/_children"])[0];
+  const parentNode = asList2(pulled?.[":block/_children"])[0];
   const parent = entityOf(parentNode);
   return {
     uid,
@@ -3910,8 +4772,8 @@ function normalizeCenter(pulled, uid) {
     string: typeof pulled?.[":block/string"] === "string" ? pulled[":block/string"] : "",
     page: entityOf(pulled?.[":block/page"]),
     parent,
-    siblings: asList(parentNode?.[":block/children"]).map(entityOf).filter((item) => item?.string != null && item.uid !== uid).sort(byOrder2),
-    refs: asList(pulled?.[":block/refs"]).map(entityOf).filter(Boolean)
+    siblings: asList2(parentNode?.[":block/children"]).map(entityOf).filter((item) => item?.string != null && item.uid !== uid).sort(byOrder2),
+    refs: asList2(pulled?.[":block/refs"]).map(entityOf).filter(Boolean)
   };
 }
 function pad(number) {
@@ -4281,7 +5143,7 @@ function hasForbiddenToken(string) {
 }
 function refsMapFromRaw(raw, map = /* @__PURE__ */ new Map()) {
   if (!raw || typeof raw !== "object") return map;
-  for (const ref of asList(raw[":block/refs"])) {
+  for (const ref of asList2(raw[":block/refs"])) {
     if (!ref || typeof ref !== "object") continue;
     const uid = ref[":block/uid"];
     const string = ref[":block/string"];
@@ -4384,11 +5246,11 @@ function rawToTreeNode(raw, parentUid = null) {
   if (Number.isFinite(raw[":create/time"])) out.createTime = raw[":create/time"];
   if (typeof parentUid === "string") out.parentUid = parentUid;
   if (raw[":block/refs"] != null) {
-    const refs = asList(raw[":block/refs"]).map(entityOf).filter(Boolean);
+    const refs = asList2(raw[":block/refs"]).map(entityOf).filter(Boolean);
     if (refs.length) out.refs = refs;
   }
   if (raw[":block/children"] != null) {
-    out.children = asList(raw[":block/children"]).map((child) => rawToTreeNode(child, uid)).filter(Boolean).sort(byOrder2);
+    out.children = asList2(raw[":block/children"]).map((child) => rawToTreeNode(child, uid)).filter(Boolean).sort(byOrder2);
   }
   return out;
 }
@@ -4410,7 +5272,7 @@ function loadParentChain(api, startUids, proxyNames) {
       if (!raw || typeof raw[":block/string"] !== "string") continue;
       const parsed = parseAttribute(raw[":block/string"]);
       if (parsed && isProxyAttribute(parsed.name, proxyNames)) {
-        const upUid = asList(raw[":block/_children"])[0]?.[":block/uid"];
+        const upUid = asList2(raw[":block/_children"])[0]?.[":block/uid"];
         if (typeof upUid === "string" && upUid && !seen.has(upUid)) {
           seen.add(upUid);
           next.push(upUid);
@@ -4429,7 +5291,7 @@ function loadParentChain(api, startUids, proxyNames) {
     if (!node) return null;
     const nextActive = new Set(active);
     nextActive.add(uid);
-    const upUid = asList(raw[":block/_children"])[0]?.[":block/uid"];
+    const upUid = asList2(raw[":block/_children"])[0]?.[":block/uid"];
     if (typeof upUid === "string" && upUid && rawByUid.has(upUid)) {
       node.parent = build(upUid, nextActive);
     }
@@ -4447,7 +5309,7 @@ function scanBacklinkCandidates(rawBacklinks, target, proxyNames) {
   const refCandidates = [];
   const inlineInUids = [];
   if (!target) return { refCandidates, inlineInUids };
-  const sorted = [...asList(rawBacklinks)].filter((b) => typeof b?.[":block/uid"] === "string" && b[":block/uid"] && typeof b?.[":block/string"] === "string").sort((a, b) => a[":block/uid"] < b[":block/uid"] ? -1 : a[":block/uid"] > b[":block/uid"] ? 1 : 0);
+  const sorted = [...asList2(rawBacklinks)].filter((b) => typeof b?.[":block/uid"] === "string" && b[":block/uid"] && typeof b?.[":block/string"] === "string").sort((a, b) => a[":block/uid"] < b[":block/uid"] ? -1 : a[":block/uid"] > b[":block/uid"] ? 1 : 0);
   for (const block of sorted) {
     const uid = block[":block/uid"];
     const string = block[":block/string"];
@@ -4521,7 +5383,7 @@ function buildRootTree(entity, outlineRaw) {
   if (Number.isFinite(entity.editTime)) root.editTime = entity.editTime;
   if (Number.isFinite(entity.createTime)) root.createTime = entity.createTime;
   if (Array.isArray(entity.refs) && entity.refs.length) root.refs = entity.refs;
-  root.children = asList(outlineRaw?.[":block/children"]).map((child) => rawToTreeNode(child, entity.uid)).filter(Boolean).sort(byOrder2);
+  root.children = asList2(outlineRaw?.[":block/children"]).map((child) => rawToTreeNode(child, entity.uid)).filter(Boolean).sort(byOrder2);
   return root;
 }
 function deriveCenterAssertions(api, center, pulled, outlineRaw, proxyNames, harcOutSourceUids, harcInSourceUids) {
@@ -4538,10 +5400,10 @@ function deriveCenterAssertions(api, center, pulled, outlineRaw, proxyNames, har
     for (const cand of refCandidates) {
       const raw = candMap.get(cand.uid);
       if (!raw) continue;
-      if (cand.isSingleRef && asList(raw[":block/children"]).length > 0) {
+      if (cand.isSingleRef && asList2(raw[":block/children"]).length > 0) {
         singleRefWithChildren.push(cand.uid);
       }
-      const parent = asList(raw[":block/_children"])[0];
+      const parent = asList2(raw[":block/_children"])[0];
       const parentUid = parent?.[":block/uid"];
       const parentString = parent?.[":block/string"];
       if (typeof parentUid === "string" && parentUid && typeof parentString === "string") {
@@ -4581,7 +5443,7 @@ function deriveCenterAssertions(api, center, pulled, outlineRaw, proxyNames, har
     const directParentUids = [];
     const parentUidByAttr = /* @__PURE__ */ new Map();
     for (const attrUid of incomingAttrUids) {
-      const pUid = asList(parentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
+      const pUid = asList2(parentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
       if (typeof pUid === "string" && pUid) {
         parentUidByAttr.set(attrUid, pUid);
         directParentUids.push(pUid);
@@ -4631,19 +5493,19 @@ function peersFor(api, parentUids, proxyNames) {
     const harcOutSources = /* @__PURE__ */ new Set();
     const incoming = [];
     const outgoing = [];
-    for (const harc of asList(peerPulled?.[":harc/_v"])) {
-      const srcUid = asList(harc?.[":harc/a-source"])[0]?.[":block/uid"];
+    for (const harc of asList2(peerPulled?.[":harc/_v"])) {
+      const srcUid = asList2(harc?.[":harc/a-source"])[0]?.[":block/uid"];
       if (typeof srcUid === "string" && srcUid) harcInSources.add(srcUid);
       const attribute = attributeOf(harc);
-      const entity = entityOf(asList(harc?.[":harc/e"])[0]);
+      const entity = entityOf(asList2(harc?.[":harc/e"])[0]);
       if (attribute && entity) incoming.push({ attribute, entity });
     }
-    for (const harc of asList(peerPulled?.[":harc/_e"])) {
-      const srcUid = asList(harc?.[":harc/a-source"])[0]?.[":block/uid"];
+    for (const harc of asList2(peerPulled?.[":harc/_e"])) {
+      const srcUid = asList2(harc?.[":harc/a-source"])[0]?.[":block/uid"];
       if (typeof srcUid === "string" && srcUid) harcOutSources.add(srcUid);
       const attribute = attributeOf(harc);
       if (!attribute) continue;
-      for (const value of asList(harc[":harc/v"]).map(entityOf).filter(Boolean)) {
+      for (const value of asList2(harc[":harc/v"]).map(entityOf).filter(Boolean)) {
         outgoing.push({ attribute, value });
       }
     }
@@ -4675,11 +5537,11 @@ function peersFor(api, parentUids, proxyNames) {
     for (const cand of state.refCandidates) {
       const raw = candMap.get(cand.uid);
       if (!raw) continue;
-      if (cand.isSingleRef && asList(raw[":block/children"]).length > 0) {
+      if (cand.isSingleRef && asList2(raw[":block/children"]).length > 0) {
         state.singleRefWithChildren.push(cand.uid);
         allSingleRefUids.push(cand.uid);
       }
-      const parent = asList(raw[":block/_children"])[0];
+      const parent = asList2(raw[":block/_children"])[0];
       const pUid = parent?.[":block/uid"];
       const pStr = parent?.[":block/string"];
       if (typeof pUid === "string" && pUid && typeof pStr === "string") {
@@ -4698,7 +5560,7 @@ function peersFor(api, parentUids, proxyNames) {
   const inDirectParents = [];
   const inParentByAttr = /* @__PURE__ */ new Map();
   for (const attrUid of uniqueInAttrs) {
-    const pUid = asList(inParentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
+    const pUid = asList2(inParentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
     if (typeof pUid === "string" && pUid) {
       inParentByAttr.set(attrUid, pUid);
       inDirectParents.push(pUid);
@@ -4800,7 +5662,7 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   if (!pulled) return { pulled: null, assertions: [] };
   const entity = typeof pulled[":block/string"] === "string" ? { uid: entityUid, string: pulled[":block/string"] } : { uid: entityUid, title: typeof pulled[":node/title"] === "string" ? pulled[":node/title"] : "" };
   const proxyChildUids = [];
-  for (const child of asList(pulled[":block/children"])) {
+  for (const child of asList2(pulled[":block/children"])) {
     const cUid = child?.[":block/uid"];
     const cStr = child?.[":block/string"];
     if (typeof cUid !== "string" || !cUid || typeof cStr !== "string") continue;
@@ -4816,7 +5678,7 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   const external = [];
   if (singleRefs.length) {
     const candMap = pullMany(api, REF_CANDIDATE_PULL, singleRefs.map((c) => c.uid));
-    const withChildren = singleRefs.filter((c) => asList(candMap.get(c.uid)?.[":block/children"]).length > 0).map((c) => c.uid);
+    const withChildren = singleRefs.filter((c) => asList2(candMap.get(c.uid)?.[":block/children"]).length > 0).map((c) => c.uid);
     if (withChildren.length) {
       const subtrees = pullMany(api, OUTLINE_PULL, withChildren);
       for (const refUid of withChildren) {
@@ -4833,9 +5695,9 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   const derived = [...direct, ...external];
   if (!includeHarcs) return { pulled, assertions: derived };
   const harcs = [];
-  for (const harc of asList(pulled[":harc/_e"])) {
+  for (const harc of asList2(pulled[":harc/_e"])) {
     const attribute = attributeOf(harc);
-    const source = sourceOf(asList(harc?.[":harc/a-source"])[0]);
+    const source = sourceOf(asList2(harc?.[":harc/a-source"])[0]);
     if (!attribute || !source) continue;
     harcs.push({ attribute, source, values: [] });
   }
@@ -4886,7 +5748,7 @@ function deriveSingleBlockAssertion(api, blockUid, proxyNames) {
   const raw = pull(api, OUTLINE_PULL, blockUid);
   if (!raw || typeof raw[":block/string"] !== "string") return null;
   const linkRaw = pull(api, PARENT_UID_PULL, blockUid);
-  const pUid = asList(linkRaw?.[":block/_children"])[0]?.[":block/uid"];
+  const pUid = asList2(linkRaw?.[":block/_children"])[0]?.[":block/uid"];
   if (typeof pUid !== "string" || !pUid) return null;
   const treeNode = rawToTreeNode(raw, pUid);
   if (!treeNode) return null;
@@ -4896,7 +5758,7 @@ function deriveSingleBlockAssertion(api, blockUid, proxyNames) {
 }
 function deriveBlockOwnerUid(api, blockUid, proxyNames) {
   const linkRaw = pull(api, PARENT_UID_PULL, blockUid);
-  const pUid = asList(linkRaw?.[":block/_children"])[0]?.[":block/uid"];
+  const pUid = asList2(linkRaw?.[":block/_children"])[0]?.[":block/uid"];
   if (typeof pUid !== "string" || !pUid) return null;
   const parents = loadParentChain(api, [pUid], proxyNames);
   const resolved = resolveEntity(parents.get(pUid) ?? null, { proxyNames });
@@ -4909,6 +5771,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   let alive = true;
   let queue = Promise.resolve();
   let backlinksSeen = { uid: null, count: 0 };
+  const backlinkTotalCache = /* @__PURE__ */ new Map();
   function currentApi() {
     return injectedApi ?? roamApi();
   }
@@ -4955,7 +5818,25 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       return { center: { uid, kind: "page", title: uid }, missing: true };
     }
     const center = normalizeCenter(pulled, uid);
-    backlinksSeen = { uid, count: asList(pulled[":block/_refs"]).length };
+    const rawBacklinkCount = asList2(pulled[":block/_refs"]).length;
+    backlinksSeen = { uid, count: rawBacklinkCount };
+    let backlinkTotal = null;
+    if (rawBacklinkCount === BACKLINK_PULL_CAP && typeof api.q === "function") {
+      if (backlinkTotalCache.has(uid)) {
+        backlinkTotal = backlinkTotalCache.get(uid);
+      } else {
+        try {
+          const rawTotal = api.q(BACKLINK_COUNT_QUERY, uid);
+          const parsedTotal = Number(Array.isArray(rawTotal) ? rawTotal[0]?.[0] ?? rawTotal[0] : rawTotal);
+          if (Number.isFinite(parsedTotal) && parsedTotal >= 0) {
+            backlinkTotal = Math.floor(parsedTotal);
+            backlinkTotalCache.set(uid, backlinkTotal);
+          }
+        } catch (error) {
+          console.error("[compass] backlink count", error);
+        }
+      }
+    }
     const outlineRaw = pull(api, OUTLINE_PULL, uid);
     const proxyNames = proxyAttributeNames(api);
     const harcOut = normalizeOut(pulled[":harc/_e"]);
@@ -4979,7 +5860,9 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       mentions: normalizeMentions(pulled[":block/_refs"]),
       namespace: center.kind === "page" ? namespaceOf(api, center) : null,
       days: center.kind === "page" ? daysOf(api, center, modelSettings2) : null,
-      peers: []
+      peers: [],
+      backlinkCount: rawBacklinkCount,
+      backlinkTotal
     };
     snap.peers = peersFor(api, typedParentUids(snap, modelSettings2), proxyNames);
     snap.aliases = aliasesOf(api, snap);
@@ -5184,7 +6067,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         const pulled = pull(api, PAGE_META_CHILDREN_PULL, pageUid);
         let parentUid = pageUid;
         if (pulled) {
-          const direct = [...asList(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+          const direct = [...asList2(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
           const metaBlock = direct.find(
             (child) => typeof child?.[":block/uid"] === "string" && typeof child?.[":block/string"] === "string" && parseAttribute(child[":block/string"])?.name === "roam/meta"
           );
@@ -5308,6 +6191,31 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   function childCounts(uids) {
     const api = currentApi()?.data;
     return queryChildCounts(api, uids);
+  }
+  function hasChildren(uids) {
+    const api = currentApi()?.data;
+    const clean = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const uid of uids ?? []) {
+      if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+      seen.add(uid);
+      clean.push(uid);
+    }
+    if (!clean.length || !api) return {};
+    const pulled = pullMany(api, HAS_CHILDREN_PULL, clean);
+    const out = {};
+    for (const uid of clean) {
+      const row = pulled.get(uid);
+      out[uid] = asList2(row?.[":block/children"]).length;
+    }
+    return out;
+  }
+  function neighborCounts(uid, modelSettings2) {
+    if (typeof uid !== "string" || !uid) return { north: 0, south: 0, west: 0, east: 0 };
+    const api = currentApi()?.data;
+    if (typeof api?.pull !== "function") return { north: 0, south: 0, west: 0, east: 0 };
+    const pulled = pull(api, NEIGHBOR_COUNTS_PULL, uid);
+    return neighborCountsFromPull(pulled, uid, modelSettings2);
   }
   function dayStates(uids) {
     const api = currentApi()?.data;
@@ -5514,7 +6422,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       }
       let defaultParentUid = centerUid;
       if (existing == null && pulled) {
-        const direct = [...asList(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+        const direct = [...asList2(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
         const metaBlock = direct.find(
           (child) => typeof child?.[":block/uid"] === "string" && typeof child?.[":block/string"] === "string" && parseAttribute(child[":block/string"])?.name === "roam/meta"
         );
@@ -5729,7 +6637,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     for (const uid of clean) {
       const pulled = pulledByUid.get(uid);
       if (!pulled) continue;
-      for (const child of asList(pulled[":block/children"])) {
+      for (const child of asList2(pulled[":block/children"])) {
         const cUid = child?.[":block/uid"];
         const cStr = child?.[":block/string"];
         if (typeof cUid === "string" && cUid && typeof cStr === "string") {
@@ -5749,7 +6657,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     let singleRefSubtrees = /* @__PURE__ */ new Map();
     if (allSingleRefUids.length) {
       const candMap = pullMany(api, REF_CANDIDATE_PULL, allSingleRefUids);
-      const withChildren = allSingleRefUids.filter((u) => asList(candMap.get(u)?.[":block/children"]).length > 0);
+      const withChildren = allSingleRefUids.filter((u) => asList2(candMap.get(u)?.[":block/children"]).length > 0);
       if (withChildren.length) singleRefSubtrees = pullMany(api, OUTLINE_PULL, withChildren);
     }
     for (const uid of clean) {
@@ -5768,15 +6676,15 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         }
         entry.values.push(value);
       };
-      for (const harc of asList(pulled[":harc/_e"])) {
+      for (const harc of asList2(pulled[":harc/_e"])) {
         const name = attributeOf(harc);
         if (!name) continue;
-        const source = asList(harc[":harc/a-source"])[0];
+        const source = asList2(harc[":harc/a-source"])[0];
         const srcUid = source?.[":block/uid"];
         if (typeof srcUid === "string" && srcUid) seenSourceUids.add(srcUid);
         const key = name.toLowerCase();
         if (!attrs[key]) attrs[key] = { name, values: [] };
-        for (const raw of asList(harc[":harc/v"])) {
+        for (const raw of asList2(harc[":harc/v"])) {
           const value = attributeValueOf(raw, source);
           if (value) attrs[key].values.push(value);
         }
@@ -5842,7 +6750,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         if (ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
         const api = currentApi()?.data;
         if (!api) return { ok: false, reason: "unavailable" };
-        const guardList = asList(guards);
+        const guardList = asList2(guards);
         if (guardList.length && typeof api.pull !== "function") return { ok: false, reason: "unavailable" };
         for (const item of guardList) {
           if (typeof item?.uid !== "string" || !item.uid) return { ok: false, reason: "missing" };
@@ -5929,12 +6837,12 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       const node = pull(api, SOURCE_BLOCK_PULL, uid);
       const blockUid = node?.[":block/uid"];
       if (typeof blockUid !== "string" || !blockUid || typeof node[":block/string"] !== "string") return null;
-      const parentUid = asList(node[":block/_children"])[0]?.[":block/uid"];
-      const children = asList(node[":block/children"]).map((child) => {
+      const parentUid = asList2(node[":block/_children"])[0]?.[":block/uid"];
+      const children = asList2(node[":block/children"]).map((child) => {
         const childUid = child?.[":block/uid"];
         const childString = child?.[":block/string"];
         if (typeof childUid !== "string" || !childUid || typeof childString !== "string") return null;
-        const childCount = asList(child[":block/children"]).filter((grand) => typeof grand?.[":block/uid"] === "string" && grand[":block/uid"]).length;
+        const childCount = asList2(child[":block/children"]).filter((grand) => typeof grand?.[":block/uid"] === "string" && grand[":block/uid"]).length;
         return {
           uid: childUid,
           string: childString,
@@ -5980,6 +6888,8 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     closeSidecar,
     move,
     childCounts,
+    hasChildren,
+    neighborCounts,
     dayStates,
     nearestDay,
     crossRows,
@@ -6449,230 +7359,6 @@ function connectionEdges(children) {
   return out;
 }
 
-// src/model/layout.js
-var NODE = Object.freeze({ w: 180, h: 34 });
-var SIBLING = Object.freeze({ w: 148, h: 28 });
-var ROW_H = 24;
-var SUB_H = 20;
-var COL_GAP = 14;
-var ROW_GAP = 12;
-var V_GAP = 64;
-var H_GAP = 72;
-var CHIP_GAP = 22;
-var HEADER_H = 56;
-var HEADER_TWO_H = 76;
-var BADGE_H = 24;
-var MAX_ROWS = 40;
-function nodeHeight(uid, baseH, sub) {
-  const count2 = sub?.[uid];
-  return typeof count2 === "number" && Number.isFinite(count2) && count2 > 0 ? baseH + count2 * SUB_H : baseH;
-}
-function gridWidth(count2, columns, width) {
-  const used = Math.min(count2, columns);
-  return used ? used * width + (used - 1) * COL_GAP : 0;
-}
-function grid(nodes, columns, direction, edge, sub) {
-  const rows = Math.ceil(nodes.length / columns);
-  const out = [];
-  let cursor = edge;
-  for (let row = 0; row < rows; row += 1) {
-    const start = row * columns;
-    const rowNodes = nodes.slice(start, start + columns);
-    const inRow = rowNodes.length;
-    const width = gridWidth(inRow, columns, NODE.w);
-    let rowH = 0;
-    for (const node of rowNodes) {
-      const h = nodeHeight(node.uid, NODE.h, sub);
-      if (h > rowH) rowH = h;
-    }
-    for (let column2 = 0; column2 < inRow; column2 += 1) {
-      const node = rowNodes[column2];
-      const h = nodeHeight(node.uid, NODE.h, sub);
-      out.push({
-        uid: node.uid,
-        zone: node.zone,
-        x: -width / 2 + column2 * (NODE.w + COL_GAP) + NODE.w / 2,
-        y: direction * (cursor + h / 2),
-        w: NODE.w,
-        h
-      });
-    }
-    cursor += rowH + ROW_GAP;
-  }
-  return out;
-}
-function column(nodes, x, top, size, gap, sub) {
-  let cursor = top;
-  return nodes.map((node) => {
-    const h = nodeHeight(node.uid, size.h, sub);
-    const item = {
-      uid: node.uid,
-      zone: node.zone,
-      x,
-      y: cursor + h / 2,
-      w: size.w,
-      h
-    };
-    cursor += h + gap;
-    return item;
-  });
-}
-function columnHeight(nodes, size, gap, sub) {
-  if (!nodes.length) return 0;
-  let total = (nodes.length - 1) * gap;
-  for (const node of nodes) total += nodeHeight(node.uid, size.h, sub);
-  return total;
-}
-var EMOJI_RE = /\p{Extended_Pictographic}/u;
-function isWideChar(ch) {
-  if (EMOJI_RE.test(ch)) return true;
-  const cp = ch.codePointAt(0);
-  return cp >= 4352 && cp <= 4447 || cp === 9001 || cp === 9002 || cp >= 11904 && cp <= 12350 || cp >= 12352 && cp <= 42191 || cp >= 44032 && cp <= 55203 || cp >= 63744 && cp <= 64255 || cp >= 65040 && cp <= 65049 || cp >= 65072 && cp <= 65135 || cp >= 65281 && cp <= 65376 || cp >= 65504 && cp <= 65510 || cp >= 131072 && cp <= 262141;
-}
-function displayWidth(text) {
-  let width = 0;
-  for (const ch of text) {
-    width += isWideChar(ch) ? 2 : 1;
-  }
-  return width;
-}
-function headerHeight(title, expanded = false) {
-  const text = typeof title === "string" ? title.trim() : "";
-  const limit = expanded ? 26 : 20;
-  return displayWidth(text) > limit ? HEADER_TWO_H : HEADER_H;
-}
-function centerSize({ badges = 0, rows = 0, more = false, title = "" } = {}) {
-  const expanded = rows > 0 || more;
-  const shown = Math.min(rows, MAX_ROWS) + (more ? 1 : 0);
-  const headerH = headerHeight(title, expanded);
-  return {
-    w: expanded ? 320 : 240,
-    h: headerH + (badges ? BADGE_H : 0) + (expanded ? shown * ROW_H + 8 : 0),
-    headerH
-  };
-}
-function layout(neighborhood, options = {}) {
-  const nodes = Array.isArray(neighborhood?.nodes) ? neighborhood.nodes : [];
-  const rowsIn = Array.isArray(options.rows) ? options.rows.slice(0, MAX_ROWS) : [];
-  const more = rowsIn.length < (options.rows?.length ?? 0);
-  const badges = neighborhood?.center?.badges?.length ?? 0;
-  const title = neighborhood?.center?.title ?? "";
-  const size = centerSize({ badges, rows: rowsIn.length, more, title });
-  const cw = size.w;
-  const ch = size.h;
-  const headH = size.headerH;
-  const flip = options.flip === true;
-  const oneSided = options.oneSided === true;
-  const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
-  const zone = (name) => nodes.filter((node) => node.zone === name);
-  const north = zone("north");
-  const south = zone("south");
-  const west = zone("west");
-  const east = zone("east");
-  const siblings = zone("siblings");
-  const northColumns = 3;
-  const southColumns = 4;
-  const items = [
-    ...grid(north, northColumns, -1, ch / 2 + V_GAP, sub),
-    ...grid(south, southColumns, 1, ch / 2 + V_GAP, sub)
-  ];
-  const wideHalf = Math.max(
-    cw / 2,
-    gridWidth(north.length, northColumns, NODE.w) / 2,
-    gridWidth(south.length, southColumns, NODE.w) / 2
-  );
-  const lateralX = (height) => {
-    const half = height / 2;
-    const clear = half <= ch / 2 + V_GAP - ROW_GAP;
-    return (clear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2;
-  };
-  let eastOuter = 0;
-  if (oneSided) {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const gapBetween = west.length && east.length ? ROW_GAP * 2 : 0;
-    const sharedH = westH + gapBetween + eastH;
-    const sharedClear = sharedH / 2 <= ch / 2;
-    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2);
-    const sharedTop = -sharedH / 2;
-    items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
-    const eastTop = west.length ? sharedTop + westH + gapBetween : sharedTop;
-    items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
-  } else {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const westX = -lateralX(westH);
-    const eastX = lateralX(eastH);
-    items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
-    items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
-    eastOuter = east.length ? eastX + NODE.w / 2 : 0;
-  }
-  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + SIBLING.w / 2;
-  const siblingTop = -(ch / 2 + V_GAP + NODE.h);
-  items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
-  if (flip) {
-    for (const item of items) {
-      if (item.zone === "west" || item.zone === "east" || item.zone === "siblings") {
-        item.x = item.x === 0 ? 0 : -item.x;
-      }
-    }
-  }
-  const rowTop = -ch / 2 + headH + (badges ? BADGE_H : 0);
-  const rows = rowsIn.map((row, index) => ({
-    uid: row.uid,
-    depth: row.depth,
-    x: 0,
-    y: rowTop + ROW_H / 2 + index * ROW_H,
-    w: cw - 16,
-    h: ROW_H
-  }));
-  const chips = [];
-  const byZone = (name) => items.filter((item) => item.zone === name);
-  for (const name of Object.keys(neighborhood?.overflow ?? {})) {
-    const members = byZone(name);
-    if (!members.length) continue;
-    const top = Math.min(...members.map((item) => item.y - item.h / 2));
-    const bottom = Math.max(...members.map((item) => item.y + item.h / 2));
-    const x = members[0].zone === "north" || members[0].zone === "south" ? 0 : members[0].x;
-    chips.push({ zone: name, x, y: name === "north" ? top - CHIP_GAP : bottom + CHIP_GAP });
-  }
-  let minX = -cw / 2;
-  let maxX = cw / 2;
-  let minY = -ch / 2;
-  let maxY = ch / 2;
-  for (const item of items) {
-    minX = Math.min(minX, item.x - item.w / 2);
-    maxX = Math.max(maxX, item.x + item.w / 2);
-    minY = Math.min(minY, item.y - item.h / 2);
-    maxY = Math.max(maxY, item.y + item.h / 2);
-  }
-  for (const chip of chips) {
-    minY = Math.min(minY, chip.y - 12);
-    maxY = Math.max(maxY, chip.y + 12);
-  }
-  const out = {
-    center: { x: 0, y: 0, w: cw, h: ch, headerH: headH },
-    items,
-    rows,
-    more,
-    chips,
-    bounds: { minX, minY, maxX, maxY }
-  };
-  if (flip) out.flip = true;
-  if (oneSided) out.oneSided = true;
-  return out;
-}
-function sideAt(point, center, flip = false) {
-  const halfW = center.w / 2;
-  const halfH = center.h / 2;
-  if (Math.abs(point.x) <= halfW && Math.abs(point.y) <= halfH) return null;
-  const nx = point.x / (halfW + H_GAP);
-  const ny = point.y / (halfH + V_GAP);
-  if (Math.abs(ny) >= Math.abs(nx)) return ny < 0 ? "north" : "south";
-  if (flip) return nx < 0 ? "east" : "west";
-  return nx < 0 ? "west" : "east";
-}
-
 // src/model/related.js
 var CAP = 50;
 function centreSet(centreRefs) {
@@ -7072,7 +7758,11 @@ var SETTING_IDS = Object.freeze({
   next: "compass-next",
   hidden: "compass-hidden",
   links: "compass-links",
+  mentions: "compass-mentions",
   siblings: "compass-siblings",
+  emptyPages: "compass-empty-pages",
+  blocks: "compass-blocks",
+  linksSide: "compass-links-side",
   badges: "compass-badges",
   sidecar: "compass-sidecar",
   outline: "compass-outline",
@@ -7112,7 +7802,9 @@ var SETTING_IDS = Object.freeze({
   typeStyles: "compass-type-styles",
   labels: "compass-labels",
   hoverDim: "compass-hover-dim",
-  words: "compass-words"
+  words: "compass-words",
+  sideSizes: "compass-side-sizes",
+  hiddenHere: "compass-hidden-here"
 });
 var DEFAULTS = Object.freeze({
   "compass-north": MODEL_DEFAULTS.parent,
@@ -7123,7 +7815,11 @@ var DEFAULTS = Object.freeze({
   "compass-next": MODEL_DEFAULTS.next,
   "compass-hidden": MODEL_DEFAULTS.hidden,
   "compass-links": true,
+  "compass-mentions": true,
   "compass-siblings": true,
+  "compass-empty-pages": true,
+  "compass-blocks": true,
+  "compass-links-side": "children",
   "compass-badges": true,
   "compass-sidecar": true,
   "compass-outline": false,
@@ -7163,11 +7859,16 @@ var DEFAULTS = Object.freeze({
   "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
   "compass-labels": true,
   "compass-hover-dim": "always",
-  "compass-words": DEFAULT_WORDS_JSON
+  "compass-words": DEFAULT_WORDS_JSON,
+  "compass-side-sizes": DEFAULT_SIDE_SIZES_JSON,
+  "compass-hidden-here": DEFAULT_HIDDEN_HERE_JSON
 });
 var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.links,
+  SETTING_IDS.mentions,
   SETTING_IDS.siblings,
+  SETTING_IDS.emptyPages,
+  SETTING_IDS.blocks,
   SETTING_IDS.badges,
   SETTING_IDS.sidecar,
   SETTING_IDS.outline,
@@ -7196,7 +7897,8 @@ var SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.view]: VIEWS,
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
   [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
-  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"])
+  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"]),
+  [SETTING_IDS.linksSide]: LINKS_SIDE_OPTIONS
 });
 var ROWS = [
   [SETTING_IDS.north, "Parents (north)", "Attributes whose value sits above the center. The first one is written when you drag a node north. Write `Name|Partner` to pair two fields so each end gets its own word."],
@@ -7206,8 +7908,12 @@ var ROWS = [
   [SETTING_IDS.previous, "Previous (west)", "The value sits left; seen from the value, this page sits right. Write `Name|Partner` to pair two fields so each end gets its own word."],
   [SETTING_IDS.next, "Next (east)", "The value sits right; seen from the value, this page sits left. Write `Name|Partner` to pair two fields so each end gets its own word."],
   [SETTING_IDS.hidden, "Hidden", "Attributes Compass leaves out."],
-  [SETTING_IDS.links, "Plain links", "Show [[links]] inside the outline (south) and linked references (north)."],
+  [SETTING_IDS.links, "Plain links", "Show [[links]] inside the outline."],
+  [SETTING_IDS.mentions, "Mentions", "Show pages that link to the center (linked references, north)."],
+  [SETTING_IDS.linksSide, "Plain links side", "Where plain [[links]] from the center land: children (south) or friends (west)."],
   [SETTING_IDS.siblings, "Siblings", "Show other children of the center's parents."],
+  [SETTING_IDS.emptyPages, "Empty pages", "Show linked pages that have no blocks yet."],
+  [SETTING_IDS.blocks, "Blocks", "Show block neighbors on the map."],
   [SETTING_IDS.badges, "Text values", "Show Name:: text values on the center card."],
   [SETTING_IDS.sidecar, "Sidecar", "Keep the center open in the right sidebar."],
   [SETTING_IDS.outline, "Outline", "Expand the center into its blocks."],
@@ -7305,6 +8011,16 @@ function readCompassSettings(extensionAPI) {
   const skipEmptyDays = flag2(read(SETTING_IDS.skipEmptyDays), true);
   const onThisDay = flag2(read(SETTING_IDS.onThisDay), true);
   const doneTasks = flag2(read(SETTING_IDS.doneTasks), false);
+  const links = flag2(read(SETTING_IDS.links), true);
+  const mentions = flag2(read(SETTING_IDS.mentions), true);
+  const siblings = flag2(read(SETTING_IDS.siblings), true);
+  const emptyPages = flag2(read(SETTING_IDS.emptyPages), true);
+  const blocks = flag2(read(SETTING_IDS.blocks), true);
+  const drawings = flag2(read(SETTING_IDS.drawings), true);
+  const boards = flag2(read(SETTING_IDS.boards), true);
+  const linksSide = readChoice(read(SETTING_IDS.linksSide), SELECT_ITEMS[SETTING_IDS.linksSide], "children");
+  const sideSizes = parseSideSizes(read(SETTING_IDS.sideSizes));
+  const hiddenHere = parseHiddenHere(read(SETTING_IDS.hiddenHere));
   return {
     model: {
       parent: read(SETTING_IDS.north),
@@ -7315,8 +8031,14 @@ function readCompassSettings(extensionAPI) {
       next: read(SETTING_IDS.next),
       hidden: read(SETTING_IDS.hidden),
       words,
-      links: flag2(read(SETTING_IDS.links), true),
-      siblings: flag2(read(SETTING_IDS.siblings), true),
+      links,
+      mentions,
+      siblings,
+      emptyPages,
+      blocks,
+      drawings,
+      boards,
+      linksSide,
       badges: flag2(read(SETTING_IDS.badges), true),
       skipEmptyDays,
       onThisDay,
@@ -7329,8 +8051,16 @@ function readCompassSettings(extensionAPI) {
     },
     sidecar: flag2(read(SETTING_IDS.sidecar), true),
     outline: flag2(read(SETTING_IDS.outline), false),
-    drawings: flag2(read(SETTING_IDS.drawings), true),
-    boards: flag2(read(SETTING_IDS.boards), true),
+    links,
+    mentions,
+    siblings,
+    emptyPages,
+    blocks,
+    drawings,
+    boards,
+    linksSide,
+    sideSizes,
+    hiddenHere,
     follow: flag2(read(SETTING_IDS.follow), false),
     relatedDrawings: flag2(read(SETTING_IDS.relatedDrawings), true),
     pins: readPins(read(SETTING_IDS.pins)),
@@ -13866,6 +14596,973 @@ function createFacets(ctx) {
   };
 }
 
+// src/view/features/busy.js
+var COUNT_DELAY_MS = 400;
+var SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
+function boxesOverlap2(a, b, padX = 6, padY = 4) {
+  return a.left < b.right + padX && a.right + padX > b.left && a.top < b.bottom + padY && a.bottom + padY > b.top;
+}
+function createBusy(ctx) {
+  if (!ctx?.dom?.root || typeof ctx.el !== "function") {
+    return {
+      name: "busy",
+      hiddenForCenter: () => [],
+      hiddenEntriesForCenter: () => [],
+      hideHere: async () => {
+      },
+      unhideHere: async () => {
+      },
+      unhideAllHere: async () => {
+      },
+      nodeByUid: () => null,
+      stackInfo: () => null,
+      clearCountsCache() {
+      }
+    };
+  }
+  let sideSizes = parseSideSizes(ctx.state.settings?.sideSizes);
+  let hiddenHere = parseHiddenHere(ctx.state.settings?.hiddenHere);
+  let savingCount = 0;
+  const sideState = /* @__PURE__ */ new Map();
+  const stackDom = /* @__PURE__ */ new Map();
+  let hubTotalEl = null;
+  let lastHood = null;
+  let lastCenterBox = null;
+  let lastHidden = /* @__PURE__ */ new Set();
+  let resizeDrag = null;
+  const countCache = /* @__PURE__ */ new Map();
+  let lastCountModelKey = "";
+  let hoverCountTimer = null;
+  let hoverCountUid = null;
+  let selectedCountUid = null;
+  function modelCountKey(settings) {
+    const m = settings?.model;
+    if (!m) return "";
+    return JSON.stringify([
+      m.parent,
+      m.child,
+      m.friend,
+      m.challenger,
+      m.previous,
+      m.next,
+      m.hidden,
+      m.links,
+      m.mentions,
+      m.blocks,
+      m.drawings,
+      m.doneTasks,
+      m.linksSide,
+      settings.words
+    ]);
+  }
+  function isCompassView() {
+    const view = ctx.features?.get?.("views")?.current?.()?.view;
+    return !view || view === "compass";
+  }
+  function getSideState(side) {
+    let st = sideState.get(side);
+    if (!st) {
+      st = { scrollTop: 0, filter: "", filterOpen: false };
+      sideState.set(side, st);
+    }
+    return st;
+  }
+  function currentCenterUid() {
+    return ctx.state?.hood?.center?.uid || ctx.state?.current || "";
+  }
+  function hiddenForCenter(centerUid = currentCenterUid()) {
+    return hiddenUidsForCenter(hiddenHere, centerUid);
+  }
+  function nodeByUid(uid) {
+    if (!uid) return null;
+    const hood = ctx.state?.hood ?? lastHood;
+    if (!hood) return null;
+    if (hood.allByZone) {
+      for (const side of STACK_SIDES) {
+        const hit = (hood.allByZone[side] ?? []).find((n) => n?.uid === uid);
+        if (hit) return hit;
+      }
+    }
+    return (hood.nodes ?? []).find((n) => n?.uid === uid) ?? null;
+  }
+  function titleForHiddenUid(uid) {
+    const known = nodeByUid(uid);
+    if (known?.title) return known.title;
+    const snap = ctx.state?.snapshot;
+    if (snap) {
+      for (const harc of snap.out ?? []) {
+        for (const v of harc.values ?? []) {
+          if (v?.uid === uid && v.title) return v.title;
+        }
+      }
+      for (const harc of snap.in ?? []) {
+        if (harc.entity?.uid === uid && harc.entity.title) return harc.entity.title;
+      }
+      for (const m of snap.mentions ?? []) {
+        if (m.page?.uid === uid && m.page.title) return m.page.title;
+      }
+    }
+    try {
+      const ent = ctx.host?.entity?.(uid);
+      if (ent?.title) return ent.title;
+    } catch {
+    }
+    return uid;
+  }
+  function hiddenEntriesForCenter(centerUid = currentCenterUid()) {
+    return hiddenForCenter(centerUid).map((uid) => ({ uid, title: titleForHiddenUid(uid) }));
+  }
+  async function persistHiddenHere(next) {
+    hiddenHere = parseHiddenHere(next);
+    savingCount += 1;
+    try {
+      await ctx.saveSetting(SETTING_IDS.hiddenHere, serializeHiddenHere(hiddenHere));
+    } finally {
+      savingCount -= 1;
+    }
+    if (ctx.state.settings?.filterReflow) ctx.rebuild();
+    ctx.render();
+  }
+  async function hideHere(uid) {
+    const centerUid = currentCenterUid();
+    if (!centerUid || !uid || uid === centerUid) return;
+    await persistHiddenHere(addHiddenHere(hiddenHere, centerUid, uid));
+  }
+  async function unhideHere(uid) {
+    const centerUid = currentCenterUid();
+    if (!centerUid || !uid) return;
+    await persistHiddenHere(removeHiddenHere(hiddenHere, centerUid, uid));
+  }
+  async function unhideAllHere() {
+    const centerUid = currentCenterUid();
+    if (!centerUid) return;
+    await persistHiddenHere(clearHiddenHere(hiddenHere, centerUid));
+  }
+  async function persistSideSizes(next) {
+    sideSizes = parseSideSizes(next);
+    savingCount += 1;
+    try {
+      await ctx.saveSetting(SETTING_IDS.sideSizes, serializeSideSizes(sideSizes));
+    } finally {
+      savingCount -= 1;
+    }
+    ctx.render();
+  }
+  function removeStack(side) {
+    const entry = stackDom.get(side);
+    if (!entry) return;
+    for (const [uid, el2] of entry.renderedNodes) {
+      if (ctx.state.nodeEls.get(uid) === el2) ctx.state.nodeEls.delete(uid);
+      el2.remove();
+    }
+    entry.renderedNodes.clear();
+    entry.el?.remove?.();
+    entry.edgeGroupEl?.remove?.();
+    entry.clipEl?.remove?.();
+    stackDom.delete(side);
+  }
+  function clearStacks() {
+    for (const side of [...stackDom.keys()]) removeStack(side);
+    if (hubTotalEl) {
+      hubTotalEl.remove();
+      hubTotalEl = null;
+    }
+  }
+  function ensureEdgeDefs() {
+    const layer = ctx.dom.edgeLayer;
+    let defs = layer.querySelector("defs.compass-stack-defs");
+    if (!defs) {
+      defs = ctx.svg("defs", "compass-stack-defs");
+      layer.prepend(defs);
+    }
+    return defs;
+  }
+  function ensureStack(side) {
+    let entry = stackDom.get(side);
+    if (entry && entry.el.isConnected) return entry;
+    if (entry) removeStack(side);
+    const el2 = ctx.el("div", `compass-stack compass-stack-${side}`);
+    el2.dataset.side = side;
+    const headEl = ctx.el("div", "compass-stack-head");
+    const headBtn = ctx.button("compass-stack-count", "", `Filter ${SIDE_NAME[side] || side}`);
+    headBtn.dataset.side = side;
+    const filterInput = ctx.el("input", "compass-stack-filter");
+    filterInput.type = "search";
+    filterInput.autocomplete = "off";
+    filterInput.placeholder = `Filter ${SIDE_NAME[side]?.toLowerCase() || side}`;
+    filterInput.setAttribute("aria-label", `Filter ${SIDE_NAME[side] || side}`);
+    filterInput.hidden = true;
+    headEl.append(headBtn, filterInput);
+    const viewportEl = ctx.el("div", "compass-stack-viewport");
+    const scrollTrackEl = ctx.el("div", "compass-stack-scrollbar");
+    const scrollThumbEl = ctx.el("div", "compass-stack-thumb");
+    scrollTrackEl.append(scrollThumbEl);
+    const isHorizontalBand = side === "north" || side === "south";
+    const resizeEl = ctx.el(
+      "div",
+      `compass-stack-resize compass-stack-resize-${isHorizontalBand ? "col" : "row"}`
+    );
+    resizeEl.dataset.side = side;
+    resizeEl.title = "Drag to resize; double-click to reset";
+    resizeEl.setAttribute("role", "separator");
+    resizeEl.setAttribute("aria-label", `Resize ${SIDE_NAME[side] || side} stack`);
+    el2.append(headEl, viewportEl, scrollTrackEl, resizeEl);
+    ctx.dom.world.append(el2);
+    const clipId = `compass-stack-clip-${side}`;
+    const clipEl = ctx.svg("clipPath");
+    clipEl.setAttribute("id", clipId);
+    const clipRect = ctx.svg("rect");
+    clipEl.append(clipRect);
+    const edgeGroupEl = ctx.svg("g", `compass-stack-edges compass-stack-edges-${side}`);
+    edgeGroupEl.dataset.side = side;
+    edgeGroupEl.setAttribute("clip-path", `url(#${clipId})`);
+    headBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      openSideFilter(side);
+    });
+    filterInput.addEventListener("input", () => {
+      const st = getSideState(side);
+      st.filter = filterInput.value;
+      st.scrollTop = 0;
+      renderStackWindow(side);
+    });
+    filterInput.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        clearAndCloseSideFilter(side);
+      } else if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        closeSideFilterInput(side);
+      }
+    });
+    filterInput.addEventListener("blur", () => {
+      closeSideFilterInput(side);
+    });
+    resizeEl.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const cur = stackDom.get(side);
+      if (!cur?.spec) return;
+      resizeDrag = {
+        side,
+        axis: cur.spec.axis,
+        startX: event.clientX,
+        startY: event.clientY,
+        startSize: cur.spec.axis === "columns" ? cur.spec.cols : cur.spec.visRows,
+        stride: cur.spec.axis === "columns" ? cur.spec.colStride : cur.spec.rowStride,
+        currentSize: cur.spec.axis === "columns" ? cur.spec.cols : cur.spec.visRows,
+        moved: false
+      };
+      try {
+        resizeEl.setPointerCapture?.(event.pointerId);
+      } catch {
+      }
+      ctx.dom.root.classList.add("compass-resizing");
+    });
+    resizeEl.addEventListener("dblclick", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      resizeDrag = null;
+      ctx.dom.root.classList.remove("compass-resizing");
+      void persistSideSizes(resetSideSize(sideSizes, side));
+    });
+    entry = {
+      side,
+      el: el2,
+      headEl,
+      headBtn,
+      filterInput,
+      viewportEl,
+      scrollTrackEl,
+      scrollThumbEl,
+      resizeEl,
+      clipId,
+      clipEl,
+      clipRect,
+      edgeGroupEl,
+      renderedNodes: /* @__PURE__ */ new Map(),
+      spec: null,
+      filtered: [],
+      window: null
+    };
+    stackDom.set(side, entry);
+    return entry;
+  }
+  function openSideFilter(side) {
+    const entry = stackDom.get(side);
+    if (!entry) return;
+    const st = getSideState(side);
+    st.filterOpen = true;
+    entry.headBtn.hidden = true;
+    entry.filterInput.hidden = false;
+    entry.filterInput.value = st.filter;
+    entry.filterInput.focus({ preventScroll: true });
+    entry.filterInput.select?.();
+  }
+  function closeSideFilterInput(side) {
+    const entry = stackDom.get(side);
+    if (!entry) return;
+    const st = getSideState(side);
+    st.filterOpen = false;
+    entry.filterInput.hidden = true;
+    entry.headBtn.hidden = false;
+    syncHeaderLabel(side);
+  }
+  function clearAndCloseSideFilter(side) {
+    const entry = stackDom.get(side);
+    if (!entry) return;
+    const st = getSideState(side);
+    st.filter = "";
+    st.filterOpen = false;
+    st.scrollTop = 0;
+    entry.filterInput.value = "";
+    entry.filterInput.hidden = true;
+    entry.headBtn.hidden = false;
+    renderStackWindow(side);
+    entry.headBtn.focus?.({ preventScroll: true });
+  }
+  function syncHeaderLabel(side) {
+    const entry = stackDom.get(side);
+    if (!entry || !entry.spec) return;
+    const st = getSideState(side);
+    const total = (lastHood?.allByZone?.[side] ?? []).length;
+    const filtering = Boolean(st.filter.trim());
+    entry.headBtn.textContent = stackHeaderText({
+      capacity: entry.spec.capacity,
+      total,
+      filteredTotal: entry.filtered.length,
+      filtering
+    });
+    entry.headBtn.classList.toggle("compass-stack-filtered", filtering);
+  }
+  function buildStackCard(node, side) {
+    const element = ctx.el("div");
+    element.dataset.uid = node.uid;
+    element.tabIndex = 0;
+    element.setAttribute("role", "button");
+    updateStackCard(element, node, side);
+    return element;
+  }
+  function updateStackCard(element, node, side) {
+    const parts = ["compass-node", "compass-stack-node"];
+    if (node.writable) parts.push("compass-writable");
+    element.className = parts.join(" ");
+    element.dataset.zone = side;
+    element.dataset.style = node.style;
+    element.dataset.kind = node.kind;
+    if (node.task === "todo" || node.task === "done") element.dataset.task = node.task;
+    else delete element.dataset.task;
+    const showLabels = ctx.state.settings?.labels !== false;
+    const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
+    const visible = hasAlias ? node.alias : node.title;
+    const info = typeof ctx.cachedTypeInfo === "function" ? ctx.cachedTypeInfo(node) : { icon: "document", hue: null };
+    ctx.applyHue(element, info.hue);
+    const isTask = node.task === "todo" || node.task === "done";
+    const iconEl = ctx.iconSpan(info.icon, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
+    const titleEl = fillLabel(ctx.el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
+    const prevCounts = element.querySelector(".compass-node-counts");
+    element.replaceChildren(iconEl, titleEl);
+    if (prevCounts) element.append(prevCounts);
+    const isEmpty = typeof ctx.emptyNode === "function" ? ctx.emptyNode(node) : false;
+    element.classList.toggle("compass-empty-page", isEmpty);
+    element.classList.toggle("compass-fade", lastHidden.has(node.uid));
+    if (isEmpty) {
+      const start = ctx.iconButton("compass-start", "edit", "Start writing");
+      start.dataset.uid = node.uid;
+      element.append(start);
+    }
+    const why = node.label ? ` — ${node.label}` : "";
+    element.setAttribute("aria-label", `${node.title}, ${SIDE_NAME[side] || side}${why}`);
+    element.title = isEmpty ? `${node.title} — Empty page` : `${node.title}${why}`;
+  }
+  function renderStackEdges(entry, visibleCards) {
+    const spec = entry.spec;
+    const vp = spec.viewport;
+    const defs = ensureEdgeDefs();
+    if (!entry.clipEl.isConnected) defs.append(entry.clipEl);
+    if (!entry.edgeGroupEl.isConnected) ctx.dom.edgeLayer.append(entry.edgeGroupEl);
+    const side = entry.side;
+    if (side === "north") {
+      entry.clipRect.setAttribute("x", "-100000");
+      entry.clipRect.setAttribute("y", String(vp.top));
+      entry.clipRect.setAttribute("width", "200000");
+      entry.clipRect.setAttribute("height", String(Math.max(1, 1e5 - vp.top)));
+    } else if (side === "south") {
+      entry.clipRect.setAttribute("x", "-100000");
+      entry.clipRect.setAttribute("y", "-100000");
+      entry.clipRect.setAttribute("width", "200000");
+      entry.clipRect.setAttribute("height", String(Math.max(1, vp.bottom + 1e5)));
+    } else {
+      entry.clipRect.setAttribute("x", "-100000");
+      entry.clipRect.setAttribute("y", String(vp.top));
+      entry.clipRect.setAttribute("width", "200000");
+      entry.clipRect.setAttribute("height", String(Math.max(1, vp.h)));
+    }
+    entry.edgeGroupEl.replaceChildren();
+    const wordsFeature = ctx.features?.get?.("words");
+    const centerTitle = lastHood?.center?.title ?? "";
+    const placedLabels = [];
+    const blockers = visibleCards.map(({ box }) => ({
+      left: box.x - box.w / 2,
+      right: box.x + box.w / 2,
+      top: box.y - box.h / 2,
+      bottom: box.y + box.h / 2
+    }));
+    blockers.push({ left: spec.left, right: spec.right, top: spec.top, bottom: spec.bottom });
+    if (lastCenterBox) {
+      blockers.push({
+        left: -lastCenterBox.w / 2 - 20,
+        right: lastCenterBox.w / 2 + 20,
+        top: -lastCenterBox.h / 2,
+        bottom: lastCenterBox.h / 2 + (hubTotalEl ? 30 : 6)
+      });
+    }
+    for (const { node, box } of visibleCards) {
+      if (box.y + box.h / 2 <= vp.top || box.y - box.h / 2 >= vp.bottom) continue;
+      if (side === "siblings") continue;
+      const clampedBox = { ...box };
+      if (side === "south" && clampedBox.y - clampedBox.h / 2 < vp.top) {
+        clampedBox.y = vp.top + clampedBox.h / 2;
+      } else if (side === "north" && clampedBox.y + clampedBox.h / 2 > vp.bottom) {
+        clampedBox.y = vp.bottom - clampedBox.h / 2;
+      }
+      const shape = ctx.edgeFromCenter(clampedBox);
+      const group = ctx.svg("g", "compass-edge");
+      group.dataset.uid = node.uid;
+      group.dataset.style = node.style;
+      group.dataset.side = edgeSideFor(node);
+      group.setAttribute("tabindex", "0");
+      group.setAttribute("role", "button");
+      if (node.style === "typed") {
+        const primary = node.evidence?.find?.((item) => item?.kind === "typed");
+        const wordColor = primary?.attribute && wordsFeature?.describe?.(primary.attribute)?.color || primary?.caption && wordsFeature?.describe?.(primary.caption)?.color || "";
+        if (isHue(wordColor)) group.dataset.wordHue = wordColor.toLowerCase();
+      }
+      const tip = edgeTooltipText(node, { centerTitle, titleOf: ctx.titleOf });
+      if (tip) {
+        group.dataset.tip = tip;
+        group.setAttribute("aria-label", tip);
+      }
+      const hit = ctx.svg("path", "compass-edge-hit");
+      hit.setAttribute("d", shape.d);
+      const line = ctx.svg("path", "compass-edge-line");
+      line.setAttribute("d", shape.d);
+      group.append(hit, line);
+      if (node.label) {
+        const shownLabel = node.label.length > 48 ? `${node.label.slice(0, 47)}…` : node.label;
+        const labelEl = ctx.svg("text", "compass-edge-label");
+        labelEl.setAttribute("x", String(shape.mid[0]));
+        labelEl.setAttribute("y", String(shape.mid[1] - 4));
+        labelEl.textContent = shownLabel;
+        const estW = Math.max(24, shownLabel.length * 6.4 + 6);
+        const estH = 15;
+        const bbox = {
+          left: shape.mid[0] - estW / 2,
+          right: shape.mid[0] + estW / 2,
+          top: shape.mid[1] - 4 - estH,
+          bottom: shape.mid[1] - 4
+        };
+        const overlapsNode = blockers.some((r) => boxesOverlap2(r, bbox, 4, 4));
+        const overlapsLabel = !overlapsNode && placedLabels.some((prev) => boxesOverlap2(prev, bbox, 8, 8));
+        if (overlapsNode) labelEl.classList.add("compass-edge-label-covered");
+        else if (overlapsLabel) labelEl.classList.add("compass-edge-label-hidden");
+        else placedLabels.push(bbox);
+        group.append(labelEl);
+      }
+      entry.edgeGroupEl.append(group);
+    }
+  }
+  function renderStackWindow(side) {
+    const entry = stackDom.get(side);
+    if (!entry || !entry.spec || !lastHood) return;
+    const spec = entry.spec;
+    const st = getSideState(side);
+    const allNodes = lastHood.allByZone?.[side] ?? [];
+    const filtered = filterSideNodes(allNodes, st.filter);
+    entry.filtered = filtered;
+    const win = visibleWindow({
+      total: filtered.length,
+      cols: spec.cols,
+      viewportH: spec.viewportH,
+      cardH: spec.cardH,
+      gap: spec.gap,
+      scrollTop: st.scrollTop,
+      overscan: 1
+    });
+    st.scrollTop = win.scrollTop;
+    entry.window = win;
+    syncHeaderLabel(side);
+    if (win.maxScrollTop > 0 && win.contentH > 0) {
+      entry.scrollTrackEl.hidden = false;
+      const ratio = Math.min(1, spec.viewportH / win.contentH);
+      const thumbH = Math.max(20, Math.round(spec.viewportH * ratio));
+      const travel = Math.max(0, spec.viewportH - thumbH);
+      const thumbTop = Math.round(win.scrollTop / win.maxScrollTop * travel);
+      entry.scrollThumbEl.style.height = `${thumbH}px`;
+      entry.scrollThumbEl.style.transform = `translateY(${thumbTop}px)`;
+    } else {
+      entry.scrollTrackEl.hidden = true;
+    }
+    const wantUids = /* @__PURE__ */ new Set();
+    const visibleCards = [];
+    for (let i = win.startIndex; i < win.endIndex; i += 1) {
+      const node = filtered[i];
+      if (!node) continue;
+      wantUids.add(node.uid);
+    }
+    for (const [uid, el2] of entry.renderedNodes) {
+      if (wantUids.has(uid)) continue;
+      if (ctx.state.nodeEls.get(uid) === el2) ctx.state.nodeEls.delete(uid);
+      el2.remove();
+      entry.renderedNodes.delete(uid);
+    }
+    const vp = spec.viewport;
+    for (let i = win.startIndex; i < win.endIndex; i += 1) {
+      const node = filtered[i];
+      if (!node) continue;
+      const row = Math.floor(i / spec.cols);
+      const col = i % spec.cols;
+      const localX = col * spec.colStride;
+      const localY = row * spec.rowStride - win.scrollTop;
+      let el2 = entry.renderedNodes.get(node.uid);
+      if (!el2) {
+        el2 = buildStackCard(node, side);
+        entry.viewportEl.append(el2);
+        entry.renderedNodes.set(node.uid, el2);
+      } else {
+        updateStackCard(el2, node, side);
+      }
+      el2.dataset.stackIndex = String(i);
+      el2.style.width = `${spec.cardW}px`;
+      el2.style.height = `${spec.cardH}px`;
+      el2.style.transform = `translate(${localX}px, ${localY}px)`;
+      ctx.state.nodeEls.set(node.uid, el2);
+      visibleCards.push({
+        node,
+        box: {
+          uid: node.uid,
+          zone: side,
+          x: vp.left + localX + spec.cardW / 2,
+          y: vp.top + localY + spec.cardH / 2,
+          w: spec.cardW,
+          h: spec.cardH
+        }
+      });
+    }
+    renderStackEdges(entry, visibleCards);
+    const lensesFeature = ctx.features?.get?.("lenses");
+    lensesFeature?.styleElements?.(
+      visibleCards.map((item) => item.node),
+      entry.renderedNodes,
+      entry.edgeGroupEl
+    );
+  }
+  function renderHubTotal(geometry) {
+    const snap = ctx.state?.snapshot;
+    const text = snap?.backlinkCount === BACKLINK_PULL_CAP ? formatHubTotal(snap.backlinkCount, snap.backlinkTotal) : "";
+    if (!text || !geometry?.center) {
+      if (hubTotalEl) {
+        hubTotalEl.remove();
+        hubTotalEl = null;
+      }
+      return;
+    }
+    if (!hubTotalEl || !hubTotalEl.isConnected) {
+      hubTotalEl = ctx.el("div", "compass-hub-total");
+      ctx.dom.world.append(hubTotalEl);
+    }
+    hubTotalEl.textContent = text;
+    hubTotalEl.style.transform = `translate(-50%, ${geometry.center.h / 2 + 8}px)`;
+  }
+  function scrollRowIntoView(side, row) {
+    const entry = stackDom.get(side);
+    if (!entry?.spec) return;
+    const st = getSideState(side);
+    const { rowStride, cardH, viewportH } = entry.spec;
+    const rowTop = row * rowStride;
+    const rowBottom = rowTop + cardH;
+    if (rowTop < st.scrollTop) {
+      st.scrollTop = rowTop;
+    } else if (rowBottom > st.scrollTop + viewportH) {
+      st.scrollTop = rowBottom - viewportH;
+    }
+  }
+  function focusStackIndex(side, targetIndex) {
+    const entry = stackDom.get(side);
+    if (!entry || !entry.filtered.length) return false;
+    const clamped = Math.max(0, Math.min(entry.filtered.length - 1, targetIndex));
+    const targetNode = entry.filtered[clamped];
+    if (!targetNode) return false;
+    const row = Math.floor(clamped / entry.spec.cols);
+    scrollRowIntoView(side, row);
+    renderStackWindow(side);
+    const el2 = entry.renderedNodes.get(targetNode.uid);
+    if (el2) {
+      el2.focus({ preventScroll: true });
+      return true;
+    }
+    return false;
+  }
+  function clearCountsOnElement(element) {
+    if (!element) return;
+    element.querySelector?.(".compass-node-counts")?.remove?.();
+  }
+  function clearCountsForUid(uid) {
+    if (!uid) return;
+    const el2 = ctx.state.nodeEls.get(uid);
+    if (el2) clearCountsOnElement(el2);
+  }
+  function renderCountsOnElement(element, counts) {
+    if (!element || !element.isConnected || !counts) return;
+    clearCountsOnElement(element);
+    const pairs = [
+      ["north", counts.north],
+      ["south", counts.south],
+      ["west", counts.west],
+      ["east", counts.east]
+    ].filter(([, n]) => Number.isFinite(n) && n > 0);
+    if (!pairs.length) return;
+    const wrap = ctx.el("span", "compass-node-counts");
+    wrap.setAttribute("aria-hidden", "true");
+    for (const [side, n] of pairs) {
+      const badge = ctx.el("span", `compass-nc compass-nc-${side}`, String(n));
+      badge.dataset.side = side;
+      wrap.append(badge);
+    }
+    element.append(wrap);
+  }
+  function showCountsFor(uid, element) {
+    if (!uid || !element || !element.isConnected) return;
+    if (element.classList.contains("compass-node-center") || element.dataset.kind === "group") return;
+    let counts = countCache.get(uid);
+    if (!counts) {
+      if (typeof ctx.host?.neighborCounts !== "function") return;
+      try {
+        counts = ctx.host.neighborCounts(uid, ctx.state.settings?.model);
+      } catch (error) {
+        console.error("[compass] neighbor counts", error);
+        return;
+      }
+      if (!counts) return;
+      countCache.set(uid, counts);
+    }
+    renderCountsOnElement(element, counts);
+  }
+  function cancelHoverCount() {
+    hoverCountTimer = ctx.cancel(hoverCountTimer);
+    if (hoverCountUid && hoverCountUid !== selectedCountUid) {
+      clearCountsForUid(hoverCountUid);
+    }
+    hoverCountUid = null;
+  }
+  ctx.lifecycle.event(ctx.dom.stage, "pointerover", (event) => {
+    const nodeEl = event.target?.closest?.(".compass-node[data-uid]");
+    if (!nodeEl || nodeEl.classList.contains("compass-node-center") || nodeEl.dataset.kind === "group") {
+      if (hoverCountUid) cancelHoverCount();
+      return;
+    }
+    const uid = nodeEl.dataset.uid;
+    if (!uid) return;
+    if (uid === hoverCountUid && (hoverCountTimer != null || nodeEl.querySelector(".compass-node-counts"))) return;
+    cancelHoverCount();
+    hoverCountUid = uid;
+    hoverCountTimer = ctx.later(() => {
+      hoverCountTimer = null;
+      if (hoverCountUid !== uid) return;
+      const currentEl = ctx.state.nodeEls.get(uid) ?? nodeEl;
+      if (currentEl?.isConnected) showCountsFor(uid, currentEl);
+    }, COUNT_DELAY_MS);
+  });
+  ctx.lifecycle.event(ctx.dom.stage, "pointerout", (event) => {
+    if (!hoverCountUid) return;
+    const nextNode = event.relatedTarget?.closest?.(".compass-node[data-uid]");
+    if (nextNode && nextNode.dataset.uid === hoverCountUid) return;
+    cancelHoverCount();
+  });
+  ctx.lifecycle.event(ctx.dom.stage, "focusin", (event) => {
+    const nodeEl = event.target?.closest?.(".compass-node[data-uid]");
+    if (!nodeEl || nodeEl.classList.contains("compass-node-center") || nodeEl.dataset.kind === "group") {
+      if (selectedCountUid && selectedCountUid !== hoverCountUid) clearCountsForUid(selectedCountUid);
+      selectedCountUid = null;
+      return;
+    }
+    const uid = nodeEl.dataset.uid;
+    if (!uid) return;
+    if (selectedCountUid && selectedCountUid !== uid && selectedCountUid !== hoverCountUid) {
+      clearCountsForUid(selectedCountUid);
+    }
+    selectedCountUid = uid;
+    showCountsFor(uid, nodeEl);
+  });
+  ctx.lifecycle.event(ctx.dom.stage, "focusout", (event) => {
+    if (!selectedCountUid) return;
+    const nextNode = event.relatedTarget?.closest?.(".compass-node[data-uid]");
+    if (nextNode && nextNode.dataset.uid === selectedCountUid) return;
+    if (selectedCountUid !== hoverCountUid) clearCountsForUid(selectedCountUid);
+    selectedCountUid = null;
+  });
+  ctx.lifecycle.event(ctx.dom.root, "pointermove", (event) => {
+    if (!resizeDrag) return;
+    const zoom = ctx.state.zoom || 1;
+    const deltaPx = resizeDrag.axis === "columns" ? (event.clientX - resizeDrag.startX) / zoom : (event.clientY - resizeDrag.startY) / zoom;
+    const steps = Math.round(deltaPx / Math.max(1, resizeDrag.stride));
+    const nextMap = setSideSize(sideSizes, resizeDrag.side, resizeDrag.startSize + steps);
+    const nextSize = nextMap.sides[resizeDrag.side];
+    if (nextSize != null && nextSize !== resizeDrag.currentSize) {
+      resizeDrag.currentSize = nextSize;
+      resizeDrag.moved = true;
+      sideSizes = nextMap;
+      ctx.render();
+    }
+  });
+  const finishResize = () => {
+    if (!resizeDrag) return;
+    const drag = resizeDrag;
+    resizeDrag = null;
+    ctx.dom.root.classList.remove("compass-resizing");
+    if (drag.moved) {
+      void persistSideSizes(sideSizes);
+    }
+  };
+  ctx.lifecycle.event(ctx.dom.root, "pointerup", finishResize);
+  ctx.lifecycle.event(ctx.dom.root, "pointercancel", finishResize);
+  function onSettings(settings) {
+    if (!settings) return;
+    const nextKey = modelCountKey(settings);
+    if (lastCountModelKey && nextKey !== lastCountModelKey) {
+      countCache.clear();
+    }
+    lastCountModelKey = nextKey;
+    if (savingCount === 0) {
+      sideSizes = parseSideSizes(settings.sideSizes);
+      hiddenHere = parseHiddenHere(settings.hiddenHere);
+    }
+  }
+  function onNavigate({ changed } = {}) {
+    if (!changed) return;
+    cancelHoverCount();
+    if (selectedCountUid) {
+      clearCountsForUid(selectedCountUid);
+      selectedCountUid = null;
+    }
+    sideState.clear();
+  }
+  function onClose() {
+    cancelHoverCount();
+    selectedCountUid = null;
+    resizeDrag = null;
+    ctx.dom.root.classList.remove("compass-resizing");
+    sideState.clear();
+    clearStacks();
+  }
+  function clearView() {
+    clearStacks();
+  }
+  function layoutOptions(options) {
+    if (!isCompassView()) return options;
+    const hood = ctx.state?.hood;
+    if (!hood?.allByZone || ctx.state.settings?.group) return options;
+    const maxPerZone = hood.settings?.maxPerZone ?? 12;
+    const stacks = {};
+    let any = false;
+    for (const side of STACK_SIDES) {
+      if (ctx.isZoneExpanded?.(side)) continue;
+      const members = hood.allByZone[side] ?? [];
+      if (!members.length) continue;
+      const st = sideState.get(side);
+      const hasFilter = Boolean(st?.filter || st?.filterOpen);
+      const hasCustom = sideSizes.sides?.[side] != null;
+      const dims = stackDimensions(side, { maxPerZone, sideSizes });
+      if (members.length > dims.capacity || members.length > maxPerZone || hasFilter || hasCustom && members.length > maxPerZone) {
+        stacks[side] = dims;
+        any = true;
+      }
+    }
+    if (!any) return options;
+    return { ...options, stacks };
+  }
+  function hiddenUids2(uids, hood) {
+    const centerUid = hood?.center?.uid || ctx.state?.current || "";
+    const extra = hiddenForCenter(centerUid);
+    if (!extra.length) return Array.isArray(uids) ? uids : [];
+    const out = new Set(Array.isArray(uids) ? uids : []);
+    for (const uid of extra) out.add(uid);
+    return [...out];
+  }
+  function afterRender({ hood, geometry, view, hidden } = {}) {
+    if (view !== "compass" || !hood || !geometry) {
+      clearStacks();
+      return;
+    }
+    lastHood = hood;
+    lastCenterBox = geometry.center ?? null;
+    lastHidden = hidden instanceof Set ? hidden : new Set(hidden ?? []);
+    renderHubTotal(geometry);
+    const activeSides = new Set(Object.keys(geometry.stacks ?? {}));
+    for (const side of [...stackDom.keys()]) {
+      if (!activeSides.has(side)) removeStack(side);
+    }
+    for (const side of activeSides) {
+      const spec = geometry.stacks[side];
+      const entry = ensureStack(side);
+      entry.spec = spec;
+      entry.el.style.width = `${spec.w}px`;
+      entry.el.style.height = `${spec.h}px`;
+      entry.el.style.transform = `translate(${spec.left}px, ${spec.top}px)`;
+      entry.viewportEl.style.left = `${spec.padX}px`;
+      entry.viewportEl.style.top = `${spec.headerH + spec.padY}px`;
+      entry.viewportEl.style.width = `${spec.viewportW}px`;
+      entry.viewportEl.style.height = `${spec.viewportH}px`;
+      entry.scrollTrackEl.style.top = `${spec.headerH + spec.padY}px`;
+      entry.scrollTrackEl.style.height = `${spec.viewportH}px`;
+      const st = getSideState(side);
+      entry.headBtn.hidden = st.filterOpen;
+      entry.filterInput.hidden = !st.filterOpen;
+      if (st.filterOpen && entry.filterInput.value !== st.filter) {
+        entry.filterInput.value = st.filter;
+      }
+      renderStackWindow(side);
+    }
+    for (const activeUid of /* @__PURE__ */ new Set([hoverCountUid, selectedCountUid])) {
+      if (!activeUid) continue;
+      const el2 = ctx.state.nodeEls.get(activeUid);
+      const cached = countCache.get(activeUid);
+      if (el2?.isConnected && cached) renderCountsOnElement(el2, cached);
+    }
+  }
+  function stackAtPoint(event) {
+    const direct = event.target?.closest?.(".compass-stack[data-side]");
+    if (direct?.dataset?.side && stackDom.has(direct.dataset.side)) return direct.dataset.side;
+    if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return null;
+    for (const [side, entry] of stackDom) {
+      const rect = entry.el.getBoundingClientRect?.();
+      if (!rect || rect.width <= 0 || rect.height <= 0) continue;
+      if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) {
+        return side;
+      }
+    }
+    return null;
+  }
+  function onWheel(event) {
+    if (!isCompassView() || stackDom.size === 0) return false;
+    const side = stackAtPoint(event);
+    if (!side) return false;
+    event.preventDefault();
+    const entry = stackDom.get(side);
+    if (!entry?.spec) return true;
+    const st = getSideState(side);
+    const rawDelta = Math.abs(event.deltaY) >= Math.abs(event.deltaX) ? event.deltaY : event.deltaX;
+    const zoom = ctx.state.zoom || 1;
+    const delta = rawDelta / Math.max(0.25, zoom);
+    const prev = st.scrollTop;
+    st.scrollTop = Math.max(0, st.scrollTop + delta);
+    renderStackWindow(side);
+    void prev;
+    return true;
+  }
+  function onKey(event) {
+    if (!isCompassView() || stackDom.size === 0) return false;
+    const active = globalThis.document?.activeElement;
+    const stackEl = active?.closest?.(".compass-stack[data-side]");
+    const nodeEl = active?.closest?.(".compass-node[data-uid]");
+    if (!stackEl || !nodeEl) return false;
+    const side = stackEl.dataset.side;
+    const entry = stackDom.get(side);
+    if (!entry?.spec || !entry.filtered.length) return false;
+    if (event.altKey || event.ctrlKey || event.metaKey) return false;
+    const uid = nodeEl.dataset.uid;
+    const index = entry.filtered.findIndex((item) => item.uid === uid);
+    if (index < 0) return false;
+    const { cols, visRows } = entry.spec;
+    const pageStep = cols * visRows;
+    if (event.key === "PageDown") {
+      return focusStackIndex(side, index + pageStep);
+    }
+    if (event.key === "PageUp") {
+      return focusStackIndex(side, index - pageStep);
+    }
+    if (event.key === "ArrowDown" && !event.shiftKey) {
+      if (index + cols < entry.filtered.length) return focusStackIndex(side, index + cols);
+      return false;
+    }
+    if (event.key === "ArrowUp" && !event.shiftKey) {
+      if (index - cols >= 0) return focusStackIndex(side, index - cols);
+      return false;
+    }
+    if (event.key === "ArrowRight" && !event.shiftKey && cols > 1) {
+      const col = index % cols;
+      if (col + 1 < cols && index + 1 < entry.filtered.length) return focusStackIndex(side, index + 1);
+      return false;
+    }
+    if (event.key === "ArrowLeft" && !event.shiftKey && cols > 1) {
+      const col = index % cols;
+      if (col > 0) return focusStackIndex(side, index - 1);
+      return false;
+    }
+    return false;
+  }
+  function onEscape() {
+    for (const [side, st] of sideState) {
+      if (st.filterOpen || st.filter) {
+        clearAndCloseSideFilter(side);
+        return true;
+      }
+    }
+    return false;
+  }
+  function nodeMenu(uid, node) {
+    if (!node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
+    return [{ title: "Hide here", run: () => hideHere(uid) }];
+  }
+  function edgeMenu(uid, node) {
+    if (!node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
+    return [{ title: "Hide here", run: () => hideHere(uid) }];
+  }
+  function stackInfo(side) {
+    const entry = stackDom.get(side);
+    if (!entry) return null;
+    const st = getSideState(side);
+    return {
+      side,
+      spec: entry.spec,
+      total: (lastHood?.allByZone?.[side] ?? []).length,
+      filteredTotal: entry.filtered.length,
+      renderedCount: entry.renderedNodes.size,
+      scrollTop: st.scrollTop,
+      filter: st.filter
+    };
+  }
+  return {
+    name: "busy",
+    hiddenForCenter,
+    hiddenEntriesForCenter,
+    hideHere,
+    unhideHere,
+    unhideAllHere,
+    nodeByUid,
+    stackInfo,
+    clearCountsCache() {
+      countCache.clear();
+    },
+    onSettings,
+    onNavigate,
+    onClose,
+    clearView,
+    layoutOptions,
+    hiddenUids: hiddenUids2,
+    afterRender,
+    onWheel,
+    onKey,
+    onEscape,
+    nodeMenu,
+    edgeMenu
+  };
+}
+
 // src/model/lens.js
 var FIELDS = Object.freeze({
   node: Object.freeze([
@@ -13953,6 +15650,7 @@ function slugLensId(name, existingIds = []) {
 }
 function isValidColor(value) {
   if (!value || value.length > 40) return false;
+  if (isHue(value)) return true;
   if (!COLOR_CHARS.test(value)) return false;
   return HEX_COLOR.test(value) || FUNC_COLOR.test(value);
 }
@@ -14086,8 +15784,9 @@ function factEntries(facts) {
 function evaluateLenses(lenses, facts) {
   const hidden = /* @__PURE__ */ new Set();
   const styles = /* @__PURE__ */ new Map();
+  const edgeStyles = /* @__PURE__ */ new Map();
   const entries = factEntries(facts);
-  if (!entries.length) return { hidden, styles };
+  if (!entries.length) return { hidden, styles, edgeStyles };
   const active = Array.isArray(lenses) ? lenses.filter((lens) => lens?.enabled === true) : [];
   const showLenses = active.filter((lens) => lens.effect === "show");
   const hideLenses = active.filter((lens) => lens.effect === "hide");
@@ -14106,17 +15805,29 @@ function evaluateLenses(lenses, facts) {
     let fill = "";
     let border = "";
     let text = "";
+    let edgeFill = "";
+    let edgeBorder = "";
+    let edgeText = "";
     for (const lens of styleLenses) {
       if (!matchConditions(lens.match, fact)) continue;
       if (lens.style?.fill) fill = lens.style.fill;
       if (lens.style?.border) border = lens.style.border;
       if (lens.style?.text) text = lens.style.text;
+      if (lens.scope === "relationship") {
+        if (lens.style?.fill) edgeFill = lens.style.fill;
+        if (lens.style?.border) edgeBorder = lens.style.border;
+        if (lens.style?.text) edgeText = lens.style.text;
+      }
     }
     if (fill || border || text) {
       styles.set(uid, { fill, border, text });
     }
+    const edgeColor = edgeBorder || edgeText || edgeFill;
+    if (edgeColor) {
+      edgeStyles.set(uid, { color: edgeColor, fill: edgeFill, border: edgeBorder, text: edgeText });
+    }
   }
-  return { hidden, styles };
+  return { hidden, styles, edgeStyles };
 }
 function typeFilter(facts, selectedTypes) {
   const hidden = /* @__PURE__ */ new Set();
@@ -14196,6 +15907,12 @@ function pickerHex(raw, fallback) {
   if (short) return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
   return fallback;
 }
+function cssColorValue(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return isHue(trimmed) ? `var(--compass-hue-${trimmed.toLowerCase()})` : trimmed;
+}
 function setCssVar(element, name, value) {
   if (typeof element?.style?.setProperty === "function") element.style.setProperty(name, value);
   else if (element?.style) element.style[name] = value;
@@ -14204,7 +15921,7 @@ function removeCssVar(element, name) {
   if (typeof element?.style?.removeProperty === "function") element.style.removeProperty(name);
   else if (element?.style) delete element.style[name];
 }
-function boxesOverlap2(a, b) {
+function boxesOverlap3(a, b) {
   const dx = Math.min(a.right, b.right) - Math.max(a.left, b.left);
   const dy = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
   return dx > 1 && dy > 1;
@@ -14327,6 +16044,47 @@ function createLenses(ctx) {
   const editPresetsBtn = ctx.button("compass-vl-preset-edit", "Edit presets…");
   facetsRow.append(presetSelect, editPresetsBtn);
   viewSec.append(viewHead, viewSeg, facetsRow);
+  const showSec = ctx.el("section", "compass-vl-section");
+  showSec.dataset.section = "show";
+  const showHead = ctx.el("div", "compass-vl-section-head");
+  showHead.append(ctx.el("h3", "compass-vl-heading", "Show"));
+  const showBulk = ctx.el("div", "compass-show-bulk");
+  const showAllBtn = ctx.button("compass-show-all", "All");
+  const showNoneBtn = ctx.button("compass-show-none", "None");
+  showBulk.append(showAllBtn, showNoneBtn);
+  showHead.append(showBulk);
+  const showGrid = ctx.el("div", "compass-show-grid");
+  const showBtnMap = /* @__PURE__ */ new Map();
+  for (const item of VISIBILITY_SWITCHES) {
+    const btn = ctx.button("compass-qf-chip compass-show-chip", item.label);
+    btn.dataset.show = item.key;
+    btn.dataset.settingId = item.settingId;
+    btn.setAttribute("aria-pressed", "true");
+    showBtnMap.set(item.key, btn);
+    showGrid.append(btn);
+  }
+  const linksSideRow = ctx.el("div", "compass-show-links-side");
+  linksSideRow.append(ctx.el("span", "compass-show-side-label", "Plain links side"));
+  const linksSideSeg = ctx.el("div", "compass-show-side-seg");
+  const linksSideBtnMap = /* @__PURE__ */ new Map();
+  for (const [val, label] of [["children", "Children"], ["friends", "Friends"]]) {
+    const btn = ctx.button("compass-show-side-btn", label);
+    btn.dataset.linksSide = val;
+    btn.setAttribute("aria-pressed", val === "children" ? "true" : "false");
+    linksSideBtnMap.set(val, btn);
+    linksSideSeg.append(btn);
+  }
+  linksSideRow.append(linksSideSeg);
+  showSec.append(showHead, showGrid, linksSideRow);
+  const hiddenHereSec = ctx.el("section", "compass-vl-section");
+  hiddenHereSec.dataset.section = "hidden-here";
+  hiddenHereSec.hidden = true;
+  const hiddenHereHead = ctx.el("div", "compass-vl-section-head");
+  const hiddenHereHeading = ctx.el("h3", "compass-vl-heading", "Hidden here (0)");
+  const hiddenHereShowAllBtn = ctx.button("compass-hh-show-all", "Show all");
+  hiddenHereHead.append(hiddenHereHeading, hiddenHereShowAllBtn);
+  const hiddenHereList = ctx.el("div", "compass-hh-list");
+  hiddenHereSec.append(hiddenHereHead, hiddenHereList);
   const qfSec = ctx.el("section", "compass-vl-section");
   qfSec.dataset.section = "quick-filter";
   const qfHead = ctx.el("div", "compass-vl-section-head");
@@ -14385,7 +16143,7 @@ function createLenses(ctx) {
   const importWrap = ctx.el("div", "compass-gl-import");
   importWrap.hidden = true;
   lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap);
-  panel.append(head, viewSec, qfSec, reflowSec, lensesSec);
+  panel.append(head, viewSec, showSec, hiddenHereSec, qfSec, reflowSec, lensesSec);
   ctx.lifecycle.node(panel, ctx.dom.root);
   function mapNeighborNodes() {
     const viewName = ctx.dom.root.dataset?.view || "compass";
@@ -14408,10 +16166,19 @@ function createLenses(ctx) {
     if (selected.size === 0) return typeFilter(facts, /* @__PURE__ */ new Set(["\0none"]));
     return typeFilter(facts, selected);
   }
+  function hiddenHereSet() {
+    const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current ?? "";
+    const list = ctx.features?.get?.("busy")?.hiddenForCenter?.(centerUid) ?? [];
+    return new Set(list);
+  }
   function hiddenFor(nodes) {
     const list = Array.isArray(nodes) ? nodes : [];
     if (!list.length) return /* @__PURE__ */ new Set();
     const out = new Set(hiddenUids(list, ctx.state.lens));
+    const hh = hiddenHereSet();
+    for (const node of list) {
+      if (node?.uid && hh.has(node.uid)) out.add(node.uid);
+    }
     const facts = ctx.facts(list);
     for (const uid of activeTypeHidden(facts)) out.add(uid);
     const { hidden } = evaluateLenses(lenses, facts);
@@ -14476,9 +16243,9 @@ function createLenses(ctx) {
           top: rootRect.top + top,
           bottom: rootRect.top + top + panelHeight
         });
-        if (boxesOverlap2(boxAt(left), cRect)) {
-          const rightClear = !boxesOverlap2(boxAt(maxLeft), cRect);
-          const leftClear = !boxesOverlap2(boxAt(minLeft), cRect);
+        if (boxesOverlap3(boxAt(left), cRect)) {
+          const rightClear = !boxesOverlap3(boxAt(maxLeft), cRect);
+          const leftClear = !boxesOverlap3(boxAt(minLeft), cRect);
           if (rightClear && leftClear) {
             left = Math.abs(maxLeft - left) <= Math.abs(minLeft - left) ? maxLeft : minLeft;
           } else if (rightClear) {
@@ -14529,6 +16296,40 @@ function createLenses(ctx) {
       if (preset) presetSelect.value = preset;
     }
     editPresetsBtn.hidden = typeof facetsFeature?.openPresetEditor !== "function";
+  }
+  function syncShowSection() {
+    const s = ctx.state.settings ?? {};
+    for (const item of VISIBILITY_SWITCHES) {
+      const btn = showBtnMap.get(item.key);
+      if (!btn) continue;
+      const val = s[item.key] !== void 0 ? Boolean(s[item.key]) : Boolean(s.model?.[item.key]);
+      btn.setAttribute("aria-pressed", val ? "true" : "false");
+    }
+    const side = s.linksSide === "friends" || s.model?.linksSide === "friends" ? "friends" : "children";
+    for (const [val, btn] of linksSideBtnMap.entries()) {
+      btn.setAttribute("aria-pressed", val === side ? "true" : "false");
+    }
+  }
+  function syncHiddenHereSection() {
+    const busy = ctx.features?.get?.("busy");
+    const entries = typeof busy?.hiddenEntriesForCenter === "function" ? busy.hiddenEntriesForCenter() : [];
+    hiddenHereSec.hidden = entries.length === 0;
+    hiddenHereHeading.textContent = `Hidden here (${entries.length})`;
+    hiddenHereList.replaceChildren();
+    for (const entry of entries) {
+      const row = ctx.el("div", "compass-hh-item");
+      row.dataset.uid = entry.uid;
+      const name = ctx.el("span", "compass-hh-title", entry.title);
+      name.title = entry.title;
+      const showBtn = ctx.button("compass-hh-show", "Show");
+      showBtn.dataset.uid = entry.uid;
+      showBtn.addEventListener("click", ctx.guard(async () => {
+        await busy.unhideHere(entry.uid);
+        syncPanel();
+      }));
+      row.append(name, showBtn);
+      hiddenHereList.append(row);
+    }
   }
   function syncQuickFilterSection() {
     const currentLens = ctx.state.lens;
@@ -14960,6 +16761,8 @@ function createLenses(ctx) {
     updateBadge();
     if (!panelOpen) return;
     syncViewsSection();
+    syncShowSection();
+    syncHiddenHereSection();
     syncQuickFilterSection();
     syncReflowSection();
     if (!editorState && !importState) renderLensesMode();
@@ -14970,6 +16773,8 @@ function createLenses(ctx) {
     panel.hidden = false;
     barBtn.setAttribute("aria-expanded", "true");
     syncViewsSection();
+    syncShowSection();
+    syncHiddenHereSection();
     syncQuickFilterSection();
     syncReflowSection();
     renderLensesMode();
@@ -15008,8 +16813,44 @@ function createLenses(ctx) {
     const next = lenses.map((item) => item.id === id ? { ...cloneLens(item), enabled: !item.enabled } : cloneLens(item));
     await persistLenses(next);
   }
+  async function toggleShowSwitch(item) {
+    const s = ctx.state.settings ?? {};
+    const cur = s[item.key] !== void 0 ? Boolean(s[item.key]) : Boolean(s.model?.[item.key]);
+    await ctx.saveSetting(item.settingId, !cur);
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
+  async function setAllShowSwitches(nextVal) {
+    for (const item of VISIBILITY_SWITCHES) {
+      await ctx.saveSetting(item.settingId, Boolean(nextVal));
+    }
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
+  async function setLinksSide(nextSide) {
+    if (nextSide !== "children" && nextSide !== "friends") return;
+    await ctx.saveSetting(SETTING_IDS.linksSide, nextSide);
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
   ctx.lifecycle.event(barBtn, "click", () => toggle());
   ctx.lifecycle.event(closeBtn, "click", () => close());
+  for (const item of VISIBILITY_SWITCHES) {
+    const btn = showBtnMap.get(item.key);
+    if (btn) ctx.lifecycle.event(btn, "click", ctx.guard(() => toggleShowSwitch(item)));
+  }
+  ctx.lifecycle.event(showAllBtn, "click", ctx.guard(() => setAllShowSwitches(true)));
+  ctx.lifecycle.event(showNoneBtn, "click", ctx.guard(() => setAllShowSwitches(false)));
+  for (const [val, btn] of linksSideBtnMap.entries()) {
+    ctx.lifecycle.event(btn, "click", ctx.guard(() => setLinksSide(val)));
+  }
+  ctx.lifecycle.event(hiddenHereShowAllBtn, "click", ctx.guard(async () => {
+    await ctx.features?.get?.("busy")?.unhideAllHere?.();
+    syncPanel();
+  }));
   for (const [viewId, btn] of viewBtnMap.entries()) {
     ctx.lifecycle.event(btn, "click", ctx.guard(async () => {
       const viewsFeature = ctx.features.get("views");
@@ -15094,11 +16935,24 @@ function createLenses(ctx) {
     unfilteredNodes = [...hood.nodes];
     if (!ctx.state.settings?.filterReflow) return hood;
     const hidden = hiddenFor(hood.nodes);
-    if (hidden.size === 0) return hood;
-    const remaining = hood.nodes.filter((node) => !hidden.has(node.uid));
+    const hh = hiddenHereSet();
+    const allZones = hood.allByZone;
+    const extraHidden = /* @__PURE__ */ new Set([...hidden, ...hh]);
+    if (allZones) {
+      for (const list of Object.values(allZones)) {
+        for (const uid of hiddenUids(list ?? [], ctx.state.lens)) extraHidden.add(uid);
+      }
+    }
+    if (extraHidden.size === 0) return hood;
+    const remaining = hood.nodes.filter((node) => !extraHidden.has(node.uid));
     const remainingUids = new Set(remaining.map((node) => node.uid));
     const nextNodes = remaining.map((node) => node.via && !remainingUids.has(node.via) ? { ...node, via: null } : node);
-    return { ...hood, nodes: nextNodes };
+    if (!allZones) return { ...hood, nodes: nextNodes };
+    const nextAllByZone = {};
+    for (const [zone, list] of Object.entries(allZones)) {
+      nextAllByZone[zone] = (list ?? []).filter((node) => !extraHidden.has(node.uid));
+    }
+    return { ...hood, nodes: nextNodes, allByZone: nextAllByZone };
   }
   function hiddenUids2(uids, hood) {
     const nodes = hood?.nodes ?? [];
@@ -15110,16 +16964,15 @@ function createLenses(ctx) {
     for (const uid of hidden) out.add(uid);
     return [...out];
   }
-  function afterRender({ hood, geometry }) {
-    const centerUid = hood?.center?.uid ?? ctx.state.current;
-    const drawn = Array.isArray(geometry?.nodes) ? geometry.nodes : hood?.nodes ?? [];
-    const neighbors = drawn.filter((node) => node && node.uid !== centerUid);
-    const facts = neighbors.length ? ctx.facts(neighbors) : /* @__PURE__ */ new Map();
+  function applyNodeAndEdgeStyles(neighbors, nodeElements, edgeContainer, facts, extraHidden = /* @__PURE__ */ new Set()) {
+    const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current;
     const hidden = new Set(hiddenUids(neighbors, ctx.state.lens));
+    for (const uid of extraHidden) hidden.add(uid);
+    for (const uid of hiddenHereSet()) hidden.add(uid);
     for (const uid of activeTypeHidden(facts)) hidden.add(uid);
     const evaluated = evaluateLenses(lenses, facts);
     for (const uid of evaluated.hidden) hidden.add(uid);
-    for (const element of ctx.dom.world.querySelectorAll(".compass-node[data-uid]")) {
+    for (const element of nodeElements) {
       const uid = element.dataset?.uid;
       const isCenter = uid === centerUid || element.classList.contains("compass-node-center");
       if (isCenter) {
@@ -15134,11 +16987,11 @@ function createLenses(ctx) {
       const style = !isHidden && uid ? evaluated.styles.get(uid) : null;
       if (style) {
         element.classList.toggle("compass-lensed", true);
-        if (style.fill) setCssVar(element, "--compass-lens-fill", style.fill);
+        if (style.fill) setCssVar(element, "--compass-lens-fill", cssColorValue(style.fill));
         else removeCssVar(element, "--compass-lens-fill");
-        if (style.border) setCssVar(element, "--compass-lens-border", style.border);
+        if (style.border) setCssVar(element, "--compass-lens-border", cssColorValue(style.border));
         else removeCssVar(element, "--compass-lens-border");
-        if (style.text) setCssVar(element, "--compass-lens-text", style.text);
+        if (style.text) setCssVar(element, "--compass-lens-text", cssColorValue(style.text));
         else removeCssVar(element, "--compass-lens-text");
       } else {
         element.classList.toggle("compass-lensed", false);
@@ -15147,6 +17000,52 @@ function createLenses(ctx) {
         removeCssVar(element, "--compass-lens-text");
       }
     }
+    if (edgeContainer) {
+      for (const edgeEl of edgeContainer.querySelectorAll(".compass-edge[data-uid]")) {
+        const uid = edgeEl.dataset?.uid;
+        const isHidden = Boolean(uid && hidden.has(uid));
+        const edgeStyle = !isHidden && uid ? evaluated.edgeStyles?.get(uid) : null;
+        if (edgeStyle?.color) {
+          const resolved = edgeColorPrecedence({
+            side: edgeEl.dataset?.side || "south",
+            wordHue: edgeEl.dataset?.wordHue || "",
+            lensEdge: edgeStyle.color
+          });
+          edgeEl.classList.toggle("compass-edge-lensed", true);
+          setCssVar(edgeEl, "--compass-lens-edge", resolved.value);
+        } else {
+          edgeEl.classList.toggle("compass-edge-lensed", false);
+          removeCssVar(edgeEl, "--compass-lens-edge");
+        }
+      }
+    }
+  }
+  function styleElements(nodes, nodeElMap, edgeContainer) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    if (!list.length) return;
+    const facts = typeof ctx.cachedFacts === "function" ? ctx.cachedFacts(list) : /* @__PURE__ */ new Map();
+    const elements = nodeElMap instanceof Map ? [...nodeElMap.values()] : [];
+    applyNodeAndEdgeStyles(list, elements, edgeContainer, facts);
+  }
+  function afterRender({ hood, geometry, hidden: pipedHidden }) {
+    const centerUid = hood?.center?.uid ?? ctx.state.current;
+    const drawn = Array.isArray(geometry?.nodes) ? geometry.nodes : hood?.nodes ?? [];
+    const nodeEls = [...ctx.dom.world.querySelectorAll(".compass-node[data-uid]")];
+    const neighborMap = /* @__PURE__ */ new Map();
+    for (const node of drawn) {
+      if (node && node.uid !== centerUid) neighborMap.set(node.uid, node);
+    }
+    const busyFeature = ctx.features?.get?.("busy");
+    for (const el2 of nodeEls) {
+      const uid = el2.dataset?.uid;
+      if (!uid || uid === centerUid || neighborMap.has(uid)) continue;
+      const stacked = busyFeature?.nodeByUid?.(uid);
+      if (stacked) neighborMap.set(uid, stacked);
+    }
+    const neighbors = [...neighborMap.values()];
+    const facts = neighbors.length ? ctx.facts(neighbors) : /* @__PURE__ */ new Map();
+    const extraHidden = pipedHidden instanceof Set ? pipedHidden : new Set(pipedHidden ?? []);
+    applyNodeAndEdgeStyles(neighbors, nodeEls, ctx.dom.edgeLayer, facts, extraHidden);
     syncPanel();
   }
   function commands() {
@@ -15173,6 +17072,7 @@ function createLenses(ctx) {
     close,
     toggle,
     hiddenFor,
+    styleElements,
     onSettings,
     onClose,
     onEscape,
@@ -19247,6 +21147,13 @@ function createEdit(ctx) {
       }
       return items;
     },
+    edgeMenu(_uid, node) {
+      const target = node?.writable ?? node?.evidence?.find?.((item) => item?.kind === "typed" && item?.writable === true && item?.sourceUid);
+      if (!target) return [];
+      const resolved = resolveContext(node, target);
+      if (!resolved) return [];
+      return [{ title: "Unlink", run: () => openDialog("unlink", resolved) }];
+    },
     onEscape() {
       if (!pending || !backdrop || backdrop.hidden) return false;
       closeDialog();
@@ -19275,7 +21182,7 @@ var SEND_LIMIT = 45;
 var BASIC_LIMIT = 20;
 var ROW_BAND = 16;
 var COL_BAND = 36;
-var STRENGTH2 = Object.freeze({ typed: 3, structural: 2, link: 1, mention: 1, sibling: 0 });
+var STRENGTH3 = Object.freeze({ typed: 3, structural: 2, link: 1, mention: 1, sibling: 0 });
 function finite(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
@@ -19352,10 +21259,10 @@ function primaryEvidence(node) {
   if (!items.length) return [];
   let top = 0;
   for (const item of items) {
-    const score2 = STRENGTH2[item?.kind] ?? 0;
+    const score2 = STRENGTH3[item?.kind] ?? 0;
     if (score2 > top) top = score2;
   }
-  return items.filter((item) => (STRENGTH2[item?.kind] ?? 0) === top);
+  return items.filter((item) => (STRENGTH3[item?.kind] ?? 0) === top);
 }
 function directionOf(node) {
   if (isSiblingNode(node)) return null;
@@ -20716,10 +22623,12 @@ function createDrawings(ctx) {
       return true;
     },
     transformHood(hood) {
+      if (ctx?.state?.settings?.drawings === false) return hood;
       const added = drawingNodes(hood);
       if (!added?.length) return hood;
       const nodes = Array.isArray(hood.nodes) ? hood.nodes : [];
-      return { ...hood, nodes: nodes.concat(added) };
+      const allByZone = hood.allByZone ? { ...hood.allByZone, south: [...hood.allByZone.south ?? [], ...added] } : void 0;
+      return allByZone ? { ...hood, nodes: nodes.concat(added), allByZone } : { ...hood, nodes: nodes.concat(added) };
     },
     commands() {
       if (!canDraw()) return [];
@@ -22125,6 +24034,7 @@ var FEATURES = Object.freeze([
   createViews,
   createMindMap,
   createFacets,
+  createBusy,
   createLenses,
   createLayoutOptions,
   createKeys,
@@ -22520,7 +24430,7 @@ function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
 
 // src/view/overlay.js
 var SVG_NS = "http://www.w3.org/2000/svg";
-var SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
+var SIDE_NAME2 = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
 var ZONE_ADD_LABEL = { north: "Add a parent", south: "Add a child", west: "Add a friend", east: "Add a challenger" };
 var ENTER_FROM = { north: [0, -36], south: [0, 36], west: [-36, 0], east: [36, 0], siblings: [36, 0] };
 var CLICK_DELAY = 230;
@@ -23257,6 +25167,17 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     return [...builtIn, ...features.collect("commands")];
   }
+  function cachedFacts(nodes) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    const emptyUids = /* @__PURE__ */ new Set();
+    for (const node of list) {
+      if (node && typeof node.uid === "string" && emptyNode(node)) {
+        emptyUids.add(node.uid);
+      }
+    }
+    const typeAttribute = settings?.typeAttribute || "Type";
+    return factsFor(list, pageAttrCache, { typeAttribute, emptyUids });
+  }
   function facts(nodes) {
     const list = Array.isArray(nodes) ? nodes : [];
     const missing = [];
@@ -23280,18 +25201,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         }
       }
     }
-    const emptyUids = /* @__PURE__ */ new Set();
-    for (const node of list) {
-      if (node && typeof node.uid === "string" && emptyNode(node)) {
-        emptyUids.add(node.uid);
-      }
-    }
-    const typeAttribute = settings?.typeAttribute || "Type";
-    return factsFor(list, pageAttrCache, { typeAttribute, emptyUids });
+    return cachedFacts(list);
   }
   function expandedFor(uid) {
     if (!expandedZones.has(uid)) expandedZones.set(uid, /* @__PURE__ */ new Set());
     return expandedZones.get(uid);
+  }
+  function isZoneExpanded(zone) {
+    return Boolean(current && zone && expandedFor(current).has(zone));
   }
   function rowsFor(uid) {
     if (!openRows.has(uid)) openRows.set(uid, /* @__PURE__ */ new Set());
@@ -23300,6 +25217,50 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function emptyNode(node) {
     if (node?.style === "board" || node?.style === "card") return false;
     return isEmptyPage(node?.kind, emptyCounts[node?.uid]);
+  }
+  function snapshotPageUids(snap) {
+    const uids = [];
+    const seen = /* @__PURE__ */ new Set();
+    const add = (entity) => {
+      if (typeof entity?.title !== "string" || !entity.title) return;
+      const uid = entity.uid;
+      if (typeof uid !== "string" || !uid || seen.has(uid)) return;
+      seen.add(uid);
+      uids.push(uid);
+    };
+    for (const harc of snap?.out ?? []) {
+      for (const v of harc.values ?? []) add(v);
+    }
+    for (const harc of snap?.in ?? []) add(harc.entity);
+    for (const m of snap?.mentions ?? []) {
+      add(m.page);
+      for (const r of m.refs ?? []) add(r);
+    }
+    if (snap?.namespace) {
+      add(snap.namespace.parent);
+      for (const p of snap.namespace.children ?? []) add(p);
+      for (const p of snap.namespace.siblings ?? []) add(p);
+    }
+    if (snap?.days) {
+      for (const key of ["previous", "next", "previousWithContent", "nextWithContent", "week", "month", "year", "yearAgo"]) {
+        add(snap.days[key]);
+      }
+      for (const p of snap.days.days ?? []) add(p);
+      for (const p of snap.days.weeks ?? []) add(p);
+      for (const p of snap.days.months ?? []) add(p);
+    }
+    const walkRefs = (blocks) => {
+      for (const b of blocks ?? []) {
+        for (const r of b?.refs ?? []) add(r);
+        walkRefs(b?.children);
+      }
+    };
+    walkRefs(snap?.outline);
+    for (const peer of snap?.peers ?? []) {
+      for (const row of peer?.incoming ?? []) add(row?.entity);
+      for (const row of peer?.outgoing ?? []) add(row?.value);
+    }
+    return uids;
   }
   function rebuild() {
     if (!snapshot || !settings) return;
@@ -23312,11 +25273,23 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       boards = boardPlan(diagram, current);
       if (openBoardUid) cards = cardPlan(diagram, openBoardUid, limit);
     }
+    let preEmptyCounts = null;
+    if (settings.model?.emptyPages === false) {
+      try {
+        const candidatePages = snapshotPageUids(snapshot);
+        if (typeof host.hasChildren === "function") preEmptyCounts = host.hasChildren(candidatePages) ?? {};
+        else if (typeof host.childCounts === "function") preEmptyCounts = host.childCounts(candidatePages) ?? {};
+      } catch (error) {
+        console.error("[compass] child counts", error);
+        preEmptyCounts = {};
+      }
+    }
     hood = buildNeighborhood(snapshot, settings.model, {
       expanded: expandedFor(current),
       regionLabel: plexusRegionLabels(plexus2()),
       boards,
-      cards
+      cards,
+      ...preEmptyCounts ? { emptyCounts: preEmptyCounts } : {}
     });
     const refreshEmptyCounts = (nodes) => {
       try {
@@ -23327,12 +25300,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         emptyCounts = {};
       }
     };
-    refreshEmptyCounts(hood.nodes);
+    if (preEmptyCounts) emptyCounts = preEmptyCounts;
+    else refreshEmptyCounts(hood.nodes);
     const initialPages = hood.nodes.filter((node) => node.kind === "page").map((node) => node.uid).join("\0");
     hood = features.pipe("transformHood", hood);
-    nodeByUid = new Map(hood.nodes.map((node) => [node.uid, node]));
+    nodeByUid = /* @__PURE__ */ new Map();
+    if (hood.allByZone) {
+      for (const list of Object.values(hood.allByZone)) {
+        for (const node of list ?? []) if (node?.uid) nodeByUid.set(node.uid, node);
+      }
+    }
+    for (const node of hood.nodes) if (node?.uid) nodeByUid.set(node.uid, node);
     const finalPages = hood.nodes.filter((node) => node.kind === "page").map((node) => node.uid).join("\0");
-    if (finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
+    if (!preEmptyCounts && finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
   }
   function load({ navigate = false } = {}) {
     pageAttrCache.clear();
@@ -23607,6 +25587,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       hue: hueFor(enriched, settings),
       type
     };
+  }
+  function cachedTypeInfo(node) {
+    return typeInfo(node, node ? cachedFacts([node]) : null);
   }
   function centerTypeName(center, info) {
     if (info.type) return info.type;
@@ -23923,11 +25906,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function renderZoneCounts(hidden) {
     for (const side of ["north", "south", "west", "east", "siblings"]) {
-      const members = hood.nodes.filter((node) => node.zone === side);
+      const members = !settings?.group && hood.allByZone?.[side] ? hood.allByZone[side] : hood.nodes.filter((node) => node.zone === side);
       const label = zoneCounts[side];
       const total = members.length;
       const shown = members.filter((node) => !hidden.has(node.uid)).length;
-      const name = SIDE_NAME[side];
+      const name = SIDE_NAME2[side];
       label.hidden = side === "siblings" && total === 0;
       label.classList.toggle("compass-zone-count-empty", total === 0);
       if (total === 0) label.textContent = name;
@@ -24212,7 +26195,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const boxes = new Map(geometry.items.map((item) => [item.uid, item]));
     const keep = /* @__PURE__ */ new Set([hood.center.uid, ...boxes.keys()]);
     for (const [uid, element] of nodeEls) {
-      if (keep.has(uid)) continue;
+      if (keep.has(uid) || element.closest?.(".compass-stack")) continue;
       element.remove();
       nodeEls.delete(uid);
       dropThumb(uid);
@@ -24222,6 +26205,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const entering = [];
     const place = (uid, box, isCenter, node) => {
       let element = nodeEls.get(uid);
+      if (element?.closest?.(".compass-stack")) element = null;
       if (!element) {
         element = el("div");
         element.dataset.uid = uid;
@@ -24261,7 +26245,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
           element.append(start);
         }
         const why = node.label ? ` — ${node.label}` : "";
-        element.setAttribute("aria-label", `${node.title}, ${SIDE_NAME[box.zone]}${why}`);
+        element.setAttribute("aria-label", `${node.title}, ${SIDE_NAME2[box.zone]}${why}`);
         element.title = `${node.title}${why}`;
         attachThumb(element, node);
       }
@@ -24313,7 +26297,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       empty.style.transform = `translate(-50%, ${geometry.center.h / 2 + 36}px)`;
     }
     updateButtons();
-    features.each("afterRender", { hood, geometry, boxes, nodeEls, view: "compass" });
+    features.each("afterRender", { hood, geometry, boxes, nodeEls, view: "compass", hidden });
     if (navigate) fit(true);
   }
   function renderChips() {
@@ -24443,7 +26427,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       edgeLayer.append(group);
     }
   }
-  function boxesOverlap3(a, b, padX = 6, padY = 4) {
+  function boxesOverlap4(a, b, padX = 6, padY = 4) {
     return a.left < b.right + padX && a.right + padX > b.left && a.top < b.bottom + padY && a.bottom + padY > b.top;
   }
   function renderEdges(boxes) {
@@ -24475,13 +26459,19 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       group.dataset.uid = node.uid;
       group.dataset.style = node.style;
       group.dataset.side = edgeSideFor(node);
+      group.setAttribute("tabindex", "0");
+      group.setAttribute("role", "button");
       if (node.style === "typed") {
-        const primaryAttr = node.evidence?.find?.((item) => item?.kind === "typed")?.attribute;
-        const wordColor = primaryAttr ? features.get("words")?.describe?.(primaryAttr)?.color : "";
+        const primary = node.evidence?.find?.((item) => item?.kind === "typed");
+        const wordsFeature = features.get("words");
+        const wordColor = primary?.attribute && wordsFeature?.describe?.(primary.attribute)?.color || primary?.caption && wordsFeature?.describe?.(primary.caption)?.color || "";
         if (isHue(wordColor)) group.dataset.wordHue = wordColor.toLowerCase();
       }
       const tip = edgeTooltipText(node, { centerTitle: hood?.center?.title ?? "", titleOf });
-      if (tip) group.dataset.tip = tip;
+      if (tip) {
+        group.dataset.tip = tip;
+        group.setAttribute("aria-label", tip);
+      }
       if (sourceUid) group.dataset.source = sourceUid;
       const hit = svg("path", "compass-edge-hit");
       hit.setAttribute("d", shape.d);
@@ -24521,8 +26511,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
             bottom: shape.mid[1] - 4
           };
         }
-        const overlapsNode = nodeRects.some((rect) => boxesOverlap3(rect, bbox, 4, 3));
-        const overlapsLabel = !overlapsNode && placedLabels.some((prev) => boxesOverlap3(prev, bbox, 6, 4));
+        const overlapsNode = nodeRects.some((rect) => boxesOverlap4(rect, bbox, 4, 3));
+        const overlapsLabel = !overlapsNode && placedLabels.some((prev) => boxesOverlap4(prev, bbox, 6, 4));
         if (overlapsNode) {
           labelEl.classList.add("compass-edge-label-covered");
         } else if (overlapsLabel) {
@@ -24698,6 +26688,17 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     menu.append(item);
     return item;
   }
+  function showEdgeMenu(uid, clientX, clientY) {
+    hideFloating();
+    const node = nodeByUid.get(uid);
+    if (!node) return;
+    menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
+    for (const extra of features.collect("edgeMenu", uid, node)) {
+      if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
+    }
+    placeFloating(menu, clientX, clientY);
+    menu.querySelector("button")?.focus();
+  }
   function showMenu(uid, clientX, clientY) {
     hideFloating();
     const node = nodeByUid.get(uid);
@@ -24730,7 +26731,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       for (const side of ["north", "south", "west", "east"]) {
         if (side === node.zone) continue;
         const attribute = targetAttribute(node, side);
-        if (attribute) menuItem(`Move to ${SIDE_NAME[side]} (${attribute}::)`, () => moveNode(node, side));
+        if (attribute) menuItem(`Move to ${SIDE_NAME2[side]} (${attribute}::)`, () => moveNode(node, side));
       }
     }
     for (const extra of features.collect("nodeMenu", uid, node)) {
@@ -24778,7 +26779,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const node = nodeByUid.get(uid);
     if (!node) return;
     details.append(el("p", "compass-details-title compass-panel-title", node.title));
-    details.append(el("p", "compass-details-side", `${SIDE_NAME[node.zone]}${node.writable ? " · drag to another side to rewrite" : ""}`));
+    details.append(el("p", "compass-details-side", `${SIDE_NAME2[node.zone]}${node.writable ? " · drag to another side to rewrite" : ""}`));
     const list = el("ul", "compass-details-list");
     const seen = /* @__PURE__ */ new Set();
     for (const item of node.evidence) {
@@ -24827,7 +26828,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const edge = node.writable;
     const attribute = targetAttribute(node, side);
     if (!attribute) {
-      setStatus(`No attribute is set for ${SIDE_NAME[side]}. Add one under Settings → Compass.`);
+      setStatus(`No attribute is set for ${SIDE_NAME2[side]}. Add one under Settings → Compass.`);
       return;
     }
     const value = edge.direction === "out" ? node.kind === "page" ? { uid: node.uid, title: node.title } : { uid: node.uid } : hood.center.kind === "page" ? { uid: hood.center.uid, title: hood.center.title } : { uid: hood.center.uid };
@@ -24847,7 +26848,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       console.error("[compass] write failed", error);
       result = { ok: false, reason: "failed" };
     }
-    if (result?.ok) setStatus(`Moved to ${SIDE_NAME[side]} as ${attribute}::`);
+    if (result?.ok) setStatus(`Moved to ${SIDE_NAME2[side]} as ${attribute}::`);
     else setStatus(REASONS2[result?.reason] ?? "The write failed. Compass reloaded.");
     load();
   }
@@ -24878,7 +26879,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function hintText(side, node) {
     const attribute = node?.writable ? targetAttribute(node, side) : null;
-    return attribute ? `${SIDE_NAME[side]} · ${attribute}::` : SIDE_NAME[side];
+    return attribute ? `${SIDE_NAME2[side]} · ${attribute}::` : SIDE_NAME2[side];
   }
   function startDrag(state2) {
     state2.dragging = true;
@@ -24933,7 +26934,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle, .compass-stack-head, .compass-stack-filter, .compass-stack-resize")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
@@ -25134,7 +27135,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       placeFloating(menu, event.clientX, event.clientY);
       return;
     }
-    if (element.classList.contains("compass-edge")) showDetails(element.dataset.uid, event.clientX, event.clientY);
+    if (element.classList.contains("compass-edge")) showEdgeMenu(element.dataset.uid, event.clientX, event.clientY);
     else showMenu(element.dataset.uid, event.clientX, event.clientY);
   }
   function hideResults() {
@@ -25334,6 +27335,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       else if (!element.classList.contains("compass-node-center")) focusUid(element.dataset.uid);
       return;
     }
+    const focusedEdge = event.target.closest?.(".compass-edge");
+    if (focusedEdge?.dataset?.uid && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
+      event.preventDefault();
+      const rect = focusedEdge.getBoundingClientRect();
+      showEdgeMenu(focusedEdge.dataset.uid, rect.left + rect.width / 2, rect.top + rect.height / 2);
+      return;
+    }
     if (element && (event.key === "ContextMenu" || event.shiftKey && event.key === "F10")) {
       event.preventDefault();
       const rect = element.getBoundingClientRect();
@@ -25428,7 +27436,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     iconButton,
     applyHue,
     typeInfo,
+    cachedTypeInfo,
     centerTypeName,
+    emptyNode,
+    edgeFromCenter,
+    isZoneExpanded,
     svg,
     guard,
     clamp: clamp4,
@@ -25452,6 +27464,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     hideFloating,
     menuItem,
     showMenu,
+    showEdgeMenu,
     showDetails,
     openZonePop,
     openSidebar,
@@ -25467,7 +27480,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     saveSetting,
     addBarButton,
     commands,
-    facts
+    facts,
+    cachedFacts
   });
   for (const create of FEATURES) features.add(create(ctx));
   lifecycle.node(root, document.body);

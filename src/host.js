@@ -1,5 +1,6 @@
 import { deriveBlockAssertion, deriveEntityAssertions, isProxyAttribute, resolveEntity, singleRefTarget } from "./model/attrs.js";
 import { CROSS_QUERY, linkableTitle, planAttributeWrite } from "./model/batch7.js";
+import { neighborCountsFromPull } from "./model/busy.js";
 import { nearestWithContent, parseDayUid, shiftDayUid, yearAgoUid } from "./model/calendar.js";
 import { isReadOnlyAttribute, typedParentUids } from "./model/neighborhood.js";
 import { daysOfPeriod, monthsOfYear, parsePeriodTitle, periodsOfDay, weeksOfMonth } from "./model/periodic.js";
@@ -45,6 +46,16 @@ const WATCHES = [
 // every backlink make that pull several times heavier, so past this many backlinks the watch
 // keeps to the backlinks themselves and nested edits show on the next navigation.
 export const WATCH_DETAIL_BACKLINK_CAP = 200;
+export const BACKLINK_PULL_CAP = 1000;
+export const BACKLINK_COUNT_QUERY = "[:find (count ?b) . :in $ ?uid :where [?p :block/uid ?uid] [?b :block/refs ?p]]";
+export const NEIGHBOR_COUNTS_PULL = `[:block/uid :node/title :block/string
+ {:block/page [:block/uid]}
+ {:block/_children [:block/uid :block/string]}
+ {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]}]}]}
+ {:harc/_e [{:harc/a [:node/title]} {:harc/v [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
+ {:harc/_v [{:harc/a [:node/title]} {:harc/e [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
+ {:block/_refs [:block/uid :block/string {:block/page [:block/uid]} {:block/_children [:block/uid :block/string]}]}]`;
+const HAS_CHILDREN_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]}]";
 const WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]";
 
 const PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
@@ -1445,6 +1456,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
   let alive = true;
   let queue = Promise.resolve();
   let backlinksSeen = { uid: null, count: 0 };
+  const backlinkTotalCache = new Map();
 
   function currentApi() {
     return injectedApi ?? roamApi();
@@ -1498,7 +1510,25 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
       return { center: { uid, kind: "page", title: uid }, missing: true };
     }
     const center = normalizeCenter(pulled, uid);
-    backlinksSeen = { uid, count: asList(pulled[":block/_refs"]).length };
+    const rawBacklinkCount = asList(pulled[":block/_refs"]).length;
+    backlinksSeen = { uid, count: rawBacklinkCount };
+    let backlinkTotal = null;
+    if (rawBacklinkCount === BACKLINK_PULL_CAP && typeof api.q === "function") {
+      if (backlinkTotalCache.has(uid)) {
+        backlinkTotal = backlinkTotalCache.get(uid);
+      } else {
+        try {
+          const rawTotal = api.q(BACKLINK_COUNT_QUERY, uid);
+          const parsedTotal = Number(Array.isArray(rawTotal) ? (rawTotal[0]?.[0] ?? rawTotal[0]) : rawTotal);
+          if (Number.isFinite(parsedTotal) && parsedTotal >= 0) {
+            backlinkTotal = Math.floor(parsedTotal);
+            backlinkTotalCache.set(uid, backlinkTotal);
+          }
+        } catch (error) {
+          console.error("[compass] backlink count", error);
+        }
+      }
+    }
     const outlineRaw = pull(api, OUTLINE_PULL, uid);
     const proxyNames = proxyAttributeNames(api);
     const harcOut = normalizeOut(pulled[":harc/_e"]);
@@ -1523,6 +1553,8 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
       namespace: center.kind === "page" ? namespaceOf(api, center) : null,
       days: center.kind === "page" ? daysOf(api, center, modelSettings) : null,
       peers: [],
+      backlinkCount: rawBacklinkCount,
+      backlinkTotal,
     };
     snap.peers = peersFor(api, typedParentUids(snap, modelSettings), proxyNames);
     snap.aliases = aliasesOf(api, snap);
@@ -1897,6 +1929,33 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
   function childCounts(uids) {
     const api = currentApi()?.data;
     return queryChildCounts(api, uids);
+  }
+
+  function hasChildren(uids) {
+    const api = currentApi()?.data;
+    const clean = [];
+    const seen = new Set();
+    for (const uid of uids ?? []) {
+      if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+      seen.add(uid);
+      clean.push(uid);
+    }
+    if (!clean.length || !api) return {};
+    const pulled = pullMany(api, HAS_CHILDREN_PULL, clean);
+    const out = {};
+    for (const uid of clean) {
+      const row = pulled.get(uid);
+      out[uid] = asList(row?.[":block/children"]).length;
+    }
+    return out;
+  }
+
+  function neighborCounts(uid, modelSettings) {
+    if (typeof uid !== "string" || !uid) return { north: 0, south: 0, west: 0, east: 0 };
+    const api = currentApi()?.data;
+    if (typeof api?.pull !== "function") return { north: 0, south: 0, west: 0, east: 0 };
+    const pulled = pull(api, NEIGHBOR_COUNTS_PULL, uid);
+    return neighborCountsFromPull(pulled, uid, modelSettings);
   }
 
   function dayStates(uids) {
@@ -2622,6 +2681,8 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     closeSidecar,
     move,
     childCounts,
+    hasChildren,
+    neighborCounts,
     dayStates,
     nearestDay,
     crossRows,
