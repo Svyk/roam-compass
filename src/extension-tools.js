@@ -4,7 +4,7 @@ function defaultRoamApi() {
   return typeof globalThis.window !== "undefined" ? globalThis.window.roamAlphaAPI : globalThis.roamAlphaAPI;
 }
 
-export function createCompassExtensionTools({ api, roam = defaultRoamApi(), version = "1.3.1" } = {}) {
+export function createCompassExtensionTools({ api, roam = defaultRoamApi(), version = "1.3.2" } = {}) {
   const getRoam = () => roam || defaultRoamApi();
 
   return {

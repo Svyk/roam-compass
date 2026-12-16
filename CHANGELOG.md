@@ -4,6 +4,12 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [1.3.2] - 2026-12-15
+
+### Fixed
+
+- Board thumbnails are fetched after the map is drawn and kept while Compass is open, so drawing a page with boards, and coming back to it, no longer waits for them. A board's hover preview is reused.
+
 ## [1.3.1] - 2026-12-15
 
 ### Fixed
