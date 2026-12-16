@@ -94,8 +94,8 @@ export function urlGroups(strings, { hosts = 4, perHost = 4 } = {}) {
   return order.map((host) => ({ host, urls: grouped.get(host) }));
 }
 
-// The input uid is a :block/uid value on ?src. It is not bound as the entity id.
-export const CROSS_QUERY = "[:find ?suid ?duid :in $ [?uid ...] :where [?src :block/uid ?uid] [?src :block/children ?ch] [?ch :block/refs ?dst] [?src :block/uid ?suid] [?dst :block/uid ?duid]]";
+// Direct-child references for each source uid, fetched via pull_many over lookup refs.
+export const CROSS_PULL = "[:block/uid {:block/children [{:block/refs [:block/uid]}]}]";
 
 export function crossEdges(rows, uids, cap = 40) {
   const allowed = uids instanceof Set ? uids : new Set(Array.isArray(uids) ? uids : []);

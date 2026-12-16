@@ -744,9 +744,15 @@ test("ctx.facts caches page attributes across calls, clears on load, degrades on
           }
           return { ":block/children": [] };
         }
+        if (ref.includes('"page-filled"')) {
+          return { ":block/uid": "page-filled", ":block/children": [{ ":block/uid": "b-filled-1" }] };
+        }
+        if (ref.includes('"page-empty"')) {
+          return { ":block/uid": "page-empty" };
+        }
         return null;
       },
-      q: () => [["page-filled", 3]],
+      q: () => [],
       addPullWatch() {},
       removePullWatch() {},
     },

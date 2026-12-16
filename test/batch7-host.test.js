@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createLifecycle } from "../src/lifecycle.js";
-import { CROSS_QUERY } from "../src/model/batch7.js";
-import { createHost } from "../src/host.js";
+import { CROSS_PULL } from "../src/model/batch7.js";
+import { CHILD_PRESENCE_PULL, createHost } from "../src/host.js";
 import { DEFAULTS, readCompassSettings } from "../src/settings.js";
 
 function install(data) {
@@ -15,27 +15,32 @@ function install(data) {
   };
 }
 
-test("childCounts fills missing uids with 0", () => {
+test("childCounts fills missing uids with 0 using pull_many and :limit 1", () => {
   const seen = [];
   install({
-    q: (query, uids) => {
-      seen.push([query, uids]);
-      return [["a", 2]];
+    pull_many: (pattern, refs) => {
+      seen.push([pattern, refs]);
+      return [
+        { ":block/uid": "a", ":block/children": [{ ":block/uid": "c1" }] },
+        null,
+      ];
     },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
-    assert.deepEqual(host.childCounts(["a", "b"]), { a: 2, b: 0 });
-    assert.equal(seen[0][0].includes("(count ?c)"), true);
-    assert.deepEqual(seen[0][1], ["a", "b"]);
+    assert.deepEqual(host.childCounts(["a", "b"]), { a: 1, b: 0 });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][0], CHILD_PRESENCE_PULL);
+    assert.match(seen[0][0], /\(:block\/children :limit 1\)/);
+    assert.deepEqual(seen[0][1], [[":block/uid", "a"], [":block/uid", "b"]]);
   } finally {
     delete globalThis.roamAlphaAPI;
   }
 });
 
-test("childCounts returns {} when the query throws", () => {
+test("childCounts returns {} when pull_many throws", () => {
   install({
-    q: () => { throw new Error("boom"); },
+    pull_many: () => { throw new Error("boom"); },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
@@ -45,19 +50,28 @@ test("childCounts returns {} when the query throws", () => {
   }
 });
 
-test("crossRows passes CROSS_QUERY and the uid array", () => {
+test("crossRows pulls CROSS_PULL over lookup refs and returns direct-child reference pairs", () => {
   const seen = [];
   install({
-    q: (query, uids) => {
-      seen.push([query, uids]);
-      return [["a", "b"]];
+    pull_many: (pattern, refs) => {
+      seen.push([pattern, refs]);
+      return [
+        {
+          ":block/uid": "a",
+          ":block/children": [
+            { ":block/refs": [{ ":block/uid": "b" }] },
+          ],
+        },
+        { ":block/uid": "b" },
+      ];
     },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
     assert.deepEqual(host.crossRows(["a", "b"]), [["a", "b"]]);
-    assert.equal(seen[0][0], CROSS_QUERY);
-    assert.deepEqual(seen[0][1], ["a", "b"]);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][0], CROSS_PULL);
+    assert.deepEqual(seen[0][1], [[":block/uid", "a"], [":block/uid", "b"]]);
   } finally {
     delete globalThis.roamAlphaAPI;
   }

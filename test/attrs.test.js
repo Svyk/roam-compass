@@ -452,14 +452,18 @@ test("performance: 3,000-backlink hub page keeps API call count constant and bou
   assert.equal(prose3000.counts.pull, prose30.counts.pull, "prose pull count must not grow with backlinks");
   assert.equal(prose3000.counts.pull_many, prose30.counts.pull_many, "prose pull_many count must not grow with backlinks");
   assert.equal(prose3000.counts.q, prose30.counts.q, "prose q count must not grow with backlinks");
-  assert.equal(prose3000.counts.pull_many, 0, "prose mentions trigger zero candidate pull_many calls");
+  assert.equal(prose3000.counts.q, 2, "prose hub runs only proxy and namespace scalar queries");
+  assert.equal(prose3000.counts.pull, 2, "prose hub runs center and outline pulls only");
+  assert.equal(prose3000.counts.pull_many, 1, "prose mentions trigger only the alias pull_many and zero candidate pull_many calls");
 
   const ref30 = measureHub(30, "refs");
   const ref3000 = measureHub(3000, "refs");
   assert.equal(ref3000.counts.pull, ref30.counts.pull, "ref/attr pull count must not grow with backlinks");
   assert.equal(ref3000.counts.pull_many, ref30.counts.pull_many, "ref/attr pull_many count must not grow with backlinks");
   assert.equal(ref3000.counts.q, ref30.counts.q, "ref/attr q count must not grow with backlinks");
-  assert.ok(ref3000.counts.pull + ref3000.counts.pull_many + ref3000.counts.q <= 15, "total API calls stay O(1) bounded");
+  assert.equal(ref3000.counts.q, 2, "ref/attr hub runs only proxy and namespace scalar queries");
+  assert.equal(ref3000.counts.pull, 2, "ref/attr hub runs center and outline pulls only");
+  assert.equal(ref3000.counts.pull_many, 4, "ref/attr hub uses 4 bounded pull_many calls (candidates, incoming attrs, parents, aliases)");
   assert.ok(ref3000.snap.in.length > 0 && ref3000.snap.in.length <= 500, "incoming derived assertions are capped");
 });
 

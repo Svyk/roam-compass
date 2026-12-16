@@ -3492,7 +3492,7 @@ function urlGroups(strings, { hosts = 4, perHost = 4 } = {}) {
   }
   return order.map((host) => ({ host, urls: grouped.get(host) }));
 }
-var CROSS_QUERY = "[:find ?suid ?duid :in $ [?uid ...] :where [?src :block/uid ?uid] [?src :block/children ?ch] [?ch :block/refs ?dst] [?src :block/uid ?suid] [?dst :block/uid ?duid]]";
+var CROSS_PULL = "[:block/uid {:block/children [{:block/refs [:block/uid]}]}]";
 function crossEdges(rows, uids, cap = 40) {
   const allowed = uids instanceof Set ? uids : new Set(Array.isArray(uids) ? uids : []);
   const limit = cap ?? 40;
@@ -3698,22 +3698,17 @@ var WATCH_DETAIL_BACKLINK_CAP = 200;
 var WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]";
 var PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
 var BACKLINKS_PULL = "[:block/uid :node/title :block/string {:block/_refs [:block/uid :block/string]}]";
-var REF_CANDIDATE_PULL = "[:block/uid {:block/_children [:block/uid :block/string]} {:block/children [:block/uid]}]";
+var REF_CANDIDATE_PULL = "[:block/uid {:block/_children [:block/uid :block/string]} {(:block/children :limit 1) [:block/uid]}]";
 var PARENT_UID_PULL = "[:block/uid {:block/_children [:block/uid]}]";
+var ATTR_PARENT_LIGHT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time ${REFS_TEXT_PULL} {:block/_children [:block/uid]}]`;
 var ATTR_PARENT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_TEXT_PULL}]} {:block/_children [:block/uid]}]`;
+var INCOMING_REFS_PULL = `{:block/refs [:block/uid :node/title :block/string ${REFS_LEAF_PULL}]}`;
+var INCOMING_ATTR_PULL = `[:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {(:block/children :limit 1) [:block/uid]}]}]`;
 var PAGE_ATTR_REFS_PULL = "{:block/refs [:block/uid :node/title :block/string {:block/refs [:block/uid :block/string]}]}";
 var DERIVED_CAP = 500;
 var MAX_PROXY_DEPTH = 16;
 var TITLES_QUERY = "[:find ?uid ?title :where [?page :node/title ?title] [?page :block/uid ?uid]]";
-var DRAWING_REF_QUERY = `[:find ?uid ?want ?time
- :in $ [?want ...]
- :where
- [?r :block/uid ?want]
- [?b :block/refs ?r]
- [?b :block/uid ?uid]
- [?b :block/string ?s]
- [(clojure.string/includes? ?s "excalidraw")]
- [?b :edit/time ?time]]`;
+var DRAWING_REF_PULL = "[:block/uid {:block/_refs [:block/uid :block/string :edit/time]}]";
 var PREFIX_QUERY = `[:find ?uid ?title ?edit ?create
  :in $ ?prefix
  :where
@@ -3722,9 +3717,9 @@ var PREFIX_QUERY = `[:find ?uid ?title ?edit ?create
   [?page :block/uid ?uid]
   [?page :edit/time ?edit]
   [?page :create/time ?create]]`;
-var ALIAS_QUERY = `[:find ?uid ?s :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c] [?c :block/string ?s] [(clojure.string/includes? ?s "Name::")]]`;
-var CHILD_COUNT_QUERY = "[:find ?uid (count ?c) :in $ [?uid ...] :where [?p :block/uid ?uid] [?p :block/children ?c]]";
-var MENTION_COUNT_QUERY = "[:find ?uid (count ?b) :in $ [?uid ...] :where [?p :block/uid ?uid] [?b :block/refs ?p]]";
+var ALIAS_PULL = "[:block/uid {:block/children [:block/string :block/order]}]";
+var CHILD_PRESENCE_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]}]";
+var DAY_STATE_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]} {(:block/_refs :limit 1) [:block/uid]}]";
 var PAGE_META_PULL = "[:block/uid :node/title :edit/time :create/time]";
 var NEAREST_WINDOW_DAYS = 31;
 var NEAREST_MAX_WINDOWS = 12;
@@ -4002,24 +3997,31 @@ function queryChildCounts(api, uids) {
     seen.add(uid);
     clean.push(uid);
   }
-  if (!clean.length || typeof api?.q !== "function") return {};
+  if (!clean.length) return {};
   const counts = Object.fromEntries(clean.map((uid) => [uid, 0]));
-  let rows = [];
+  if (typeof api?.pull_many === "function") {
+    try {
+      const results = api.pull_many(CHILD_PRESENCE_PULL, clean.map((uid) => [":block/uid", uid])) ?? [];
+      for (let i = 0; i < clean.length; i += 1) {
+        counts[clean[i]] = asList(results[i]?.[":block/children"]).length > 0 ? 1 : 0;
+      }
+      return counts;
+    } catch (error) {
+      console.error("[compass] child counts", error);
+      return {};
+    }
+  }
+  if (typeof api?.pull !== "function") return {};
   try {
-    rows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
+    for (const uid of clean) {
+      const raw = api.pull(CHILD_PRESENCE_PULL, entityString(uid));
+      counts[uid] = asList(raw?.[":block/children"]).length > 0 ? 1 : 0;
+    }
+    return counts;
   } catch (error) {
     console.error("[compass] child counts", error);
     return {};
   }
-  if (!Array.isArray(rows)) return counts;
-  for (const row of rows) {
-    if (!Array.isArray(row)) continue;
-    const [uid, count2] = row;
-    if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(counts, uid)) {
-      counts[uid] = Number(count2) || 0;
-    }
-  }
-  return counts;
 }
 function pullPagesByUid(api, uids) {
   const clean = [];
@@ -4085,7 +4087,7 @@ function daysOf(api, center, settings) {
     let prevUid = null;
     let nextUid = null;
     let yearAgoHasContent = false;
-    if (typeof api?.q === "function") {
+    if (typeof api?.pull_many === "function" || typeof api?.pull === "function") {
       const w1 = [
         ...shiftedRange(uid, -1, 1, NEAREST_WINDOW_DAYS),
         ...shiftedRange(uid, 1, 1, NEAREST_WINDOW_DAYS),
@@ -4242,22 +4244,22 @@ function pageUidsOf(snap) {
 }
 function aliasesOf(data, snap) {
   const uids = pageUidsOf(snap);
-  if (!uids.length || typeof data.q !== "function") return {};
-  let rows = [];
-  try {
-    rows = data.q(ALIAS_QUERY, uids) ?? [];
-  } catch (error) {
-    console.error("[compass] aliases failed", error);
-    return {};
-  }
-  if (!Array.isArray(rows)) return {};
+  if (!uids.length || typeof data?.pull_many !== "function" && typeof data?.pull !== "function") return {};
+  const pulled = pullMany(data, ALIAS_PULL, uids);
   const aliases = {};
-  for (const row of rows) {
-    if (!Array.isArray(row)) continue;
-    const [uid, string] = row;
-    if (typeof uid !== "string" || !uid || aliases[uid]) continue;
-    const text = aliasFromBlock(string);
-    if (text) aliases[uid] = text;
+  for (const uid of uids) {
+    const raw = pulled.get(uid);
+    if (!raw) continue;
+    const children = [...asList(raw[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+    for (const child of children) {
+      const string = child?.[":block/string"];
+      if (typeof string !== "string" || !string.includes("Name::")) continue;
+      const text = aliasFromBlock(string);
+      if (text) {
+        aliases[uid] = text;
+        break;
+      }
+    }
   }
   return aliases;
 }
@@ -4392,8 +4394,15 @@ function rawToTreeNode(raw, parentUid = null) {
   }
   return out;
 }
+function isSingleRefParentString(string) {
+  if (typeof string !== "string") return false;
+  if (parseAttribute(string)) return false;
+  const shape = tailShape(string);
+  return shape.kind === "refs" && shape.values.length === 1;
+}
 function loadParentChain(api, startUids, proxyNames) {
   const rawByUid = /* @__PURE__ */ new Map();
+  const singleRefParentUids = [];
   let frontier = [];
   const seen = /* @__PURE__ */ new Set();
   for (const uid of startUids ?? []) {
@@ -4403,7 +4412,7 @@ function loadParentChain(api, startUids, proxyNames) {
     }
   }
   for (let depth = 0; depth < MAX_PROXY_DEPTH && frontier.length > 0; depth += 1) {
-    const fetched = pullMany(api, ATTR_PARENT_PULL, frontier);
+    const fetched = pullMany(api, ATTR_PARENT_LIGHT_PULL, frontier);
     const next = [];
     for (const [uid, raw] of fetched) {
       rawByUid.set(uid, raw);
@@ -4415,9 +4424,17 @@ function loadParentChain(api, startUids, proxyNames) {
           seen.add(upUid);
           next.push(upUid);
         }
+      } else if (isSingleRefParentString(raw[":block/string"])) {
+        singleRefParentUids.push(uid);
       }
     }
     frontier = next;
+  }
+  if (singleRefParentUids.length) {
+    const rich = pullMany(api, ATTR_PARENT_PULL, singleRefParentUids);
+    for (const [uid, raw] of rich) {
+      if (raw) rawByUid.set(uid, raw);
+    }
   }
   const nodeByUid = /* @__PURE__ */ new Map();
   const build = (uid, active = /* @__PURE__ */ new Set()) => {
@@ -4438,6 +4455,75 @@ function loadParentChain(api, startUids, proxyNames) {
   };
   for (const uid of rawByUid.keys()) build(uid);
   return nodeByUid;
+}
+function rawToIncomingTreeNode(raw, parentUid, deepChildMap) {
+  const uid = raw?.[":block/uid"];
+  if (typeof uid !== "string" || !uid) return null;
+  const out = { uid };
+  if (typeof raw[":node/title"] === "string") out.title = raw[":node/title"];
+  if (typeof raw[":block/string"] === "string") out.string = raw[":block/string"];
+  if (Number.isFinite(raw[":block/order"])) out.order = raw[":block/order"];
+  if (Number.isFinite(raw[":edit/time"])) out.editTime = raw[":edit/time"];
+  if (Number.isFinite(raw[":create/time"])) out.createTime = raw[":create/time"];
+  if (typeof parentUid === "string") out.parentUid = parentUid;
+  if (raw[":block/refs"] != null) {
+    const refs = asList(raw[":block/refs"]).map(entityOf).filter(Boolean);
+    if (refs.length) out.refs = refs;
+  }
+  if (raw[":block/children"] != null) {
+    out.children = asList(raw[":block/children"]).map((child) => {
+      const cUid = child?.[":block/uid"];
+      if (typeof cUid === "string" && deepChildMap.has(cUid)) {
+        return rawToTreeNode(deepChildMap.get(cUid), uid);
+      }
+      if (child && typeof child === "object" && ":block/children" in child) {
+        const { ":block/children": _ignored, ...shallowChild } = child;
+        return rawToTreeNode(shallowChild, uid);
+      }
+      return rawToTreeNode(child, uid);
+    }).filter(Boolean).sort(byOrder2);
+  }
+  return out;
+}
+function loadIncomingAssertions(api, attrUids, proxyNames) {
+  const assertions = /* @__PURE__ */ new Map();
+  if (!attrUids.length) return assertions;
+  const detailMap = pullMany(api, INCOMING_ATTR_PULL, attrUids);
+  const directParentUids = [];
+  const parentUidByAttr = /* @__PURE__ */ new Map();
+  const deepChildUids = [];
+  for (const attrUid of attrUids) {
+    const raw = detailMap.get(attrUid);
+    if (!raw) continue;
+    const pUid = asList(raw[":block/_children"])[0]?.[":block/uid"];
+    if (typeof pUid === "string" && pUid) {
+      parentUidByAttr.set(attrUid, pUid);
+      directParentUids.push(pUid);
+    }
+    for (const child of asList(raw[":block/children"])) {
+      const cUid = child?.[":block/uid"];
+      const cStr = child?.[":block/string"];
+      if (typeof cUid !== "string" || !cUid || typeof cStr !== "string") continue;
+      if (asList(child[":block/children"]).length === 0) continue;
+      const parsedChild = parseAttribute(cStr);
+      if (parsedChild && (isProxyAttribute(parsedChild.name, proxyNames) || tailShape(parsedChild.tail).kind === "bare")) {
+        deepChildUids.push(cUid);
+      }
+    }
+  }
+  const parentNodes = directParentUids.length ? loadParentChain(api, directParentUids, proxyNames) : /* @__PURE__ */ new Map();
+  const deepChildMap = deepChildUids.length ? pullMany(api, OUTLINE_PULL, deepChildUids) : /* @__PURE__ */ new Map();
+  for (const attrUid of attrUids) {
+    const raw = detailMap.get(attrUid);
+    const pUid = parentUidByAttr.get(attrUid);
+    if (!raw || !pUid) continue;
+    const treeNode = rawToIncomingTreeNode(raw, pUid, deepChildMap);
+    if (!treeNode) continue;
+    treeNode.parent = parentNodes.get(pUid) ?? null;
+    const assertion = deriveBlockAssertion(treeNode, { proxyNames });
+    if (assertion) assertions.set(attrUid, assertion);
+  }
+  return assertions;
 }
 function entityTargetOf(entity) {
   if (!entity?.uid) return null;
@@ -4576,26 +4662,9 @@ function deriveCenterAssertions(api, center, pulled, outlineRaw, proxyNames, har
   const incomingAttrUids = [.../* @__PURE__ */ new Set([...inlineInUids, ...bareInParentUids])].filter((uid) => !harcInSourceUids.has(uid)).sort().slice(0, DERIVED_CAP);
   const derivedIn = [];
   if (incomingAttrUids.length) {
-    const detailMap = pullMany(api, OUTLINE_PULL, incomingAttrUids);
-    const parentLinkMap = pullMany(api, PARENT_UID_PULL, incomingAttrUids);
-    const directParentUids = [];
-    const parentUidByAttr = /* @__PURE__ */ new Map();
+    const assertionMap = loadIncomingAssertions(api, incomingAttrUids, proxyNames);
     for (const attrUid of incomingAttrUids) {
-      const pUid = asList(parentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
-      if (typeof pUid === "string" && pUid) {
-        parentUidByAttr.set(attrUid, pUid);
-        directParentUids.push(pUid);
-      }
-    }
-    const parentNodes = loadParentChain(api, directParentUids, proxyNames);
-    for (const attrUid of incomingAttrUids) {
-      const raw = detailMap.get(attrUid);
-      const pUid = parentUidByAttr.get(attrUid);
-      if (!raw || !pUid) continue;
-      const treeNode = rawToTreeNode(raw, pUid);
-      if (!treeNode) continue;
-      treeNode.parent = parentNodes.get(pUid) ?? null;
-      const assertion = deriveBlockAssertion(treeNode, { proxyNames });
+      const assertion = assertionMap.get(attrUid);
       if (!assertion) continue;
       if (!assertion.values.some((val) => val?.uid === center.uid)) continue;
       derivedIn.push(toInShape(assertion));
@@ -4693,29 +4762,7 @@ function peersFor(api, parentUids, proxyNames) {
   }
   const singleRefSubtrees = allSingleRefUids.length ? pullMany(api, OUTLINE_PULL, allSingleRefUids) : /* @__PURE__ */ new Map();
   const uniqueInAttrs = [...new Set(allIncomingAttrUids)].sort();
-  const inDetailMap = uniqueInAttrs.length ? pullMany(api, OUTLINE_PULL, uniqueInAttrs) : /* @__PURE__ */ new Map();
-  const inParentLinkMap = uniqueInAttrs.length ? pullMany(api, PARENT_UID_PULL, uniqueInAttrs) : /* @__PURE__ */ new Map();
-  const inDirectParents = [];
-  const inParentByAttr = /* @__PURE__ */ new Map();
-  for (const attrUid of uniqueInAttrs) {
-    const pUid = asList(inParentLinkMap.get(attrUid)?.[":block/_children"])[0]?.[":block/uid"];
-    if (typeof pUid === "string" && pUid) {
-      inParentByAttr.set(attrUid, pUid);
-      inDirectParents.push(pUid);
-    }
-  }
-  const parentNodes = inDirectParents.length ? loadParentChain(api, inDirectParents, proxyNames) : /* @__PURE__ */ new Map();
-  const assertionCache = /* @__PURE__ */ new Map();
-  for (const attrUid of uniqueInAttrs) {
-    const raw = inDetailMap.get(attrUid);
-    const pUid = inParentByAttr.get(attrUid);
-    if (!raw || !pUid) continue;
-    const treeNode = rawToTreeNode(raw, pUid);
-    if (!treeNode) continue;
-    treeNode.parent = parentNodes.get(pUid) ?? null;
-    const assertion = deriveBlockAssertion(treeNode, { proxyNames });
-    if (assertion) assertionCache.set(attrUid, assertion);
-  }
+  const assertionCache = loadIncomingAssertions(api, uniqueInAttrs, proxyNames);
   return parentUids.map((parentUid) => {
     const state = peerState.get(parentUid);
     const directOut = state.outlineRaw ? deriveEntityAssertions(buildRootTree(state.peerEntity, state.outlineRaw), { proxyNames }) : [];
@@ -5318,41 +5365,44 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       seen.add(uid);
       clean.push(uid);
     }
-    if (!clean.length || typeof api?.q !== "function") return {};
+    if (!clean.length) return {};
     const states = Object.fromEntries(clean.map((uid) => [uid, { content: 0, mentions: 0 }]));
-    try {
-      const contentRows = api.q(CHILD_COUNT_QUERY, clean) ?? [];
-      if (Array.isArray(contentRows)) {
-        for (const row of contentRows) {
-          if (!Array.isArray(row)) continue;
-          const [uid, count2] = row;
-          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
-            states[uid].content = Number(count2) || 0;
-          }
+    if (typeof api?.pull_many === "function") {
+      try {
+        const results = api.pull_many(DAY_STATE_PULL, clean.map((uid) => [":block/uid", uid])) ?? [];
+        for (let i = 0; i < clean.length; i += 1) {
+          const raw = results[i];
+          if (!raw) continue;
+          states[clean[i]] = {
+            content: asList(raw[":block/children"]).length > 0 ? 1 : 0,
+            mentions: asList(raw[":block/_refs"]).length > 0 ? 1 : 0
+          };
         }
+        return states;
+      } catch (error) {
+        console.error("[compass] day states", error);
+        return {};
       }
-    } catch (error) {
-      console.error("[compass] day states content", error);
     }
+    if (typeof api?.pull !== "function") return {};
     try {
-      const mentionRows = api.q(MENTION_COUNT_QUERY, clean) ?? [];
-      if (Array.isArray(mentionRows)) {
-        for (const row of mentionRows) {
-          if (!Array.isArray(row)) continue;
-          const [uid, count2] = row;
-          if (typeof uid === "string" && Object.prototype.hasOwnProperty.call(states, uid)) {
-            states[uid].mentions = Number(count2) || 0;
-          }
-        }
+      for (const uid of clean) {
+        const raw = api.pull(DAY_STATE_PULL, entityString(uid));
+        if (!raw) continue;
+        states[uid] = {
+          content: asList(raw[":block/children"]).length > 0 ? 1 : 0,
+          mentions: asList(raw[":block/_refs"]).length > 0 ? 1 : 0
+        };
       }
+      return states;
     } catch (error) {
-      console.error("[compass] day states mentions", error);
+      console.error("[compass] day states", error);
+      return {};
     }
-    return states;
   }
   function nearestDay(uid, direction) {
     const api = currentApi()?.data;
-    if (!parseDayUid(uid) || typeof api?.q !== "function") return null;
+    if (!parseDayUid(uid) || typeof api?.pull_many !== "function" && typeof api?.pull !== "function") return null;
     const step2 = direction === 1 || direction === "next" || direction === "later" ? 1 : direction === -1 || direction === "previous" || direction === "prev" || direction === "earlier" ? -1 : 0;
     if (!step2) return null;
     for (let windowIndex = 0; windowIndex < NEAREST_MAX_WINDOWS; windowIndex += 1) {
@@ -5377,15 +5427,27 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   }
   function crossRows(uids) {
     const api = currentApi()?.data;
-    const list = Array.isArray(uids) ? uids.filter((uid) => typeof uid === "string" && uid) : [];
-    if (!list.length || typeof api?.q !== "function") return [];
-    try {
-      const rows = api.q(CROSS_QUERY, list) ?? [];
-      return Array.isArray(rows) ? rows : [];
-    } catch (error) {
-      console.error("[compass] cross links", error);
-      return [];
+    const clean = [];
+    const seen = /* @__PURE__ */ new Set();
+    for (const uid of Array.isArray(uids) ? uids : []) {
+      if (typeof uid !== "string" || !uid || seen.has(uid)) continue;
+      seen.add(uid);
+      clean.push(uid);
     }
+    if (!clean.length || typeof api?.pull_many !== "function" && typeof api?.pull !== "function") return [];
+    const pulled = pullMany(api, CROSS_PULL, clean);
+    const rows = [];
+    for (const suid of clean) {
+      const raw = pulled.get(suid);
+      if (!raw) continue;
+      for (const child of asList(raw[":block/children"])) {
+        for (const ref of asList(child?.[":block/refs"])) {
+          const duid = ref?.[":block/uid"];
+          if (typeof duid === "string" && duid) rows.push([suid, duid]);
+        }
+      }
+    }
+    return rows;
   }
   function findDrawingBlock(title) {
     const api = currentApi()?.data;
@@ -5545,7 +5607,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   }
   function drawingRows(centreUid, refUids) {
     const api = currentApi()?.data;
-    if (!api?.q) return [];
+    if (typeof api?.pull_many !== "function" && typeof api?.pull !== "function") return [];
     const wants = [];
     const seen = /* @__PURE__ */ new Set();
     const add = (uid) => {
@@ -5556,27 +5618,26 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     add(centreUid);
     for (const uid of refUids || []) add(uid);
     if (!wants.length) return [];
-    let found = [];
-    try {
-      found = api.q(DRAWING_REF_QUERY, wants) ?? [];
-    } catch (error) {
-      console.error("[compass] related query", error);
-      return [];
-    }
+    const pulled = pullMany(api, DRAWING_REF_PULL, wants);
     const byUid = /* @__PURE__ */ new Map();
-    for (const row of found) {
-      if (!Array.isArray(row)) continue;
-      const [uid, ref, time] = row;
-      if (typeof uid !== "string" || !uid || uid === centreUid) continue;
-      let item = byUid.get(uid);
-      if (!item) {
-        if (byUid.size >= 80) continue;
-        item = { uid, refs: [], editTime: Number(time) || 0, title: uid };
-        byUid.set(uid, item);
+    for (const want of wants) {
+      const raw = pulled.get(want);
+      if (!raw) continue;
+      for (const block of asList(raw[":block/_refs"])) {
+        const uid = block?.[":block/uid"];
+        const string = block?.[":block/string"];
+        if (typeof uid !== "string" || !uid || uid === centreUid) continue;
+        if (typeof string !== "string" || !string.includes("excalidraw")) continue;
+        let item = byUid.get(uid);
+        if (!item) {
+          if (byUid.size >= 80) continue;
+          item = { uid, refs: [], editTime: Number(block[":edit/time"]) || 0, title: uid };
+          byUid.set(uid, item);
+        }
+        if (!item.refs.includes(want)) item.refs.push(want);
+        const edit = Number(block[":edit/time"]) || 0;
+        if (edit > item.editTime) item.editTime = edit;
       }
-      if (typeof ref === "string" && ref && !item.refs.includes(ref)) item.refs.push(ref);
-      const edit = Number(time) || 0;
-      if (edit > item.editTime) item.editTime = edit;
     }
     return [...byUid.values()];
   }
@@ -5810,7 +5871,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
   function blockStrings(uids) {
     if (!Array.isArray(uids)) return {};
     const api = currentApi()?.data;
-    if (typeof api?.pull !== "function") return {};
+    if (typeof api?.pull_many !== "function" && typeof api?.pull !== "function") return {};
     const clean = [];
     const seen = /* @__PURE__ */ new Set();
     for (const uid of uids) {
@@ -5820,6 +5881,20 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       if (clean.length >= BLOCK_STRINGS_CAP) break;
     }
     const out = {};
+    if (!clean.length) return out;
+    if (typeof api.pull_many === "function") {
+      try {
+        const results = api.pull_many(BLOCK_STRINGS_PULL, clean.map((uid) => [":block/uid", uid])) ?? [];
+        for (let i = 0; i < clean.length; i += 1) {
+          const string = results[i]?.[":block/string"];
+          if (typeof string === "string") out[clean[i]] = string;
+        }
+        return out;
+      } catch (error) {
+        console.error("[compass] block strings", error);
+        return out;
+      }
+    }
     for (const uid of clean) {
       let pulled = null;
       try {
@@ -22765,8 +22840,18 @@ function describe(item, titleOf) {
   return item.note === "sibling block" ? "Sibling block" : "Same namespace";
 }
 var TYPING_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+var RELOAD_DELAY_MS = 300;
+var RELOAD_TYPING_DELAY_MS = 800;
 function isTypingTarget(target) {
   return typeof target?.matches === "function" && target.matches(TYPING_SELECTOR);
+}
+function isRoamBlockEditor(element) {
+  if (!element) return false;
+  if (typeof element.matches === "function") return element.matches("textarea.rm-block-input");
+  const tag = String(element.tagName ?? "").toUpperCase();
+  if (tag !== "TEXTAREA") return false;
+  if (element.classList?.contains) return element.classList.contains("rm-block-input");
+  return String(element.className ?? "").split(/\s+/).includes("rm-block-input");
 }
 function mountOverlay({ extensionAPI, lifecycle, host }) {
   const doc = globalThis.document;
@@ -23364,8 +23449,16 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     reloadTimer = cancel(reloadTimer);
     reloadTimer = later(() => {
       reloadTimer = null;
+      if (root.hidden || lifecycle.disposed) return;
+      if (isRoamBlockEditor(document.activeElement)) {
+        reloadTimer = later(() => {
+          reloadTimer = null;
+          load();
+        }, RELOAD_TYPING_DELAY_MS - RELOAD_DELAY_MS);
+        return;
+      }
       load();
-    }, 300);
+    }, RELOAD_DELAY_MS);
   }
   function repullIfOpen() {
     scheduleReload();
