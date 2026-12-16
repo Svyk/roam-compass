@@ -63,5 +63,5 @@ test("undo of a created block and the facet noChildren guard share one pull patt
   const { readFile } = await import("node:fs/promises");
   const source = await readFile(new URL("../src/host.js", import.meta.url), "utf8");
   assert.equal(source.match(/^const \w+ = "\[:block\/uid :block\/string \{\(:block\/children :limit 1\)/gm)?.length, 1);
-  assert.equal(source.match(/CHILD_GUARD_PULL/g)?.length, 3);
+  assert.equal(source.match(/CHILD_GUARD_PULL/g)?.length, 6);
 });

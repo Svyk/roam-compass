@@ -30,8 +30,8 @@ test("a sole value renames the attribute in place", () => {
 
 test("one of several tail refs is split into a new block after the source", () => {
   assert.deepEqual(move("Owner:: [[Jane]] [[Bob]]").ops, [
-    { op: "update", uid: "src", string: "Owner:: [[Bob]]" },
     { op: "create", parentUid: "page", order: 4, uid: "new-uid", string: "Parent:: [[Jane]]" },
+    { op: "update", uid: "src", string: "Owner:: [[Bob]]" },
   ]);
 });
 
@@ -66,8 +66,8 @@ test("a child holding several refs loses only the moved one", () => {
     { uid: "v2", string: "[[Ann]]", order: 1 },
   ];
   assert.deepEqual(move("Owner::", { children }).ops, [
-    { op: "update", uid: "v1", string: "[[Bob]]" },
     { op: "create", parentUid: "page", order: 4, uid: "new-uid", string: "Parent:: [[Jane]]" },
+    { op: "update", uid: "v1", string: "[[Bob]]" },
   ]);
 });
 

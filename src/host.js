@@ -2062,7 +2062,11 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
         return { ok: true, action: "created-page", uid: newUid, parentUid, string: prefix };
       }
 
-      if (info.kind === "block" && info.string.trim() === "") {
+      const emptyGuard = info.kind === "block" && info.string.trim() === ""
+        ? pull(api, CHILD_GUARD_PULL, blockUid)
+        : null;
+      const emptyHasChildren = asList(emptyGuard?.[":block/children"]).length > 0;
+      if (info.kind === "block" && info.string.trim() === "" && !emptyHasChildren) {
         await applyOp(api, { op: "update", uid: blockUid, string: prefix });
         const verify = pull(api, GUARD_PULL, blockUid);
         if (!verify || verify[":block/string"] !== prefix) return { ok: false, reason: "unverified" };
@@ -2419,21 +2423,40 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
               uid: holderUid,
               string: ownerRefString,
             });
-            for (const op of dryRun.ops) {
-              await applyOp(api, {
-                op: "create",
-                string: op.string,
-                parentUid: holderUid,
-                order: "last",
-              });
+            try {
+              for (const op of dryRun.ops) {
+                await applyOp(api, {
+                  op: "create",
+                  string: op.string,
+                  parentUid: holderUid,
+                  order: "last",
+                });
+              }
+            } catch (error) {
+              console.error("[compass] write in today's note", error);
+              const fresh = pull(api, CHILD_GUARD_PULL, holderUid);
+              const untouched = Boolean(fresh)
+                && fresh[":block/string"] === ownerRefString
+                && asList(fresh[":block/children"]).length === 0;
+              if (untouched) {
+                try {
+                  await applyOp(api, { op: "delete", uid: holderUid });
+                } catch (deleteError) {
+                  console.error("[compass] remove empty holder", deleteError);
+                }
+              }
+              const left = pull(api, GUARD_PULL, holderUid);
+              return { ok: false, reason: "failed", holderLeft: typeof left?.[":block/string"] === "string" };
             }
           }
 
-          const after = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
-          const verified = after.assertions.some(
+          const holderPulled = pull(api, OUTLINE_PULL, holderUid);
+          const holderTree = holderPulled ? rawToTreeNode(holderPulled) : null;
+          const holderAfter = holderTree ? deriveEntityAssertions(holderTree, { proxyNames }) : [];
+          const verified = holderAfter.some(
             (item) => item.attribute.toLowerCase() === attrLower
               && assertionHasValue(item, valueTarget)
-              && (!Array.isArray(item.entitySources) || item.entitySources.includes(holderUid)),
+              && item.entity?.uid === centerUid,
           );
           if (!verified) return { ok: false, reason: "unverified" };
           return { ok: true };
@@ -2442,7 +2465,14 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
 
       const { pulled, assertions } = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: true });
       const existingCount = countValuesForAttr(assertions, attrLower);
-      const existing = pickExistingAttribute(assertions, attrLower, valueTarget);
+      let existing = pickExistingAttribute(assertions, attrLower, valueTarget);
+      if (replaceSingle === true && existingCount === 1) {
+        const holding = assertions.find(
+          (item) => typeof item?.attribute === "string" && item.attribute.toLowerCase() === attrLower
+            && item.source?.uid && countValuesForAttr([item], attrLower) > 0,
+        );
+        if (holding) existing = holding.source;
+      }
       const plan = planAttributeWrite({
         attribute: attrName,
         title,
@@ -2462,7 +2492,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
           ? firstOp.previousString
           : existing?.string;
         if (typeof expectedString === "string") {
-          const fresh = pull(api, GUARD_PULL, firstOp.uid);
+          const fresh = pull(api, CHILD_GUARD_PULL, firstOp.uid);
           if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== expectedString) {
             return { ok: false, reason: "changed" };
           }
@@ -2471,6 +2501,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
             uid: firstOp.uid,
             previousString: expectedString,
             writtenString: firstOp.string,
+            hadChildren: asList(fresh?.[":block/children"]).length > 0,
           };
         }
       } else if (existing != null) {
@@ -2534,7 +2565,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     }
     const task = () => withLock(`compass:${currentGraphName()}:${undo.uid}`, async () => {
       const api = data();
-      const fresh = pull(api, undo.op === "create" ? CHILD_GUARD_PULL : GUARD_PULL, undo.uid);
+      const fresh = pull(api, CHILD_GUARD_PULL, undo.uid);
       if (!fresh || typeof fresh[":block/string"] !== "string") {
         return { ok: false, reason: "missing" };
       }
@@ -2543,6 +2574,9 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
       }
       if (undo.op === "update") {
         if (typeof undo.previousString !== "string") return { ok: false, reason: "invalid" };
+        if (typeof undo.hadChildren === "boolean" && (asList(fresh[":block/children"]).length > 0) !== undo.hadChildren) {
+          return { ok: false, reason: "changed" };
+        }
         if (hasForbiddenToken(undo.previousString)) return { ok: false, reason: "forbidden" };
         await applyOp(api, { op: "update", uid: undo.uid, string: undo.previousString });
         const verify = pull(api, GUARD_PULL, undo.uid);
