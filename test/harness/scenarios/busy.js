@@ -281,7 +281,7 @@ export const SCENARIOS = {
     h.assert(Boolean(hideItem), "node menu has Hide here");
     h.click(hideItem);
     await h.wait(80);
-    h.equal(h.q('.compass-node[data-uid="p-busy-chal"]')?.classList.contains("compass-fade"), true, "Hide here hides Counterpoint on this center");
+    h.equal(h.q('.compass-node[data-uid="p-busy-chal"]') == null, true, "Hide here takes Counterpoint off this center's map");
 
     // Open Views and lenses -> Hidden here (1) with Show button.
     h.click(".compass-vl-btn");
@@ -439,6 +439,8 @@ export const SCENARIOS = {
         "Showing 1,000 of 34,772 links to this page",
         "quiet line under center card shows honest hub total",
       );
+      h.assert(h.qa(".compass-zone-count").some((el) => el.textContent.endsWith(" loaded") && el.title === "Showing 1,000 of 34,772 links to this page"),
+        "a side that holds backlinks reads 'loaded' with the hub line as its title: " + h.qa(".compass-zone-count").map((el) => el.textContent).join("|"));
       // Select Counterpoint so counts show cleanly on focus without dimming the whole canvas.
       const chalFinal = h.q('.compass-node[data-uid="p-busy-chal"]');
       chalFinal.focus();
