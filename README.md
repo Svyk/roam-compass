@@ -73,7 +73,7 @@ Write `Name|Partner` in a role list to give each end of a relation its own word.
 
 Compass only ever edits the one `Name::` block behind an edge. Before writing it re-reads that block and stops if it changed.
 
-- **Add.** Every way of adding a relation opens the same popover: click `+` on a side, press Ctrl/Cmd+Arrow, drag from an edge handle on the center card onto a side, drag one node onto another node (or onto the center), drop a Roam block bullet or same-graph Roam link onto a side, drag a pin onto a side, choose **Add relation…** in any page or block node's menu, or choose **Add another relation…** in "Why is this here?".
+- **Add.** Every way of adding a relation opens the same popover: click `+` on a side, press Ctrl/Cmd+Arrow, drag from an edge handle on the center card onto a side, drag one node onto another node (or onto the center), drop a Roam block bullet or same-graph Roam link onto a side, drag a pin or a trail strip item onto a side, choose **Add relation…** in any page or block node's menu, or choose **Add another relation…** in "Why is this here?".
   - The popover shows a live `Owner · word · Target` sentence with a **Swap** button that flips owner and target and switches the word to its paired word (or stays disabled when the word has no pair and is not symmetric). When the owner is an empty page and the word has a pair, the popover opens already swapped so the page with content holds the block; you can swap back.
   - Word chips offer every writable word assigned to that side, defaulting to the first word in your list (when a side has no words, **New word** opens inline with the side's classic name suggested). **All words** searches every side; **New word** adds a word to that side's setting and selects it.
   - When a target is not already supplied by a drag, search picks an existing page, **Create page**, or **Create drawing** (when Roam Plexus is loaded). Already-linked pairs block duplicate writes with the same word and note any other word linking them.
@@ -139,16 +139,17 @@ The **Views and lenses** panel holds the view switch and the filters. Filters an
 Compass separates directions from page types so busy maps stay readable in both light and dark themes:
 
 - **Directions use side hues.** Typed edges and small-caps side labels carry a colorblind-safe side palette: Parents (blue), Children (teal), Friends (purple), Challengers (orange), and Previous/Next (amber). Plain links draw as dashed grey lines, structural edges (namespaces, computed time links, block parents) as solid grey lines, and siblings as dotted grey arcs.
-- **Types use icons and a 3 px leading bar.** Every node card shows a Blueprint icon — built-in icons for daily notes, periodic week/month/year pages, tasks (checkbox), blocks, drawings, boards, and groups, or a document icon for ordinary pages. A page with a `Type::` value gets a deterministic 3 px hue bar on its leading edge and a tinted type chip on the center card; the same type always gets the same hue across Compass, Mind Map, and Facets. Untyped pages stay neutral. Empty pages show a dashed border with a subtle diagonal hatch.
+- **Types use icons and a 3 px leading bar.** Every node card shows a Blueprint icon: built-in icons for daily notes, periodic week/month/year pages, tasks (checkbox), blocks, drawings, boards, and groups, or a document icon for ordinary pages. A page with a `Type::` value gets a deterministic 3 px hue bar on its leading edge and a tinted type chip on the center card; the same type always gets the same hue across Compass, Mind Map, and Facets. Untyped pages stay neutral. Empty pages show a dashed border with a subtle diagonal hatch.
 - **Custom type styles.** The **Type styles** setting (`compass-type-styles`) accepts JSON mapping type names to a Blueprint icon and one of eight hues (`blue`, `teal`, `green`, `amber`, `orange`, `red`, `purple`, `grey`).
 
 ## Reading a busy map
 
 - **Show switches.** In **Views and lenses**, the **Show** group toggles **Plain links**, **Mentions**, **Siblings**, **Cross-links**, **Empty pages**, **Blocks**, **Drawings**, **Boards**, and **Done tasks**, with **All** and **None** shortcuts and a **Plain links side** switch (`Children` or `Friends`). Each switch reads and writes the same setting as Depot Settings.
-- **Scrolling stacks.** When a side has more neighbors than **Nodes per side**, it becomes a windowed scrolling stack instead of pushing the map off screen. Scroll inside a stack with the wheel or trackpad without zooming the map, or move through the whole side with Arrow keys, PageUp, and PageDown. Click the quiet count header (`12 of 87`) to filter that side only by title, alias, or label (`4 of 87 match`; Esc clears and closes). Drag the outer edge of a stack to show more or fewer rows (west, east, siblings) or columns (north, south); double-click the handle to reset. **Show all** stays underneath when you want every card laid out at once.
-- **Hide here.** Choose **Hide here** in any neighbor's node menu or edge menu to hide that page on the current center only — nothing is written to your graph. **Views and lenses** lists **Hidden here (N)** with **Show** on each title and **Show all**.
+- **Scrolling stacks.** When a side has more neighbors than **Nodes per side**, it becomes a scrolling stack instead of pushing the map off screen. Scroll inside a stack with the wheel or trackpad without zooming the map, or move through the whole side with Arrow keys, PageUp, and PageDown. Scrolling reads nothing from Roam. A stack uses the same cards, gaps, columns and widths as the layout options, so it changes with **Layout**. Each edge word shows once, on the first card that has it. Click the quiet count header (`12 of 87`) to filter that side only by title, alias, or label (`4 of 87 match`; Esc clears and closes). Facets categories use the same header and filter. Drag the outer edge of a stack to show more rows (west, east, siblings) or columns (north, south); double-click the handle to reset. **Show all** stays underneath when you want every card laid out at once.
+- **Hide here.** Choose **Hide here** in any neighbor's node menu or edge menu to take that page off the map for the current center only, in all three views. Nothing is written to your graph. **Views and lenses** lists **Hidden here (N)** with **Show** on each title and **Show all**; that list is the way back.
 - **Edge menu and colors.** Left-click an edge to open "Why is this here?". Right-click an edge (or press `ContextMenu` / `Shift+F10` on a focused edge) for **Why is this here?**, **Unlink** (for writable typed relations), and **Hide here**. Relation word colors tint both the edge line and its label; relationship-scoped Style lenses color matching edge lines and labels and take precedence over word color and side hue.
-- **Neighbor counts and hub totals.** Hovering a neighbor for 400 ms or selecting it shows its non-zero neighbor counts on its four sides outside the card box with no layout shift. When a center page hits Roam's 1,000-backlink pull cap, a quiet line under the center card shows the true total (`Showing 1,000 of 34,772 links to this page`).
+- **Neighbor counts and honest totals.** Hovering a neighbor for 400 ms or selecting it shows its non-zero neighbor counts on its four sides outside the card box with no layout shift. Each page is read once and the answer is kept for the session. Roam returns at most 1,000 backlinks of a page. When a center hits that cap, a quiet line under the center card shows the true total (`Showing 1,000 of 34,772 links to this page`), and a side that holds only those backlinks reads "… loaded" next to its count. A block with more than 1,000 children shows all of them. Every count uses one format: `1,234`, `12 of 1,234`, `Show all 1,234`.
+- **Menus.** The node menu and the edge menu are the same in all three views. Items run in one order: open (Focus here, Peek, sidebar, boards, Why is this here?), relations, type, visibility (Hide here), copy, then Rename… and Wander from here. A rule separates the groups, every item has an icon, and no label repeats.
 - **Toolbar.** The bar groups navigation, search, the segmented view switch (`Compass | Mind Map | Facets`), view filters and **Layout** (density: Compact / Regular / Roomy, parent columns 1–6, child columns 1–8, node width 120–300 px, wrap labels to two lines, curved or straight edges, Flip East–West, One-sided layout, Trackpad navigation, per-control reset, and **Reset all**), display toggles (**Labels** to switch between `Name::` aliases and page titles, and **Sidecar**), and canvas tools (**Pin**, **Outline**, **Group**, **Expanded**, **Footprints**). When Compass is narrower than 720 px, middle controls fold into **More**.
 - **Center card.** The center card shows its type chip and reveals **Outline** (and **Peek**, when installed) in its top-right corner on hover or keyboard focus.
 - **Group** folds neighbors of the same type into one named group on each side, with a count. Click a group to unfold it. Each newly centered page starts folded.
@@ -198,7 +199,7 @@ Selection is the focused node. Arrows move it without changing the center.
 | Alt+M | The selected node's menu |
 | Alt+. | Command palette |
 | Alt+? | How Compass works and keyboard shortcuts |
-| Esc | Clear the typed phrase, leave Zen, close a panel, then close Compass |
+| Esc | Close one layer, innermost first: a drag or resize, the peek card, a menu or popover (including a filter field), a panel, then Zen, full screen or Wander, then Compass |
 
 The command palette lists every action available right now. Type to filter, Enter to run.
 
@@ -222,8 +223,9 @@ Right-click empty canvas, or open **More**.
 
 **Export interactive map (HTML)** saves one local HTML file that anyone can open in a browser to explore the chosen pages read-only in Compass, Mind Map, and Facets. Compass uploads nothing; the saved file enforces a strict Content Security Policy (`default-src 'none'`) and makes no network requests.
 
-- **What the file contains:** the pages you ticked in Review (title, type, and the page's alias only when you tick `Name`), the links between those pages, the relation attributes between them, the attribute values you ticked in the attribute list (empty by default), page text only when you turn it on (off by default), and the shipped lenses and Facets presets. Settings are pruned to what the exported pages use: the default relation words and role lists, plus a word of yours only when an exported relation uses it. The reader includes search, back and forward, the calendar when daily pages were exported, light/dark/automatic theme, and a URL hash (`#page=...&view=...`) so a link reopens at the same page and view.
-- **What the file never contains:** pages you did not tick, or links to them (only a quiet count such as "3 links to pages not included" remains, and references to them in exported text or labels become `(not included)`); attributes on your Hidden list, whether as relations, labels, page attributes or text; task attributes (`BT_attr*`), `Aliases` and `roam/*` attributes unless you tick them; your own lenses and Facets presets; relation words you do not use in the exported pages, with their descriptions; type styles for types no exported page has; and uploaded files (Roam upload links in exported text become `(file not included)`). Daily pages are off by default, and exports are bounded to 5,000 pages and 20 MB.
+- **What the file contains:** the pages you ticked in Review (title, type, and the page's alias only when you tick `Name`), the links between those pages, the relation attributes between them, the attribute values you ticked in the attribute list (empty by default), page text only when you turn it on (off by default), and the shipped lenses and Facets presets. It also holds your layout and display settings (density, columns, node width, edge style, labels) and the Hide here pairs where both pages are exported. Settings are pruned to what the exported pages use: the default relation words and role lists, plus a word of yours only when an exported relation uses it. The reader includes search, back and forward, the calendar when daily pages were exported, light/dark/automatic theme, and a URL hash (`#page=...&view=...`) so a link reopens at the same page and view.
+- **What the file never contains:** pages you did not tick, or links to them (only a quiet count such as "3 links to pages not included" remains, and references to them in exported text or labels become `(not included)`); attributes on your Hidden list, whether as relations, labels, page attributes or text; task attributes (`BT_attr*`), `Aliases` and `roam/*` attributes unless you tick them; your own lenses and Facets presets; your trail; relation words you do not use in the exported pages, with their descriptions; type styles for types no exported page has; and uploaded files (Roam upload links in exported text become `(file not included)`). Daily pages are off by default, and exports are bounded to 5,000 pages and 20 MB.
+- **Read-only reader.** The file has no add, peek, rename, type, pin, sidebar, board, drawing, scan or export action. Menus list only what reads. The trail strip cannot be dragged, and Facets cards cannot be dragged or resized.
 - **Review before saving:** the five-step panel (Scope, What goes in, Review, Reader, Save) keeps **Export** disabled until you have inspected the Review list, and re-disables it whenever you change Scope or What goes in.
 
 ## With Plexus
@@ -253,6 +255,8 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 
 ## Settings
 
+The Depot settings panel lists settings in six groups: Relation words, Show on the map, Layout and views, Navigation, Calendar and pins, and Mind Map and Wander. Eight settings are edited through Compass itself and are not listed there: Facets presets and the chosen preset, lenses, relation words, type styles, side sizes, Hide here lists, and the first-run flag.
+
 - **Relations.** Manage sides, paired words, labels, descriptions and Not a relation in the **Relation words** panel (More → Relation words). The comma-separated role lists and Hidden in Depot settings still work and stay in sync.
 - **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses, Facets, and node hue bars use it. **Type styles** (`compass-type-styles`) stores optional JSON icon and hue overrides per type name.
 - **View.** Canvas view, Mind Map direction and generations.
@@ -271,7 +275,8 @@ The **Sidecar** setting keeps the center open in the right sidebar. Compass only
 |---|---|
 | `focus(uid)`, `open(uid, { sidecar })`, `focusBlock(uid)` | Center a page or block |
 | `isOpen()`, `isAvailable()` | State |
-| `version` | The extension version |
+| `version` | The extension version Roam reports. A URL install reports `DEV` |
+| `build` | The version baked into the running bundle |
 | `ontology()` | The role lists, pairs, hidden attributes and the type attribute |
 | `neighborhood(uid)` | The neighbors of any page or block with role, side, label and evidence |
 | `search(text, limit)` | Page titles, ranked |
@@ -287,6 +292,8 @@ Install Compass from its GitHub Pages URL:
 `https://svyk.github.io/roam-compass/`
 
 Include `https://` and the trailing slash. Do not append `/extension.js`. Do not paste the github.com repository page. In Roam, add that URL under **Settings → Roam Depot → Developer Extensions**.
+
+To see which build runs, type `window.RoamCompass.build` in the browser console, or read the `[compass] Loaded v…` line Compass logs when it starts. Roam reports `DEV` as the version of an extension installed by URL, so `window.RoamCompass.version` cannot tell builds apart.
 
 ## License
 
