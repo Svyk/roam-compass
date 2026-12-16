@@ -7,6 +7,7 @@ import { typeOf } from "./facts.js";
 import { BUILTIN_PRESETS } from "./facets.js";
 import { normalizeLayoutOptions } from "./layout.js";
 import { linkRefs, MODEL_DEFAULTS } from "./neighborhood.js";
+import { parsePeriodTitle } from "./periodic.js";
 import { parseAttribute, scanRefs, splitNames, tailShape } from "./text.js";
 import { DEFAULT_TYPE_STYLES, parseTypeStyles } from "./types.js";
 import { isValidView } from "./views.js";
@@ -33,16 +34,24 @@ function escapeRegExp(text) {
 
 const UPLOAD_HOST_PATTERN = ROAM_UPLOAD_HOST.replace(/\./g, "\\.");
 const UPLOAD_MARKDOWN_RE = new RegExp(
-  `!?\\[[^\\]]*\\]\\(\\s*https?:\\/\\/${UPLOAD_HOST_PATTERN}(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+"[^"]*")?\\s*\\)`,
+  `!?\\[[^\\]]*\\]\\(\\s*(?:https?:\\/\\/)?${UPLOAD_HOST_PATTERN}(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+"[^"]*")?\\s*\\)`,
   "gi",
 );
-const UPLOAD_BARE_RE = new RegExp(`https?:\\/\\/${UPLOAD_HOST_PATTERN}[^\\s<>"'\\])}]*`, "gi");
+const UPLOAD_BARE_RE = new RegExp(`(?:https?:\\/\\/)?${UPLOAD_HOST_PATTERN}[^\\s<>"'\\])}]*`, "gi");
+const ROAM_ADDRESS_PATTERN = "(?:https?:\\/\\/)?(?:www\\.)?roamresearch\\.com\\/#\\/(?:app|offline)\\/";
+const ROAM_ADDRESS_MARKDOWN_RE = new RegExp(
+  `!?\\[[^\\]]*\\]\\(\\s*${ROAM_ADDRESS_PATTERN}(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+"[^"]*")?\\s*\\)`,
+  "gi",
+);
+const ROAM_ADDRESS_BARE_RE = new RegExp(`${ROAM_ADDRESS_PATTERN}[^\\s<>"'\\])}]*`, "gi");
 
-// Roam upload links carry the graph name and an access token.
+// Roam upload links carry the graph name and an access token; a Roam address names the graph and a page.
 export function scrubUploadLinks(input) {
   return String(input ?? "")
     .replace(UPLOAD_MARKDOWN_RE, FILE_NOT_INCLUDED)
-    .replace(UPLOAD_BARE_RE, FILE_NOT_INCLUDED);
+    .replace(UPLOAD_BARE_RE, FILE_NOT_INCLUDED)
+    .replace(ROAM_ADDRESS_MARKDOWN_RE, NOT_INCLUDED)
+    .replace(ROAM_ADDRESS_BARE_RE, NOT_INCLUDED);
 }
 
 export function utf8ByteLength(text) {
@@ -118,6 +127,29 @@ function scrubGap(gap, sortedTitles, sortedUids) {
   return out;
 }
 
+// scanRefs skips inline code and code blocks; the scrub does not. Tokens found inside code spans.
+function codeRefs(text) {
+  if (!text.includes("`")) return [];
+  const outer = scanRefs(text, { nested: false });
+  const found = [];
+  let index = 0;
+  while (index < text.length) {
+    if (text[index] !== "`") { index += 1; continue; }
+    const inside = outer.find((token) => token.start < index && index < token.end);
+    if (inside) { index = inside.end; continue; }
+    const fenced = text.startsWith("```", index);
+    const open = fenced ? 3 : 1;
+    const close = text.indexOf(fenced ? "```" : "`", index + open);
+    const innerEnd = close < 0 ? text.length : close;
+    const inner = text.slice(index + open, innerEnd).replace(/`/g, " ");
+    for (const token of scanRefs(inner, { nested: false })) {
+      found.push({ ...token, start: token.start + index + open, end: token.end + index + open });
+    }
+    index = close < 0 ? text.length : close + open;
+  }
+  return found;
+}
+
 // Replace references to pages/blocks outside the export with "(not included)".
 export function scrubText(input, {
   includedTitles = new Set(),
@@ -137,7 +169,7 @@ export function scrubText(input, {
 
   // Split around parsed Roam ref tokens so kept [[Included]] links are never mangled
   // by an excluded page whose title is a substring of an included page's title.
-  const tokens = scanRefs(text, { nested: false })
+  const tokens = [...scanRefs(text, { nested: false }), ...codeRefs(text)]
     .filter((token) => !token.classTag)
     .sort((a, b) => a.start - b.start);
 
@@ -172,17 +204,47 @@ function collectBlockUids(blocks, set) {
   }
 }
 
+// A bare attribute holds its value in child blocks: it is a text value unless every
+// value child is a reference to a page (one that is not exported is scrubbed to "(not included)").
+function bareValuesAreRefs(block, context) {
+  const values = (block.children ?? []).filter((child) => !parseAttribute(child?.string));
+  if (!values.length) return false;
+  return values.every((child) => {
+    const raw = typeof child?.string === "string" ? child.string.trim() : "";
+    const token = scanRefs(raw, { nested: false }).filter((t) => !t.classTag);
+    return token.length === 1 && token[0].start === 0 && token[0].end === raw.length
+      && token[0].type === "page";
+  });
+}
+
+// A non-exportable attribute block goes with its whole subtree.
+function blockExportable(block, context, canExport) {
+  const parsed = parseAttribute(typeof block.string === "string" ? block.string : "");
+  if (!parsed) return true;
+  const shape = tailShape(parsed.tail);
+  const text = shape.kind === "text" || (shape.kind === "bare" && !bareValuesAreRefs(block, context));
+  return canExport(parsed.name, { text });
+}
+
+// Uids of the blocks that survive the scrub, and of those that do not.
+function sortBlockUids(blocks, context, canExport, kept, dropped) {
+  for (const block of blocks ?? []) {
+    if (!block || typeof block !== "object" || typeof block.uid !== "string" || !block.uid) continue;
+    if (!blockExportable(block, context, canExport)) {
+      collectBlockUids([block], dropped);
+      continue;
+    }
+    kept.add(block.uid);
+    sortBlockUids(block.children, context, canExport, kept, dropped);
+  }
+}
+
 function scrubOutline(blocks, context, canExport) {
   const out = [];
   for (const block of blocks ?? []) {
     if (!block || typeof block !== "object" || typeof block.uid !== "string" || !block.uid) continue;
     const raw = typeof block.string === "string" ? block.string : "";
-    const parsed = parseAttribute(raw);
-    if (parsed) {
-      const shape = tailShape(parsed.tail);
-      // A non-exportable attribute block goes with its whole subtree.
-      if (!canExport(parsed.name, { text: shape.kind === "text" })) continue;
-    }
+    if (!blockExportable(block, context, canExport)) continue;
     const scrubbed = scrubText(raw, context);
     const children = scrubOutline(block.children, context, canExport);
     const item = {
@@ -417,13 +479,15 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
   const includedUids = new Set();
   const includedTitles = new Set();
   const includedBlockUids = new Set();
+  const droppedBlockUids = new Set();
 
   for (const page of includedRaw) {
     includedUids.add(page.uid);
     if (typeof page.title === "string" && page.title) includedTitles.add(page.title);
-    if (includeText) {
-      collectBlockUids(page.outline ?? page.text, includedBlockUids);
-    }
+  }
+  // Only blocks that survive the scrub count as included.
+  for (const page of includedRaw) {
+    sortBlockUids(page.outline ?? page.text, { includedTitles }, canExport, includeText ? includedBlockUids : new Set(), droppedBlockUids);
   }
 
   // Ensure nothing included is accidentally listed as excluded.
@@ -465,6 +529,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
       if (!includedUids.has(pageUid)) continue;
       const targets = (Array.isArray(rel.targets) ? rel.targets : []).filter((u) => includedUids.has(u));
       if (targets.length < 2) continue;
+      if (droppedBlockUids.has(rel.sourceUid)) continue;
       const srcUid = typeof rel.sourceUid === "string" && includedBlockUids.has(rel.sourceUid) ? rel.sourceUid : "";
       const key = `${pageUid}|${srcUid}|${[...targets].sort().join(",")}`;
       if (seenCoKeys.has(key)) continue;
@@ -487,6 +552,11 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     const barred = isTyped && relAttribute !== "" && !canExport(relAttribute);
 
     if (!fromIn && !toIn) continue;
+    // A link taken from a block that is not exported is not a relation. A typed relation
+    // is governed by its attribute rule alone.
+    if (!isTyped && droppedBlockUids.has(rel.sourceUid)) continue;
+    if (typeof rel.sourceAttribute === "string" && rel.sourceAttribute
+      && !canExport(rel.sourceAttribute, { text: rel.sourceKind !== "refs" })) continue;
     if (fromIn && !toIn) {
       if (typeof rel.toTitle === "string" && rel.toTitle && !includedTitles.has(rel.toTitle)) {
         excludedTitles.add(rel.toTitle);
@@ -512,7 +582,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
       for (const lbl of Array.isArray(rel.labels) ? rel.labels : []) {
         if (!lbl || typeof lbl !== "object") continue;
         const attr = typeof lbl.attribute === "string" ? lbl.attribute.trim() : "";
-        if (!attr || !canExport(attr)) continue;
+        if (!attr || !canExport(attr, { text: true })) continue;
         const text = scrubLabel(lbl.text ?? "", scrubContext).trim();
         if (text) cleanLabels.push({ attribute: attr, text });
       }
@@ -546,7 +616,8 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     if (type) {
       // Never leak an excluded page title via page.type.
       if (page.typeUid && !includedUids.has(page.typeUid)) {
-        type = "";
+        // Review shows this name as the type tag; nothing else of that page goes in.
+        type = type.trim();
       } else if (excludedTitles.has(type)) {
         type = "";
       } else {
@@ -616,6 +687,12 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
   const theme = VALID_THEMES.has(opts.theme) ? opts.theme : "auto";
 
   const normalizedSettings = normalizeSettings(settings, { relations: keptRelations, pages: exportedPages });
+  // The week and month patterns are user-typed: they go in only when an exported page needs them.
+  const needsPeriodFormats = exportedPages.some((p) => isDailyPageUid(p.uid) || parsePeriodTitle(p.title, { ...settings, ...(settings?.model ?? {}) }));
+  if (!needsPeriodFormats) {
+    normalizedSettings.weekFormat = "YYYY-[W]WW";
+    normalizedSettings.monthFormat = "MMMM YYYY";
+  }
 
   const pack = {
     version: PACK_VERSION,
@@ -687,6 +764,12 @@ export function extractGraphFromSnapshots({
     if (!discoveredAttrs.has(lower)) discoveredAttrs.set(lower, clean);
   };
 
+  const noteLabels = (labels) => {
+    for (const label of Array.isArray(labels) ? labels : []) {
+      if (typeof label?.attribute === "string" && !isHiddenAttr(label.attribute)) noteAttr(label.attribute);
+    }
+  };
+
   const walkBlocks = (blocks, visit) => {
     for (const block of blocks ?? []) {
       if (!block?.uid) continue;
@@ -722,6 +805,7 @@ export function extractGraphFromSnapshots({
       if (!harc?.attribute) continue;
       const harcHidden = isHiddenAttr(harc.attribute);
       if (!harcHidden) noteAttr(harc.attribute);
+      noteLabels(harc.labels);
       if (harc.source?.uid) typedSources.add(harc.source.uid);
       if (harc.source && tailShape(parseAttribute(harc.source.string)?.tail).kind === "bare") {
         for (const child of harc.source.children ?? []) {
@@ -761,6 +845,7 @@ export function extractGraphFromSnapshots({
       for (const sUid of [harc.source?.uid, ...(harc.valueSourceUids ?? [])]) {
         if (sUid) inboundSources.add(sUid);
       }
+      noteLabels(harc.labels);
       if (harc.entity?.uid && typeof harc.entity.title === "string") {
         relations.push({
           kind: "typed",
@@ -807,7 +892,8 @@ export function extractGraphFromSnapshots({
     for (const mention of snap.mentions ?? []) {
       if (!mention?.uid || inboundSources.has(mention.uid)) continue;
       if (!mention.page?.uid || mention.page.uid === uid) continue;
-      const mentionAttr = parseAttribute(mention.string)?.name;
+      const mentionParsed = parseAttribute(mention.string);
+      const mentionAttr = mentionParsed?.name;
       if (mentionAttr && isHiddenAttr(mentionAttr)) {
         noteExcluded(mention.page);
         continue;
@@ -819,6 +905,7 @@ export function extractGraphFromSnapshots({
         fromTitle: mention.page.title,
         toTitle: center.title,
         sourceUid: mention.uid,
+        ...(mentionAttr ? { sourceAttribute: mentionAttr, sourceKind: tailShape(mentionParsed.tail).kind } : {}),
       });
       noteExcluded(mention.page);
       for (const ref of mention.refs ?? []) noteExcluded(ref);
