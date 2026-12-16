@@ -453,8 +453,8 @@ export const SCENARIOS = {
       // Select Counterpoint so counts show cleanly on focus without dimming the whole canvas.
       const chalFinal = h.q('.compass-node[data-uid="p-busy-chal"]');
       chalFinal.focus();
-      await h.wait(60);
-      h.assert(Boolean(chalFinal.querySelector(".compass-node-counts")), "selecting a neighbor renders cached neighbor counts");
+      await h.wait(450);
+      h.assert(Boolean(chalFinal.querySelector(".compass-node-counts")), "selecting a neighbor renders its neighbor counts after a reload cleared the cache");
     } finally {
       h.harness.host.roamApi.data.pull = rawPull;
       h.harness.host.roamApi.data.q = rawQ;

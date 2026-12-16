@@ -70,21 +70,10 @@ export function createBusy(ctx) {
 
   // Session cache for neighbor counts on hover/selection.
   const countCache = new Map();
-  let lastCountModelKey = "";
   let hoverCountTimer = null;
   let hoverCountUid = null;
   let selectedCountUid = null;
   let focusCountTimer = null;
-
-  function modelCountKey(settings) {
-    const m = settings?.model;
-    if (!m) return "";
-    return JSON.stringify([
-      m.parent, m.child, m.friend, m.challenger, m.previous, m.next, m.hidden,
-      m.links, m.mentions, m.blocks, m.drawings, m.doneTasks, m.linksSide,
-      settings.words,
-    ]);
-  }
 
   function isCompassView() {
     const view = ctx.features?.get?.("views")?.current?.()?.view;
@@ -844,11 +833,7 @@ export function createBusy(ctx) {
 
   function onSettings(settings) {
     if (!settings) return;
-    const nextKey = modelCountKey(settings);
-    if (lastCountModelKey && nextKey !== lastCountModelKey) {
-      countCache.clear();
-    }
-    lastCountModelKey = nextKey;
+    countCache.clear();
     if (savingCount === 0) {
       sideSizes = parseSideSizes(settings.sideSizes);
       hiddenHere = parseHiddenHere(settings.hiddenHere);
@@ -867,6 +852,7 @@ export function createBusy(ctx) {
   }
 
   function onClose() {
+    countCache.clear();
     cancelHoverCount();
     cancelFocusCount();
     selectedCountUid = null;

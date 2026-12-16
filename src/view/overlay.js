@@ -1207,6 +1207,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     pageAttrCache.clear();
     customView = "";
     features.each("onClose");
+    sessionPageAttrs.clear();
   }
 
   function recenter(uid) {
@@ -1727,7 +1728,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
   function renderZoneCounts(hidden) {
     const capInfo = features.get("busy")?.capInfo?.() ?? null;
     for (const side of ["north", "south", "west", "east", "siblings"]) {
-      const members = !settings?.group && hood.allByZone?.[side]
+      const members = hood.allByZone?.[side]
         ? hood.allByZone[side]
         : hood.nodes.filter((node) => node.zone === side);
       const label = zoneCounts[side];
