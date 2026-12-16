@@ -1,4 +1,4 @@
-import { deriveEntityAssertions, isProxyAttribute } from "./attrs.js";
+import { deriveEntityAssertions, isProxyAttribute, resolveEntity } from "./attrs.js";
 import { HUES, isHue } from "./hues.js";
 import { filterByKeyword, formatCount, stackSummary } from "./count.js";
 import { cardMetrics } from "./layout.js";
@@ -413,6 +413,25 @@ function rawTreeNode(raw, parentUid = null) {
   return node;
 }
 
+// A block as pulled with its `:block/_children` chain, shaped so `resolveEntity` can walk up it.
+function rawChainNode(raw) {
+  const node = rawTreeNode(raw);
+  if (!node) return null;
+  const up = rawChainNode(asList(raw[":block/_children"])[0]);
+  if (up) node.parent = up;
+  return node;
+}
+
+// The page or block that owns an attribute whose direct parent was pulled, or null when the pulled
+// chain is too short to resolve it the way the neighborhood does.
+function ownerOfAttribute(parentRaw, proxyNames) {
+  const parentNode = rawChainNode(parentRaw);
+  if (!parentNode) return null;
+  const resolved = resolveEntity(parentNode, { proxyNames });
+  if (!resolved?.entity || resolved.isHarcEntity) return null;
+  return resolved.entity;
+}
+
 function walkTree(blocks, visit) {
   for (const block of blocks ?? []) {
     if (!block?.uid) continue;
@@ -547,13 +566,10 @@ export function neighborCountsFromPull(pulled, uid, rawSettings = {}, hidden = n
           inboundSources.add(bUid);
           const mapping = roleOf(parsed.name, settings);
           if (mapping) {
-            const ownerUid = parentUid || pageUid;
-            if (ownerUid && ownerUid !== uid) {
-              const ownerEnt = typeof parentStr === "string"
-                ? { uid: ownerUid, string: parentStr }
-                : { uid: ownerUid, title: ownerUid };
-              add(ownerEnt, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
-            }
+            const owner = parentRaw
+              ? ownerOfAttribute(parentRaw, proxyNames)
+              : (pageUid ? { uid: pageUid, title: pageUid } : null);
+            if (owner) add(owner, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
           }
         }
         continue;
@@ -568,9 +584,8 @@ export function neighborCountsFromPull(pulled, uid, rawSettings = {}, hidden = n
           if (parentUid && !inboundSources.has(parentUid)) {
             inboundSources.add(parentUid);
             const mapping = roleOf(parsedParent.name, settings);
-            if (mapping && pageUid && pageUid !== uid) {
-              add({ uid: pageUid, title: pageUid }, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
-            }
+            const owner = mapping ? ownerOfAttribute(asList(parentRaw[":block/_children"])[0], proxyNames) : null;
+            if (owner) add(owner, { kind: "typed", role: inverseRole(mapping.role), explicit: mapping.explicit });
           }
           inboundSources.add(bUid);
           continue;

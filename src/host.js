@@ -54,7 +54,7 @@ export const NEIGHBOR_COUNTS_PULL = `[:block/uid :node/title :block/string
  {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title :block/string]}]}]}
  {:harc/_e [{:harc/a [:node/title]} {:harc/v [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
  {:harc/_v [{:harc/a [:node/title]} {:harc/e [:block/uid :node/title :block/string]} {:harc/a-source [:block/uid]}]}
- {:block/_refs [:block/uid :block/string {:block/page [:block/uid]} {:block/_children [:block/uid :block/string]}]}]`;
+ {:block/_refs [:block/uid :block/string {:block/page [:block/uid]} {:block/_children [:block/uid :block/string :node/title {:block/refs [:block/uid :node/title :block/string]} {:block/_children [:block/uid :block/string :node/title {:block/refs [:block/uid :node/title :block/string]}]}]}]}]`;
 const WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block/uid :block/string]} {:block/_refs [:block/uid :block/string]} {:harc/_e [:block/uid]} {:harc/_v [:block/uid]}]";
 
 const PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
