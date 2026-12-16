@@ -1,3 +1,4 @@
+import { DENSITY_OPTIONS, EDGE_STYLES, LAYOUT_DEFAULTS } from "./model/layout.js";
 import { MODEL_DEFAULTS } from "./model/neighborhood.js";
 import { DEFAULT_TYPE_STYLES_JSON, parseTypeStyles } from "./model/types.js";
 import { VIEWS } from "./model/views.js";
@@ -53,6 +54,13 @@ export const SETTING_IDS = Object.freeze({
   labels: "compass-labels",
   hoverDim: "compass-hover-dim",
   words: "compass-words",
+  trailStrip: "compass-trail-strip",
+  layoutDensity: "compass-layout-density",
+  layoutNorthColumns: "compass-layout-north-columns",
+  layoutSouthColumns: "compass-layout-south-columns",
+  layoutNodeWidth: "compass-layout-node-width",
+  layoutWrap: "compass-layout-wrap",
+  layoutEdges: "compass-layout-edges",
 });
 
 export const DEFAULTS = Object.freeze({
@@ -105,6 +113,13 @@ export const DEFAULTS = Object.freeze({
   "compass-labels": true,
   "compass-hover-dim": "always",
   "compass-words": DEFAULT_WORDS_JSON,
+  "compass-trail-strip": true,
+  "compass-layout-density": LAYOUT_DEFAULTS.density,
+  "compass-layout-north-columns": String(LAYOUT_DEFAULTS.northColumns),
+  "compass-layout-south-columns": String(LAYOUT_DEFAULTS.southColumns),
+  "compass-layout-node-width": String(LAYOUT_DEFAULTS.nodeWidth),
+  "compass-layout-wrap": LAYOUT_DEFAULTS.wrapLabels,
+  "compass-layout-edges": LAYOUT_DEFAULTS.edges,
 });
 
 const SWITCHES = new Set([
@@ -132,6 +147,8 @@ const SWITCHES = new Set([
   SETTING_IDS.skipEmptyDays,
   SETTING_IDS.onThisDay,
   SETTING_IDS.doneTasks,
+  SETTING_IDS.trailStrip,
+  SETTING_IDS.layoutWrap,
 ]);
 
 const SELECT_ITEMS = Object.freeze({
@@ -140,6 +157,8 @@ const SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
   [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
   [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"]),
+  [SETTING_IDS.layoutDensity]: DENSITY_OPTIONS,
+  [SETTING_IDS.layoutEdges]: EDGE_STYLES,
 });
 
 const ROWS = [
@@ -186,6 +205,13 @@ const ROWS = [
   [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
   [SETTING_IDS.labels, "Node labels", "Show Name:: labels on nodes instead of page titles."],
   [SETTING_IDS.hoverDim, "Hover dimming", "Dim unrelated nodes when hovering: always, only while Alt/Option is held, or never."],
+  [SETTING_IDS.trailStrip, "Trail strip", "Show the session trail along the bottom edge of the overlay."],
+  [SETTING_IDS.layoutDensity, "Layout density", "Spacing and card height on the Compass canvas: compact, regular, or roomy."],
+  [SETTING_IDS.layoutNorthColumns, "Parent columns", "How many columns the north (parents) grid uses, 1 to 6."],
+  [SETTING_IDS.layoutSouthColumns, "Child columns", "How many columns the south (children) grid uses, 1 to 8."],
+  [SETTING_IDS.layoutNodeWidth, "Node width", "Width of neighbor cards in pixels, 120 to 300."],
+  [SETTING_IDS.layoutWrap, "Wrap node labels", "Wrap long node titles onto two lines."],
+  [SETTING_IDS.layoutEdges, "Edge style", "Draw edges as smooth curves or straight lines."],
 ];
 
 function readChoice(value, allowed, fallback) {
@@ -316,6 +342,13 @@ export function readCompassSettings(extensionAPI) {
     labels: flag(read(SETTING_IDS.labels), true),
     hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always"),
     words,
+    trailStrip: flag(read(SETTING_IDS.trailStrip), true),
+    layoutDensity: readChoice(read(SETTING_IDS.layoutDensity), DENSITY_OPTIONS, LAYOUT_DEFAULTS.density),
+    layoutNorthColumns: readClampedInt(read(SETTING_IDS.layoutNorthColumns), 1, 6, LAYOUT_DEFAULTS.northColumns),
+    layoutSouthColumns: readClampedInt(read(SETTING_IDS.layoutSouthColumns), 1, 8, LAYOUT_DEFAULTS.southColumns),
+    layoutNodeWidth: readClampedInt(read(SETTING_IDS.layoutNodeWidth), 120, 300, LAYOUT_DEFAULTS.nodeWidth),
+    layoutWrap: flag(read(SETTING_IDS.layoutWrap), LAYOUT_DEFAULTS.wrapLabels),
+    layoutEdges: readChoice(read(SETTING_IDS.layoutEdges), EDGE_STYLES, LAYOUT_DEFAULTS.edges),
   };
 }
 

@@ -1,3 +1,5 @@
+import { factsFor } from "../../model/facts.js";
+import { sideAt } from "../../model/layout.js";
 import { createTrail as createTrailModel, formatRelativeTime } from "../../model/trail.js";
 import { copyText } from "../clipboard.js";
 
@@ -29,6 +31,194 @@ export function createTrail(ctx) {
   let startBtn = null;
   let refreshTimer = null;
   let justOpened = false;
+
+  let strip = null;
+  let stripItems = null;
+  let stripMore = null;
+  let stripGhost = null;
+  let stripDrag = null;
+  let suppressClickUntil = 0;
+
+  function hasAddFeature() {
+    return typeof ctx?.features?.get?.("add")?.open === "function";
+  }
+
+  function isStripEnabled() {
+    return ctx?.state?.settings?.trailStrip !== false;
+  }
+
+  function isCompassView() {
+    const view = ctx?.dom?.root?.dataset?.view || ctx?.features?.get?.("views")?.current?.()?.view;
+    return !view || view === "compass";
+  }
+
+  function setHotHint(side) {
+    const hints = ctx?.dom?.stage?.querySelectorAll?.(".compass-hint");
+    if (!hints) return;
+    for (const hint of hints) {
+      const match = Boolean(side && hint.classList?.contains?.(`compass-hint-${side}`));
+      hint.classList?.toggle?.("compass-hint-hot", match);
+    }
+  }
+
+  function clearStripDrag() {
+    if (stripDrag?.hoveredNodeEl) {
+      stripDrag.hoveredNodeEl.classList?.remove?.("compass-drop-target");
+    }
+    stripDrag = null;
+    if (stripGhost) stripGhost.hidden = true;
+    ctx?.dom?.root?.classList?.remove?.("compass-dragging");
+    setHotHint(null);
+  }
+
+  function renderStrip() {
+    if (!strip || !stripItems || !stripMore) return;
+    const unique = trail.uniqueEntries();
+    const visible = isStripEnabled() && unique.length > 0;
+    strip.hidden = !visible;
+    ctx?.dom?.root?.classList?.toggle?.("compass-has-trail-strip", visible);
+    stripItems.replaceChildren();
+    stripMore.hidden = true;
+    stripMore.textContent = "";
+    if (!visible) return;
+
+    const currentUid = ctx?.state?.current || unique[0]?.uid || "";
+    const draggable = hasAddFeature();
+    const pageNodes = unique
+      .filter((entry) => entry.kind !== "block")
+      .map((entry) => ({ uid: entry.uid, kind: "page", title: entry.title }));
+    const sessionAttrs = typeof ctx?.sessionAttrs === "function" ? ctx.sessionAttrs() : null;
+    const factMap = pageNodes.length && sessionAttrs
+      ? factsFor(pageNodes, sessionAttrs, { typeAttribute: ctx?.state?.settings?.typeAttribute || "Type" })
+      : null;
+
+    const built = [];
+    for (const entry of unique) {
+      const live = ctx?.host?.entity?.(entry.uid) ?? null;
+      const missing = live == null;
+      if (!missing && live.kind === "page" && live.title && live.title !== entry.title) {
+        trail.retitle(entry.uid, live.title);
+        entry.title = live.title;
+      }
+      const displayTitle = (!missing && live?.title) ? live.title : (entry.title || entry.uid);
+      const item = ctx.button("compass-trail-strip-item");
+      item.dataset.uid = entry.uid;
+      item.dataset.kind = entry.kind;
+      item.dataset.draggable = draggable && !missing ? "true" : "false";
+      if (draggable && !missing) item.classList.add("compass-trail-strip-draggable");
+      if (entry.uid === currentUid) {
+        item.classList.add("compass-trail-strip-current");
+        item.setAttribute("aria-current", "page");
+      }
+      if (missing) {
+        item.classList.add("compass-trail-strip-missing");
+        item.disabled = true;
+      }
+      item.title = displayTitle;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo({ uid: entry.uid, kind: entry.kind, title: displayTitle }, factMap);
+        const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+        ctx.applyHue?.(ic, info.hue);
+        item.append(ic);
+      }
+      item.append(ctx.el("span", "compass-trail-strip-title", displayTitle));
+      stripItems.append(item);
+      built.push(item);
+    }
+
+    const availWidth = strip.clientWidth ? strip.clientWidth - 20 : 0;
+    if (availWidth <= 0 || built.length <= 1) return;
+
+    const gap = 6;
+    const widths = built.map((el) => {
+      const rectW = el.getBoundingClientRect?.().width ?? 0;
+      return Math.ceil(rectW || el.offsetWidth || 0);
+    });
+    const totalAll = widths.reduce((sum, w, idx) => sum + w + (idx > 0 ? gap : 0), 0);
+    if (totalAll <= availWidth) return;
+
+    const moreReserve = 44;
+    const budget = Math.max(80, availWidth - moreReserve - gap);
+    let used = 0;
+    let keep = 0;
+    for (let i = 0; i < widths.length; i += 1) {
+      const next = used + (i > 0 ? gap : 0) + widths[i];
+      if (i > 0 && next > budget) break;
+      used = next;
+      keep = i + 1;
+    }
+    const overflow = built.length - keep;
+    if (overflow > 0) {
+      for (let i = keep; i < built.length; i += 1) {
+        built[i].remove();
+      }
+      stripMore.textContent = `+${overflow}`;
+      stripMore.title = `Show all ${built.length} visited pages`;
+      stripMore.setAttribute("aria-label", `Show ${overflow} more pages in Footprints`);
+      stripMore.hidden = false;
+    }
+  }
+
+  function findDropNodeAt(clientX, clientY, draggedUid) {
+    const world = ctx?.dom?.world;
+    if (!world || typeof world.querySelectorAll !== "function") return null;
+    const candidates = world.querySelectorAll(".compass-node[data-uid]");
+    for (const el of candidates) {
+      if (!el || el.hidden) continue;
+      if (el.dataset.kind === "group") continue;
+      if (el.dataset.uid === draggedUid) continue;
+      const rect = el.getBoundingClientRect?.();
+      if (!rect || (rect.width === 0 && rect.height === 0)) continue;
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return el;
+      }
+    }
+    return null;
+  }
+
+  function updateStripDragTarget(clientX, clientY) {
+    if (!stripDrag) return;
+    if (stripDrag.hoveredNodeEl) {
+      stripDrag.hoveredNodeEl.classList?.remove?.("compass-drop-target");
+      stripDrag.hoveredNodeEl = null;
+    }
+    stripDrag.hoveredUid = null;
+    stripDrag.hoveredSide = null;
+
+    const stage = ctx?.dom?.stage;
+    const stageRect = stage?.getBoundingClientRect?.();
+    const insideStage = Boolean(
+      stageRect
+      && stageRect.width > 0
+      && stageRect.height > 0
+      && clientX >= stageRect.left
+      && clientX <= stageRect.right
+      && clientY >= stageRect.top
+      && clientY <= stageRect.bottom,
+    );
+    if (!insideStage) {
+      setHotHint(null);
+      return;
+    }
+
+    const hitNode = findDropNodeAt(clientX, clientY, stripDrag.uid);
+    if (hitNode) {
+      stripDrag.hoveredNodeEl = hitNode;
+      stripDrag.hoveredUid = hitNode.dataset.uid;
+      hitNode.classList?.add?.("compass-drop-target");
+      setHotHint(null);
+      return;
+    }
+
+    if (isCompassView() && ctx?.state?.geometry?.center && typeof ctx?.clientToWorld === "function") {
+      const worldPt = ctx.clientToWorld(clientX, clientY);
+      const side = sideAt(worldPt, ctx.state.geometry.center, ctx.state.geometry.flip === true);
+      stripDrag.hoveredSide = side;
+      setHotHint(side);
+    } else {
+      setHotHint(null);
+    }
+  }
 
   function isPanelOpen() {
     return Boolean(panel && !panel.hidden);
@@ -182,6 +372,7 @@ export function createTrail(ctx) {
     } else {
       trail.startHere();
     }
+    renderStrip();
     if (isPanelOpen()) {
       renderPanel({ preserveScroll: false });
       const newest = listEl?.querySelector(".compass-trail-row:not(:disabled)") ?? startBtn;
@@ -229,6 +420,102 @@ export function createTrail(ctx) {
 
     panel.append(header, listEl, footer);
     ctx.lifecycle.node(panel, ctx.dom.root);
+
+    strip = ctx.el("div", "compass-trail-strip");
+    strip.hidden = true;
+    strip.setAttribute("role", "navigation");
+    strip.setAttribute("aria-label", "Session trail");
+    stripItems = ctx.el("div", "compass-trail-strip-items");
+    stripMore = ctx.button("compass-trail-strip-more", "", "Show all footprints");
+    stripMore.hidden = true;
+    strip.append(stripItems, stripMore);
+    ctx.lifecycle.node(strip, ctx.dom.root);
+    if (ctx.dom.stage && typeof ctx.dom.stage.after === "function") {
+      ctx.dom.stage.after(strip);
+    }
+
+    stripGhost = ctx.el("div", "compass-ghost compass-trail-strip-ghost");
+    stripGhost.hidden = true;
+    stripGhost.setAttribute("aria-hidden", "true");
+    ctx.lifecycle.node(stripGhost, ctx.dom.root);
+
+    ctx.lifecycle.event(stripMore, "click", () => open());
+    ctx.lifecycle.event(stripItems, "click", (event) => {
+      if (Date.now() < suppressClickUntil) return;
+      const item = event.target?.closest?.(".compass-trail-strip-item");
+      if (!item || item.disabled || !item.dataset.uid) return;
+      ctx?.focusUid?.(item.dataset.uid);
+    });
+    ctx.lifecycle.event(stripItems, "pointerdown", (event) => {
+      if (!hasAddFeature()) return;
+      if (event.button != null && event.button !== 0) return;
+      const item = event.target?.closest?.(".compass-trail-strip-item");
+      if (!item || item.disabled || !item.dataset.uid) return;
+      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+      stripDrag = {
+        uid: item.dataset.uid,
+        kind: item.dataset.kind || "page",
+        title: item.title || item.textContent || item.dataset.uid,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        hoveredNodeEl: null,
+        hoveredUid: null,
+        hoveredSide: null,
+      };
+    });
+
+    const docForDrag = globalThis.document ?? ctx.dom.root;
+    ctx.lifecycle.event(docForDrag, "pointermove", (event) => {
+      if (!stripDrag) return;
+      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+      if (!stripDrag.active) {
+        if (Math.hypot(event.clientX - stripDrag.startX, event.clientY - stripDrag.startY) < 5) return;
+        stripDrag.active = true;
+        stripGhost.textContent = stripDrag.title;
+        stripGhost.hidden = false;
+        if (isCompassView()) ctx.dom.root.classList.add("compass-dragging");
+      }
+      const rootRect = ctx.dom.root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+      stripGhost.style.left = `${Math.round(event.clientX - rootRect.left + 12)}px`;
+      stripGhost.style.top = `${Math.round(event.clientY - rootRect.top - 12)}px`;
+      updateStripDragTarget(event.clientX, event.clientY);
+    });
+
+    const finishStripDrag = (event) => {
+      if (!stripDrag) return;
+      const drag = stripDrag;
+      if (drag.active && event.type !== "pointercancel" && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        updateStripDragTarget(event.clientX, event.clientY);
+      }
+      const { active, uid, hoveredUid, hoveredSide } = drag;
+      clearStripDrag();
+      if (!active || event.type === "pointercancel") return;
+      suppressClickUntil = Date.now() + 250;
+      const target = ctx?.host?.entity?.(uid);
+      if (!target) return;
+      const anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
+        ? { x: event.clientX, y: event.clientY }
+        : undefined;
+      if (hoveredUid) {
+        const owner = ctx?.host?.entity?.(hoveredUid);
+        if (owner) {
+          ctx?.features?.get?.("add")?.open?.({ owner, target, anchor });
+        }
+      } else if (hoveredSide) {
+        ctx?.features?.get?.("add")?.open?.({ side: hoveredSide, target, anchor });
+      }
+    };
+    ctx.lifecycle.event(docForDrag, "pointerup", finishStripDrag);
+    ctx.lifecycle.event(docForDrag, "pointercancel", finishStripDrag);
+
+    if (typeof globalThis.ResizeObserver === "function") {
+      const stripObs = new globalThis.ResizeObserver(() => {
+        if (!strip.hidden) renderStrip();
+      });
+      stripObs.observe(strip);
+      ctx.lifecycle.add(() => stripObs.disconnect());
+    }
 
     ctx.lifecycle.event(barBtn, "click", () => toggle());
     ctx.lifecycle.event(copyBtn, "click", () => { void copyMarkdown(); });
@@ -306,9 +593,14 @@ export function createTrail(ctx) {
     if (globalThis.addEventListener) {
       ctx.lifecycle.event(globalThis, "resize", () => {
         if (isPanelOpen()) placePanel();
+        if (strip && !strip.hidden) renderStrip();
       });
     }
-    ctx.lifecycle.add(() => stopRefreshTimer());
+    ctx.lifecycle.add(() => {
+      stopRefreshTimer();
+      clearStripDrag();
+      ctx.dom.root.classList.remove("compass-has-trail-strip");
+    });
   }
 
   return {
@@ -316,6 +608,10 @@ export function createTrail(ctx) {
 
     entries() {
       return trail.entries();
+    },
+
+    uniqueEntries() {
+      return trail.uniqueEntries();
     },
 
     markdown() {
@@ -327,6 +623,10 @@ export function createTrail(ctx) {
     close: () => close({ restoreFocus: false }),
     toggle,
 
+    onSettings() {
+      renderStrip();
+    },
+
     onNavigate({ uid, changed } = {}) {
       if (!uid) return;
       if (changed || trail.size === 0) {
@@ -335,6 +635,7 @@ export function createTrail(ctx) {
           renderPanel({ preserveScroll: true });
         }
       }
+      renderStrip();
     },
 
     afterRender({ hood } = {}) {
@@ -345,13 +646,19 @@ export function createTrail(ctx) {
           renderPanel({ preserveScroll: true, preserveFocus: true });
         }
       }
+      renderStrip();
     },
 
     onClose() {
+      clearStripDrag();
       close({ restoreFocus: false });
     },
 
     onEscape() {
+      if (stripDrag) {
+        clearStripDrag();
+        return true;
+      }
       if (!isPanelOpen()) return false;
       close({ restoreFocus: true });
       return true;

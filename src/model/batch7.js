@@ -164,50 +164,109 @@ export function linkableUid(uid) {
   return !/[()[\]\r\n\s]/.test(clean);
 }
 
-export function planAttributeWrite({ attribute, title, targetUid, existing } = {}) {
+export function planAttributeWrite({
+  attribute,
+  title,
+  targetUid,
+  form = "ref",
+  replaceSingle = false,
+  hasMultipleValues = false,
+  existing,
+} = {}) {
   const attrName = typeof attribute === "string" ? attribute.trim() : "";
   if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused("attribute");
   if (isReadOnlyAttribute(attrName)) return refused("read-only");
-  let ref;
+  const isText = form === "text";
+  let written;
   let target;
   if (typeof targetUid === "string" && targetUid !== "") {
     if (!linkableUid(targetUid)) return refused("title");
     const cleanUid = targetUid.trim();
-    ref = `((${cleanUid}))`;
+    written = `((${cleanUid}))`;
     target = { uid: cleanUid };
+  } else if (isText) {
+    if (!linkableTitle(title)) return refused("title");
+    const cleanText = title.trim();
+    written = cleanText;
+    target = { text: cleanText };
   } else {
     if (!linkableTitle(title)) return refused("title");
-    ref = `[[${title}]]`;
-    target = { title };
+    const cleanTitle = title.trim();
+    written = `[[${cleanTitle}]]`;
+    target = { title: cleanTitle };
   }
-  if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${ref}` }]);
+
+  const matchesText = (rawText) => {
+    const clean = String(rawText ?? "").trim();
+    const want = String(target.text ?? target.title ?? "").trim();
+    return Boolean(want) && clean.toLowerCase() === want.toLowerCase();
+  };
+
+  if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${written}` }]);
   const current = typeof existing.string === "string" ? existing.string : String(existing.string ?? "");
   const parsed = parseAttribute(current);
   if (!parsed || parsed.name.toLowerCase() !== attrName.toLowerCase()) return refused("changed");
   if (isReadOnlyAttribute(parsed.name)) return refused("read-only");
   const shape = tailShape(parsed.tail);
+  const canReplaceSingle = replaceSingle === true && hasMultipleValues !== true;
 
   if (shape.kind === "refs") {
-    if (shape.values.some((token) => tokenMatches(token, target))) return refused("have");
-    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+    const already = isText
+      ? shape.values.some((token) => token.type === "page" && matchesText(token.title))
+      : shape.values.some((token) => tokenMatches(token, target));
+    if (already) return refused("have");
+    if (canReplaceSingle && shape.values.length === 1) {
+      return safeWrite([{ op: "update", uid: existing.uid, string: `${parsed.name}:: ${written}` }]);
+    }
+    if (!isText) {
+      return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${written}` }]);
+    }
+    const createOp = { op: "create", string: `${attrName}:: ${written}` };
+    if (typeof existing.parentUid === "string" && existing.parentUid) createOp.parentUid = existing.parentUid;
+    if (Number.isFinite(existing.order)) createOp.order = existing.order + 1;
+    else if (createOp.parentUid) createOp.order = "last";
+    return safeWrite([createOp]);
   }
 
   if (shape.kind === "bare") {
     const children = Array.isArray(existing.children) ? existing.children : [];
     const valueChildren = children.filter((child) => typeof child?.string === "string" && !parseAttribute(child.string));
     if (valueChildren.length > 0) {
+      let totalChildValues = 0;
       for (const child of valueChildren) {
         const childShape = tailShape(child.string);
-        if (childShape.kind === "refs" && childShape.values.some((token) => tokenMatches(token, target))) {
-          return refused("have");
+        if (childShape.kind === "refs") {
+          totalChildValues += childShape.values.length;
+          const dup = isText
+            ? childShape.values.some((token) => token.type === "page" && matchesText(token.title))
+            : childShape.values.some((token) => tokenMatches(token, target));
+          if (dup) return refused("have");
+        } else {
+          totalChildValues += 1;
+          if (matchesText(child.string)) return refused("have");
         }
       }
-      return safeWrite([{ op: "create", parentUid: existing.uid, order: "last", string: ref }]);
+      if (canReplaceSingle && valueChildren.length === 1 && totalChildValues === 1) {
+        return safeWrite([{
+          op: "update",
+          uid: valueChildren[0].uid,
+          string: written,
+          previousString: valueChildren[0].string,
+        }]);
+      }
+      return safeWrite([{ op: "create", parentUid: existing.uid, order: "last", string: written }]);
     }
-    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${written}` }]);
   }
 
-  const createOp = { op: "create", string: `${attrName}:: ${ref}` };
+  // shape.kind === "text"
+  if (replaceSingle === true || isText) {
+    if (matchesText(parsed.tail)) return refused("have");
+  }
+  if (canReplaceSingle) {
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${parsed.name}:: ${written}` }]);
+  }
+  const createOp = { op: "create", string: `${attrName}:: ${written}` };
   if (typeof existing.parentUid === "string" && existing.parentUid) createOp.parentUid = existing.parentUid;
   if (Number.isFinite(existing.order)) createOp.order = existing.order + 1;
   else if (createOp.parentUid) createOp.order = "last";

@@ -68,10 +68,23 @@ export const EXAMPLE_LENSES = Object.freeze([
   }),
 ]);
 
-const VALID_ID = /^[a-z0-9-]+$/;
-const SCOPES = new Set(["node", "relationship"]);
-const EFFECTS = new Set(["show", "hide", "style"]);
-const DIRECT_FIELDS = new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
+export const LENS_SCHEMA = Object.freeze({
+  idPattern: "^[a-z0-9-]+$",
+  scopes: Object.freeze(["node", "relationship"]),
+  effects: Object.freeze(["show", "hide", "style"]),
+  nodeFields: Object.freeze(["title", "kind", "group", "type", "attr:<AttributeName>"]),
+  relationshipFields: Object.freeze(["role", "zone", "style", "label"]),
+  directFields: Object.freeze(["title", "kind", "group", "type", "role", "zone", "style", "label"]),
+  operators: Object.freeze(OPERATORS.map((item) => item.op)),
+  noValueOperators: Object.freeze(OPERATORS.filter((item) => !item.needsValue).map((item) => item.op)),
+  matchModes: Object.freeze(["all", "any"]),
+  styleKeys: Object.freeze(["fill", "border", "text"]),
+});
+
+const VALID_ID = new RegExp(LENS_SCHEMA.idPattern);
+const SCOPES = new Set(LENS_SCHEMA.scopes);
+const EFFECTS = new Set(LENS_SCHEMA.effects);
+const DIRECT_FIELDS = new Set(LENS_SCHEMA.directFields);
 const OPERATOR_BY_OP = new Map(OPERATORS.map((item) => [item.op, item]));
 const COLOR_CHARS = /^[A-Za-z0-9#(),.% ]+$/;
 const HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
@@ -190,7 +203,7 @@ export function validateLens(raw) {
   if (raw.style !== undefined && !isPlainObject(raw.style)) {
     errors.push("Style must be an object.");
   } else if (raw.style) {
-    for (const key of ["fill", "border", "text"]) {
+    for (const key of LENS_SCHEMA.styleKeys) {
       const rawColor = raw.style[key];
       if (rawColor === undefined || rawColor === "") continue;
       if (typeof rawColor !== "string") {

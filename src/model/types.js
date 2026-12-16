@@ -67,6 +67,172 @@ export const DEFAULT_TYPE_STYLES = Object.freeze({
 
 export const DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
 
+export const BUILTIN_TYPES = Object.freeze([
+  Object.freeze({ id: "daily", label: "Daily note", icon: "calendar" }),
+  Object.freeze({ id: "week", label: "Week", icon: "timeline-events" }),
+  Object.freeze({ id: "month", label: "Month", icon: "timeline-events" }),
+  Object.freeze({ id: "year", label: "Year", icon: "timeline-events" }),
+  Object.freeze({ id: "block", label: "Block", icon: "paragraph" }),
+  Object.freeze({ id: "drawing", label: "Drawing", icon: "draw" }),
+  Object.freeze({ id: "board", label: "Board", icon: "grid-view" }),
+]);
+
+const FORBIDDEN_STYLE_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+export function cleanTypeName(name) {
+  if (typeof name !== "string") return "";
+  const clean = name.trim();
+  if (!clean || clean.includes("::") || /[[\]\r\n]/.test(clean)) return "";
+  return clean;
+}
+
+export function serializeTypeStyles(styles) {
+  return JSON.stringify(parseTypeStyles(styles));
+}
+
+export function setTypeStyle(raw, typeName, { icon, hue } = {}) {
+  const styles = parseTypeStyles(raw);
+  const key = String(typeName ?? "").trim().toLowerCase();
+  if (!key || FORBIDDEN_STYLE_KEYS.has(key)) return styles;
+
+  const current = styles.types[key] ? { ...styles.types[key] } : {};
+  if (icon !== undefined) {
+    const cleanIcon = typeof icon === "string" ? icon.trim() : "";
+    if (!cleanIcon) delete current.icon;
+    else if (ICON_SET.has(cleanIcon)) current.icon = cleanIcon;
+  }
+  if (hue !== undefined) {
+    const cleanHue = typeof hue === "string" ? hue.trim().toLowerCase() : "";
+    if (!cleanHue) delete current.hue;
+    else if (HUE_SET.has(cleanHue)) current.hue = cleanHue;
+  }
+
+  const nextTypes = { ...styles.types };
+  if (current.icon || current.hue) nextTypes[key] = current;
+  else delete nextTypes[key];
+  return { version: 1, types: nextTypes };
+}
+
+export function summarizeSessionTypes(sessionPageAttrs, typeAttribute = "Type") {
+  const target = String(typeAttribute ?? "Type").trim().toLowerCase();
+  const counts = new Map();
+  let refCount = 0;
+  let textCount = 0;
+
+  if (!target || !sessionPageAttrs) {
+    return { types: [], preferredForm: "ref", refCount: 0, textCount: 0 };
+  }
+
+  const entries = sessionPageAttrs instanceof Map
+    ? sessionPageAttrs.values()
+    : Object.values(sessionPageAttrs);
+
+  for (const attrs of entries) {
+    if (!attrs || typeof attrs !== "object") continue;
+    let entry = attrs[target];
+    if (!entry) {
+      for (const [rawKey, candidate] of Object.entries(attrs)) {
+        if (
+          rawKey.trim().toLowerCase() === target
+          || (typeof candidate?.name === "string" && candidate.name.trim().toLowerCase() === target)
+        ) {
+          entry = candidate;
+          break;
+        }
+      }
+    }
+    const rawValues = Array.isArray(entry?.values) ? entry.values : [];
+    const seenOnPage = new Set();
+    for (const val of rawValues) {
+      if (!val || typeof val !== "object") continue;
+      let name = "";
+      if (typeof val.title === "string" && val.title.trim()) {
+        name = val.title.trim();
+        refCount += 1;
+      } else if (typeof val.text === "string" && val.text.trim()) {
+        name = val.text.trim();
+        if (!val.uid) textCount += 1;
+      }
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenOnPage.has(key)) continue;
+      seenOnPage.add(key);
+      const prev = counts.get(key);
+      if (prev) prev.uses += 1;
+      else counts.set(key, { name, uses: 1 });
+    }
+  }
+
+  const types = [...counts.values()].sort(
+    (a, b) => b.uses - a.uses || a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+  );
+  const preferredForm = textCount > refCount ? "text" : "ref";
+  return { types, preferredForm, refCount, textCount };
+}
+
+export function mergeTypeRows({ sessionTypes = [], scannedTypes = null, savedStyles = DEFAULT_TYPE_STYLES } = {}) {
+  const styles = parseTypeStyles(savedStyles);
+  const byKey = new Map();
+
+  const source = Array.isArray(scannedTypes) ? scannedTypes : sessionTypes;
+  const scanned = Array.isArray(scannedTypes);
+
+  const upsert = (rawName, uses, fromScan) => {
+    const name = String(rawName ?? "").trim();
+    const key = name.toLowerCase();
+    if (!key) return;
+    const prev = byKey.get(key);
+    if (prev) {
+      if (fromScan) prev.uses = uses;
+      else if (!prev.fromScan) prev.uses = Math.max(prev.uses ?? 0, uses ?? 0);
+      return;
+    }
+    byKey.set(key, { name, key, uses, fromScan });
+  };
+
+  for (const row of Array.isArray(source) ? source : []) {
+    if (!row || typeof row.name !== "string") continue;
+    const uses = Number.isFinite(row.uses) ? Math.max(0, Math.floor(row.uses)) : 0;
+    upsert(row.name, uses, scanned);
+  }
+  if (scanned) {
+    for (const row of Array.isArray(sessionTypes) ? sessionTypes : []) {
+      if (!row || typeof row.name !== "string") continue;
+      const key = row.name.trim().toLowerCase();
+      if (key && !byKey.has(key)) {
+        upsert(row.name, Number.isFinite(row.uses) ? Math.max(0, Math.floor(row.uses)) : 0, false);
+      }
+    }
+  }
+  for (const key of Object.keys(styles.types)) {
+    if (!byKey.has(key)) {
+      byKey.set(key, { name: key.charAt(0).toUpperCase() + key.slice(1), key, uses: scanned ? 0 : null, fromScan: false });
+    }
+  }
+
+  const rows = [...byKey.values()].map((item) => {
+    const custom = styles.types[item.key] ?? {};
+    return {
+      name: item.name,
+      key: item.key,
+      uses: item.uses,
+      icon: custom.icon ?? "",
+      hue: custom.hue ?? "",
+      effectiveIcon: custom.icon || "document",
+      effectiveHue: custom.hue || hashHue(item.name),
+      hasCustomStyle: Boolean(custom.icon || custom.hue),
+    };
+  });
+
+  rows.sort((a, b) => {
+    const ua = a.uses ?? -1;
+    const ub = b.uses ?? -1;
+    if (ua !== ub) return ub - ua;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+  return rows;
+}
+
 const MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
 const DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
 const DAILY_UID_RE = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;

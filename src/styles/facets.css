@@ -405,3 +405,82 @@
   border-color: var(--compass-accent);
   font-weight: 600;
 }
+
+.compass-root .compass-facets-prompt-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-bottom: 8px;
+}
+
+.compass-root .compass-facets-prompt-actions button {
+  flex: 1 1 auto;
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
+.compass-root .compass-facets-editor-wrap,
+.compass-root .compass-facets-paste-panel {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+}
+
+.compass-root .compass-facets-editor-wrap[hidden],
+.compass-root .compass-facets-paste-panel[hidden] {
+  display: none;
+}
+
+.compass-root .compass-facets-paste-note,
+.compass-root .compass-facets-paste-hint {
+  margin: 0 0 8px;
+  font-size: 12px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-facets-paste-input {
+  flex: none;
+  min-height: 100px;
+  margin-bottom: 10px;
+}
+
+.compass-root .compass-facets-paste-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+}
+
+.compass-root .compass-facets-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+}
+
+.compass-root .compass-facets-preview-card.is-invalid {
+  border-color: var(--compass-error-accent);
+}
+
+.compass-root .compass-facets-preview-name {
+  font-size: 13px;
+  font-weight: 600;
+}
+
+.compass-root .compass-facets-preview-line {
+  font-size: 12px;
+  color: var(--compass-muted);
+  line-height: 1.35;
+}
+
+.compass-root .compass-facets-preview-clash {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--compass-hue-amber);
+}

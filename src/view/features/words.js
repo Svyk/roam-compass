@@ -1,5 +1,16 @@
 import { isReadOnlyAttribute } from "../../model/neighborhood.js";
 import {
+  BUILTIN_TYPES,
+  TYPE_HUES,
+  TYPE_ICONS,
+  cleanTypeName,
+  mergeTypeRows,
+  parseTypeStyles,
+  serializeTypeStyles,
+  setTypeStyle,
+  summarizeSessionTypes,
+} from "../../model/types.js";
+import {
   DESCRIPTION_MAX,
   ROLE_SIDES,
   SIDE_LABELS,
@@ -88,6 +99,8 @@ export function createWords(ctx) {
       close() {},
       isOpen: () => false,
       describe: () => null,
+      knownWords: () => [],
+      knownTypes: () => [],
       commands: () => [],
     };
   }
@@ -99,6 +112,11 @@ export function createWords(ctx) {
   let scannedAt = null;
   let scanning = false;
   let scanController = null;
+  let cachedTypeUsage = null;
+  let typeUsageAttr = "";
+  let typeScannedAt = null;
+  let typeScanning = false;
+  let typeScanController = null;
   let savingCount = 0;
   let highlightedWord = null;
   let expandedWordKey = null;
@@ -110,6 +128,19 @@ export function createWords(ctx) {
   let assignUid = null;
   let assignWords = [];
 
+  let iconPopOpen = false;
+  let iconPopType = "";
+  let iconPopOpener = null;
+
+  let setTypeOpen = false;
+  let setTypeUid = null;
+  let setTypeQuery = "";
+  let setTypeActive = 0;
+  let setTypeBusy = false;
+
+  let toastTimer = null;
+  let pendingUndo = null;
+
   // ---- Main Relation words panel ----
   const panel = ctx.el("div", "compass-words-panel compass-panel");
   panel.hidden = true;
@@ -119,9 +150,21 @@ export function createWords(ctx) {
   const head = ctx.el("div", "compass-words-head");
   const titleWrap = ctx.el("div", "compass-words-head-left");
   const titleEl = ctx.el("h2", "compass-words-title compass-panel-title", "Relation words");
+  const tabBar = ctx.el("div", "compass-words-tabs");
+  tabBar.setAttribute("role", "tablist");
+  tabBar.setAttribute("aria-label", "Relation words sections");
+  const wordsTabBtn = ctx.button("compass-words-tab", "Words");
+  wordsTabBtn.dataset.tab = "words";
+  wordsTabBtn.setAttribute("role", "tab");
+  wordsTabBtn.setAttribute("aria-selected", "true");
+  const typesTabBtn = ctx.button("compass-words-tab", "Types");
+  typesTabBtn.dataset.tab = "types";
+  typesTabBtn.setAttribute("role", "tab");
+  typesTabBtn.setAttribute("aria-selected", "false");
+  tabBar.append(wordsTabBtn, typesTabBtn);
   const scanStatusEl = ctx.el("span", "compass-words-scan-status", "Not scanned");
   scanStatusEl.setAttribute("aria-live", "polite");
-  titleWrap.append(titleEl, scanStatusEl);
+  titleWrap.append(titleEl, tabBar, scanStatusEl);
 
   const headActions = ctx.el("div", "compass-words-head-actions compass-panel-actions");
   const scanBtn = ctx.button("compass-words-scan compass-btn-primary", "Scan graph", "Scan graph for attribute usage");
@@ -195,8 +238,75 @@ export function createWords(ctx) {
   emptyEl.hidden = true;
   tableWrap.append(table, emptyEl);
 
-  panel.append(head, controls, addRow, tableWrap);
+  const typesTableWrap = ctx.el("div", "compass-words-table-wrap compass-types-table-wrap");
+  typesTableWrap.hidden = true;
+  const typesTable = ctx.el("table", "compass-words-table compass-types-table");
+  typesTable.setAttribute("aria-label", "Page types table");
+  const typesThead = ctx.el("thead");
+  const typesHeadRow = ctx.el("tr");
+  for (const [cls, label] of [
+    ["compass-types-col-name", "Type"],
+    ["compass-types-col-uses", "Uses"],
+    ["compass-types-col-icon", "Icon"],
+    ["compass-types-col-color", "Color"],
+  ]) {
+    const th = ctx.el("th", cls, label);
+    th.scope = "col";
+    typesHeadRow.append(th);
+  }
+  typesThead.append(typesHeadRow);
+  const typesTbody = ctx.el("tbody", "compass-types-tbody");
+  typesTable.append(typesThead, typesTbody);
+  const typesEmptyEl = ctx.el("p", "compass-words-empty", "No matching types.");
+  typesEmptyEl.hidden = true;
+  typesTableWrap.append(typesTable, typesEmptyEl);
+
+  panel.append(head, controls, addRow, tableWrap, typesTableWrap);
   ctx.lifecycle.node(panel, ctx.dom.root);
+
+  // ---- Icon picker popover for Types tab ----
+  const iconPop = ctx.el("div", "compass-types-icon-pop compass-panel");
+  iconPop.hidden = true;
+  iconPop.setAttribute("role", "dialog");
+  iconPop.setAttribute("aria-label", "Choose type icon");
+  const iconPopHead = ctx.el("div", "compass-types-icon-pop-head");
+  const iconPopTitle = ctx.el("span", "compass-types-icon-pop-title compass-panel-title", "Icon");
+  const iconPopDefaultBtn = ctx.button("compass-types-icon-default", "Default", "Reset icon to default");
+  iconPopHead.append(iconPopTitle, iconPopDefaultBtn);
+  const iconGrid = ctx.el("div", "compass-types-icon-grid");
+  iconPop.append(iconPopHead, iconGrid);
+  ctx.lifecycle.node(iconPop, ctx.dom.root);
+
+  // ---- Inline Set type popover (from nodeMenu) ----
+  const setTypePop = ctx.el("div", "compass-set-type-pop compass-panel");
+  setTypePop.hidden = true;
+  setTypePop.setAttribute("role", "dialog");
+  setTypePop.setAttribute("aria-label", "Set type");
+  const setTypeHead = ctx.el("div", "compass-words-assign-head");
+  const setTypeTitle = ctx.el("span", "compass-words-assign-title compass-panel-title", "Set type");
+  const setTypeCloseBtn = ctx.button("compass-words-assign-close", "×", "Close set type");
+  setTypeHead.append(setTypeTitle, setTypeCloseBtn);
+  const setTypeInput = ctx.el("input", "compass-set-type-input");
+  setTypeInput.type = "search";
+  setTypeInput.autocomplete = "off";
+  setTypeInput.placeholder = "Filter or enter a new type";
+  setTypeInput.setAttribute("aria-label", "Filter or enter a new type");
+  const setTypeError = ctx.el("div", "compass-set-type-error");
+  setTypeError.hidden = true;
+  const setTypeList = ctx.el("div", "compass-set-type-list");
+  setTypeList.setAttribute("role", "listbox");
+  setTypePop.append(setTypeHead, setTypeInput, setTypeError, setTypeList);
+  ctx.lifecycle.node(setTypePop, ctx.dom.root);
+
+  // ---- Toast with Undo ----
+  const toastEl = ctx.el("div", "compass-toast compass-panel");
+  toastEl.hidden = true;
+  toastEl.setAttribute("role", "status");
+  const toastTextEl = ctx.el("span", "compass-toast-text");
+  const toastUndoBtn = ctx.button("compass-toast-undo", "Undo", "Undo last type change");
+  const toastCloseBtn = ctx.button("compass-toast-close", "×", "Dismiss");
+  toastEl.append(toastTextEl, toastUndoBtn, toastCloseBtn);
+  ctx.lifecycle.node(toastEl, ctx.dom.root);
 
   // ---- Inline assign popover (from nodeMenu / Why is this here?) ----
   const assignPop = ctx.el("div", "compass-words-assign-pop compass-panel");
@@ -251,10 +361,57 @@ export function createWords(ctx) {
     });
   }
 
+  function currentTypeAttr() {
+    return ctx?.state?.settings?.typeAttribute || "Type";
+  }
+
+  function currentTypeStyles() {
+    const api = ctx?.extensionAPI?.settings;
+    if (typeof api?.get === "function") {
+      const raw = api.get(SETTING_IDS.typeStyles);
+      if (raw != null) return parseTypeStyles(raw);
+    }
+    return parseTypeStyles(ctx?.state?.settings?.typeStyles);
+  }
+
+  function sessionTypeSummary() {
+    return summarizeSessionTypes(ctx?.sessionAttrs?.(), currentTypeAttr());
+  }
+
+  function allTypeRecords() {
+    const attr = currentTypeAttr();
+    const scanned = cachedTypeUsage && typeUsageAttr === attr.toLowerCase() ? cachedTypeUsage : null;
+    return mergeTypeRows({
+      sessionTypes: sessionTypeSummary().types,
+      scannedTypes: scanned,
+      savedStyles: currentTypeStyles(),
+    });
+  }
+
   function updateScanControls() {
+    if (activeTab === "types") {
+      const attrLower = currentTypeAttr().toLowerCase();
+      const validCache = cachedTypeUsage && typeUsageAttr === attrLower;
+      scanBtn.disabled = typeScanning;
+      scanBtn.hidden = typeScanning;
+      cancelScanBtn.hidden = !typeScanning;
+      scanBtn.title = "Scan graph for type usage";
+      scanBtn.setAttribute("aria-label", "Scan graph for type usage");
+      if (typeScanning) {
+        scanStatusEl.textContent = "Scanning…";
+      } else if (validCache && typeScannedAt) {
+        const n = cachedTypeUsage.length;
+        scanStatusEl.textContent = `Scanned ${formatTime24(typeScannedAt)}, ${n} ${n === 1 ? "type" : "types"}`;
+      } else {
+        scanStatusEl.textContent = "Not scanned";
+      }
+      return;
+    }
     scanBtn.disabled = scanning;
     scanBtn.hidden = scanning;
     cancelScanBtn.hidden = !scanning;
+    scanBtn.title = "Scan graph for attribute usage";
+    scanBtn.setAttribute("aria-label", "Scan graph for attribute usage");
     if (scanning) {
       scanStatusEl.textContent = "Scanning…";
     } else if (cachedUsage && scannedAt) {
@@ -595,6 +752,60 @@ export function createWords(ctx) {
     await assignWord(name, side, { announce: true, restoreFocusRowKey: keyOf(name), restoreChipSide: side });
   }
 
+  function makeAbortController() {
+    if (typeof globalThis.AbortController === "function") return new globalThis.AbortController();
+    return {
+      aborted: false,
+      signal: {
+        aborted: false,
+        _listeners: [],
+        addEventListener(type, fn) { if (type === "abort") this._listeners.push(fn); },
+        removeEventListener(type, fn) { this._listeners = this._listeners.filter((item) => item !== fn); },
+      },
+      abort() {
+        this.aborted = true;
+        this.signal.aborted = true;
+        for (const fn of this.signal._listeners.splice(0)) fn();
+      },
+    };
+  }
+
+  function cancelTypeScan() {
+    if (typeScanController) {
+      typeScanController.abort();
+      typeScanController = null;
+    }
+    typeScanning = false;
+    updateScanControls();
+  }
+
+  async function startTypeScan() {
+    if (typeScanning) return;
+    if (typeof ctx.host?.typeUsage !== "function") return;
+    const attr = currentTypeAttr();
+    typeScanning = true;
+    const controller = makeAbortController();
+    typeScanController = controller;
+    updateScanControls();
+    try {
+      const rows = await ctx.host.typeUsage(attr, { signal: controller.signal });
+      if (typeScanController !== controller || controller.signal.aborted) return;
+      cachedTypeUsage = Array.isArray(rows) ? rows : [];
+      typeUsageAttr = attr.toLowerCase();
+      typeScannedAt = new Date();
+    } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) return;
+      console.error("[compass] scan types", error);
+    } finally {
+      if (typeScanController === controller) {
+        typeScanController = null;
+        typeScanning = false;
+        updateScanControls();
+        if (panelOpen && activeTab === "types") renderTypesTable();
+      }
+    }
+  }
+
   function cancelScan() {
     if (scanController) {
       scanController.abort();
@@ -605,25 +816,14 @@ export function createWords(ctx) {
   }
 
   async function startScan() {
+    if (activeTab === "types") {
+      await startTypeScan();
+      return;
+    }
     if (scanning) return;
     if (typeof ctx.host?.attributeUsage !== "function") return;
     scanning = true;
-    const controller = typeof globalThis.AbortController === "function"
-      ? new globalThis.AbortController()
-      : {
-          aborted: false,
-          signal: {
-            aborted: false,
-            _listeners: [],
-            addEventListener(type, fn) { if (type === "abort") this._listeners.push(fn); },
-            removeEventListener(type, fn) { this._listeners = this._listeners.filter((item) => item !== fn); },
-          },
-          abort() {
-            this.aborted = true;
-            this.signal.aborted = true;
-            for (const fn of this.signal._listeners.splice(0)) fn();
-          },
-        };
+    const controller = makeAbortController();
     scanController = controller;
     updateScanControls();
     try {
@@ -644,16 +844,208 @@ export function createWords(ctx) {
     }
   }
 
+  // ---- Types tab rendering & style updates ----
+  function closeIconPopover({ restoreFocus = false } = {}) {
+    if (!iconPopOpen && iconPop.hidden) return;
+    iconPopOpen = false;
+    iconPopType = "";
+    const opener = iconPopOpener;
+    iconPopOpener = null;
+    iconPop.hidden = true;
+    iconGrid.replaceChildren();
+    if (restoreFocus) opener?.focus?.({ preventScroll: true });
+  }
+
+  async function saveTypeStylePatch(typeName, patch) {
+    const nextStyles = setTypeStyle(currentTypeStyles(), typeName, patch);
+    const json = serializeTypeStyles(nextStyles);
+    savingCount += 1;
+    try {
+      await ctx.saveSetting(SETTING_IDS.typeStyles, json);
+    } finally {
+      savingCount -= 1;
+    }
+    ctx.load?.();
+    if (panelOpen && activeTab === "types") renderTypesTable();
+  }
+
+  function openIconPopover(row, anchorBtn) {
+    if (iconPopOpen && iconPopType === row.name) {
+      closeIconPopover({ restoreFocus: true });
+      return;
+    }
+    iconPopOpen = true;
+    iconPopType = row.name;
+    iconPopOpener = anchorBtn;
+    iconPopTitle.textContent = `Icon · ${row.name}`;
+    iconPopDefaultBtn.setAttribute("aria-pressed", !row.icon ? "true" : "false");
+    iconPopDefaultBtn.classList.toggle("compass-words-color-active", !row.icon);
+    iconGrid.replaceChildren();
+    for (const iconName of TYPE_ICONS) {
+      const active = row.icon === iconName;
+      const btn = typeof ctx.iconButton === "function"
+        ? ctx.iconButton(`compass-types-icon-choice${active ? " compass-types-icon-choice-active" : ""}`, iconName, iconName)
+        : ctx.button(`compass-types-icon-choice${active ? " compass-types-icon-choice-active" : ""}`, "", iconName);
+      btn.dataset.icon = iconName;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.addEventListener("click", ctx.guard(async () => {
+        const targetName = iconPopType;
+        closeIconPopover();
+        await saveTypeStylePatch(targetName, { icon: iconName });
+      }));
+      iconGrid.append(btn);
+    }
+    const rect = anchorBtn.getBoundingClientRect();
+    ctx.placeFloating(iconPop, rect.left || 80, rect.bottom || 120);
+    const activeChoice = iconGrid.querySelector(".compass-types-icon-choice-active")
+      ?? iconGrid.querySelector(".compass-types-icon-choice");
+    activeChoice?.focus?.({ preventScroll: true });
+  }
+
+  function renderTypesTable() {
+    if (!panelOpen) return;
+    updateScanControls();
+    const q = searchQuery.trim().toLowerCase();
+    const builtins = BUILTIN_TYPES.filter((item) => !q || item.label.toLowerCase().includes(q) || item.id.includes(q));
+    const userRows = allTypeRecords().filter((row) => !q || row.name.toLowerCase().includes(q));
+
+    typesTbody.replaceChildren();
+    const totalShown = builtins.length + userRows.length;
+    typesEmptyEl.hidden = totalShown > 0;
+    typesTable.hidden = totalShown === 0;
+
+    for (const item of builtins) {
+      const tr = ctx.el("tr", "compass-types-row compass-types-row-builtin");
+      tr.dataset.builtinType = item.id;
+
+      const tdName = ctx.el("td", "compass-types-col-name");
+      const nameWrap = ctx.el("span", "compass-types-name-wrap");
+      const previewIcon = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(item.icon, "compass-type-icon")
+        : ctx.el("span", `bp3-icon bp3-icon-${item.icon} compass-type-icon`);
+      const labelSpan = ctx.el("span", "compass-types-name", item.label);
+      const badge = ctx.el("span", "compass-types-builtin-badge", "Built-in");
+      nameWrap.append(previewIcon, labelSpan, badge);
+      tdName.append(nameWrap);
+
+      const tdUses = ctx.el("td", "compass-types-col-uses", "—");
+
+      const tdIcon = ctx.el("td", "compass-types-col-icon");
+      const roIcon = ctx.el("span", "compass-types-readonly-val");
+      const iconPreview = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(item.icon, "compass-type-icon")
+        : ctx.el("span", `bp3-icon bp3-icon-${item.icon} compass-type-icon`);
+      roIcon.append(iconPreview, ctx.el("span", "", item.icon));
+      tdIcon.append(roIcon);
+
+      const tdColor = ctx.el("td", "compass-types-col-color");
+      tdColor.append(ctx.el("span", "compass-types-readonly-val", "Default"));
+
+      tr.append(tdName, tdUses, tdIcon, tdColor);
+      typesTbody.append(tr);
+    }
+
+    for (const row of userRows) {
+      const tr = ctx.el("tr", "compass-types-row");
+      tr.dataset.type = row.name;
+      tr.dataset.typeKey = row.key;
+
+      const tdName = ctx.el("td", "compass-types-col-name");
+      const nameWrap = ctx.el("span", "compass-types-name-wrap");
+      const previewIcon = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon")
+        : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(previewIcon, row.effectiveHue);
+      const labelSpan = ctx.el("span", "compass-types-name", row.name);
+      labelSpan.title = row.name;
+      nameWrap.append(previewIcon, labelSpan);
+      tdName.append(nameWrap);
+
+      const tdUses = ctx.el("td", "compass-types-col-uses", row.uses == null ? "—" : String(row.uses));
+
+      const tdIcon = ctx.el("td", "compass-types-col-icon");
+      const iconBtn = ctx.button("compass-types-icon-btn", "", `Choose icon for ${row.name}`);
+      iconBtn.dataset.type = row.name;
+      const btnIcon = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon")
+        : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(btnIcon, row.effectiveHue);
+      iconBtn.append(btnIcon, ctx.el("span", "compass-types-icon-label", row.icon || "Default"));
+      iconBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openIconPopover(row, iconBtn);
+      });
+      tdIcon.append(iconBtn);
+
+      const tdColor = ctx.el("td", "compass-types-col-color");
+      const swatches = ctx.el("div", "compass-words-color-swatches compass-types-swatches");
+      swatches.setAttribute("role", "group");
+      swatches.setAttribute("aria-label", `Color for ${row.name}`);
+
+      const defaultBtn = ctx.button(
+        `compass-words-color-default${!row.hue ? " compass-words-color-active" : ""}`,
+        "Default",
+        `Default color for ${row.name}`,
+      );
+      defaultBtn.dataset.hue = "";
+      defaultBtn.setAttribute("aria-pressed", !row.hue ? "true" : "false");
+      defaultBtn.addEventListener("click", ctx.guard(() => saveTypeStylePatch(row.name, { hue: "" })));
+      swatches.append(defaultBtn);
+
+      for (const hue of TYPE_HUES) {
+        const active = row.hue === hue;
+        const swatch = ctx.button(
+          `compass-words-swatch${active ? " compass-words-swatch-active" : ""}`,
+          "",
+          `Set ${row.name} color to ${hue}`,
+        );
+        swatch.dataset.color = hue;
+        swatch.dataset.hue = hue;
+        swatch.title = hue;
+        swatch.setAttribute("aria-pressed", active ? "true" : "false");
+        swatch.addEventListener("click", ctx.guard(() => saveTypeStylePatch(row.name, { hue })));
+        swatches.append(swatch);
+      }
+      tdColor.append(swatches);
+
+      tr.append(tdName, tdUses, tdIcon, tdColor);
+      typesTbody.append(tr);
+    }
+  }
+
+  function syncActiveTab() {
+    const isTypes = activeTab === "types";
+    panel.dataset.tab = activeTab;
+    wordsTabBtn.setAttribute("aria-selected", isTypes ? "false" : "true");
+    typesTabBtn.setAttribute("aria-selected", isTypes ? "true" : "false");
+    wordsTabBtn.classList.toggle("compass-words-tab-active", !isTypes);
+    typesTabBtn.classList.toggle("compass-words-tab-active", isTypes);
+    filtersWrap.hidden = isTypes;
+    addToggleBtn.hidden = isTypes;
+    if (isTypes) closeAddRow();
+    tableWrap.hidden = isTypes;
+    typesTableWrap.hidden = !isTypes;
+    searchInput.placeholder = isTypes ? "Filter types (/)" : "Filter words (/)";
+    searchInput.setAttribute("aria-label", isTypes ? "Search page types" : "Search relation words");
+    closeIconPopover();
+    updateScanControls();
+    if (isTypes) renderTypesTable();
+    else renderTable();
+  }
+
   function open({ word, tab } = {}) {
     closeAssignPopover();
+    closeSetTypePopover();
+    closeIconPopover();
     ctx.hideFloating?.();
-    activeTab = typeof tab === "string" && tab ? tab : "words";
+    activeTab = tab === "types" ? "types" : "words";
     panel.dataset.tab = activeTab;
     panelOpen = true;
     panel.hidden = false;
     expandedWordKey = null;
 
     if (typeof word === "string" && word.trim()) {
+      activeTab = "words";
       const target = word.trim();
       highlightedWord = target;
       filterMode = "all";
@@ -667,9 +1059,9 @@ export function createWords(ctx) {
       highlightedWord = null;
     }
 
-    renderTable();
+    syncActiveTab();
 
-    if (highlightedWord) {
+    if (activeTab === "words" && highlightedWord) {
       const targetRow = [...tbody.querySelectorAll("tr.compass-words-row")]
         .find((tr) => tr.dataset.wordKey === keyOf(highlightedWord));
       targetRow?.scrollIntoView?.({ block: "nearest" });
@@ -678,12 +1070,14 @@ export function createWords(ctx) {
       if (chip) chip.focus?.({ preventScroll: true });
       else searchInput.focus?.({ preventScroll: true });
     } else {
-      tableWrap.scrollTop = 0;
+      if (activeTab === "types") typesTableWrap.scrollTop = 0;
+      else tableWrap.scrollTop = 0;
       searchInput.focus?.({ preventScroll: true });
     }
   }
 
   function close() {
+    closeIconPopover();
     if (!panelOpen && panel.hidden) return;
     panelOpen = false;
     panel.hidden = true;
@@ -812,6 +1206,243 @@ export function createWords(ctx) {
     assignPop.querySelector(".compass-words-chip")?.focus?.({ preventScroll: true });
   }
 
+  // ---- Toast with Undo ----
+  function hideToast() {
+    if (toastTimer != null && typeof ctx.cancel === "function") {
+      toastTimer = ctx.cancel(toastTimer);
+    } else {
+      toastTimer = null;
+    }
+    pendingUndo = null;
+    toastEl.hidden = true;
+    toastTextEl.textContent = "";
+    toastUndoBtn.hidden = true;
+    toastUndoBtn.disabled = false;
+  }
+
+  function showToast(message, undo = null) {
+    hideToast();
+    toastTextEl.textContent = message;
+    pendingUndo = undo;
+    toastUndoBtn.hidden = !undo;
+    toastEl.hidden = false;
+    if (typeof ctx.later === "function") {
+      toastTimer = ctx.later(() => hideToast(), 8000);
+    }
+  }
+
+  async function runUndo() {
+    const undo = pendingUndo;
+    if (!undo || typeof ctx.host?.undoAttributeWrite !== "function") return;
+    toastUndoBtn.disabled = true;
+    let res;
+    try {
+      res = await ctx.host.undoAttributeWrite(undo);
+    } catch (error) {
+      console.error("[compass] undo type", error);
+      res = { ok: false, reason: "failed" };
+    }
+    if (res?.ok) {
+      hideToast();
+      ctx.setStatus?.("Undid type change.");
+      ctx.load?.();
+      return;
+    }
+    pendingUndo = null;
+    toastUndoBtn.hidden = true;
+    const msg = res?.reason === "changed"
+      ? "That block changed in Roam. Could not undo."
+      : "Could not undo the type change.";
+    toastTextEl.textContent = msg;
+    ctx.setStatus?.(msg);
+  }
+
+  // ---- Set type… popover (page nodes only) ----
+  function isPageTarget(uid, node) {
+    if (!uid) return false;
+    if (node) {
+      return node.kind === "page" && node.style !== "board" && node.style !== "card";
+    }
+    const center = ctx.state?.hood?.center;
+    return Boolean(center && center.uid === uid && center.kind === "page");
+  }
+
+  function closeSetTypePopover() {
+    setTypeOpen = false;
+    setTypeUid = null;
+    setTypeQuery = "";
+    setTypeActive = 0;
+    setTypeBusy = false;
+    setTypePop.hidden = true;
+    setTypeInput.value = "";
+    setTypeError.hidden = true;
+    setTypeError.textContent = "";
+    setTypeList.replaceChildren();
+  }
+
+  function setTypeCandidates() {
+    const q = setTypeQuery.trim().toLowerCase();
+    const rows = allTypeRecords();
+    const filtered = q ? rows.filter((row) => row.name.toLowerCase().includes(q)) : rows;
+    const exactMatch = q ? rows.some((row) => row.key === q) : false;
+    return { filtered, exactMatch, typed: setTypeQuery.trim() };
+  }
+
+  function markSetTypeActive() {
+    const items = [...setTypeList.querySelectorAll(".compass-set-type-item")];
+    if (!items.length) return;
+    setTypeActive = Math.max(0, Math.min(items.length - 1, setTypeActive));
+    items.forEach((btn, idx) => btn.classList.toggle("compass-set-type-item-active", idx === setTypeActive));
+    items[setTypeActive]?.scrollIntoView?.({ block: "nearest" });
+  }
+
+  async function applySetType(typeName) {
+    if (setTypeBusy || !setTypeUid) return;
+    const clean = cleanTypeName(typeName);
+    if (!clean) {
+      setTypeError.textContent = "Enter a type name without :: or brackets.";
+      setTypeError.hidden = false;
+      setTypeInput.focus?.({ preventScroll: true });
+      return;
+    }
+    const attr = currentTypeAttr();
+    const form = sessionTypeSummary().preferredForm;
+    setTypeBusy = true;
+    setTypeError.hidden = true;
+    let res;
+    try {
+      res = await ctx.host.writeAttribute({
+        centerUid: setTypeUid,
+        attribute: attr,
+        title: clean,
+        form,
+        replaceSingle: true,
+      });
+    } catch (error) {
+      console.error("[compass] set type", error);
+      res = { ok: false, reason: "failed" };
+    } finally {
+      setTypeBusy = false;
+    }
+
+    if (res?.ok) {
+      closeSetTypePopover();
+      const message = res.action === "added"
+        ? `Added. This page now has ${res.count} types.`
+        : `Set type to ${clean}.`;
+      ctx.setStatus?.(message);
+      showToast(message, res.undo ?? null);
+      ctx.load?.();
+      return;
+    }
+
+    const reasonMessages = {
+      have: `This page already has type ${clean}.`,
+      changed: "That block changed in Roam. Compass reloaded it; try again.",
+      "read-only": "That type attribute is read-only and cannot be edited.",
+      unverified: "The block was saved, but the type did not read back as expected.",
+      missing: "Could not find that page in Roam.",
+      locked: "Another Roam tab is writing this block.",
+    };
+    const errMsg = reasonMessages[res?.reason] ?? "Could not set the type.";
+    setTypeError.textContent = errMsg;
+    setTypeError.hidden = false;
+    ctx.setStatus?.(errMsg);
+    if (res?.reason === "changed" || res?.reason === "missing") ctx.load?.();
+  }
+
+  function renderSetTypeList() {
+    setTypeList.replaceChildren();
+    const { filtered, exactMatch, typed } = setTypeCandidates();
+    for (const row of filtered) {
+      const btn = ctx.button("compass-set-type-item");
+      btn.dataset.type = row.name;
+      btn.setAttribute("role", "option");
+      const ic = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon")
+        : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(ic, row.effectiveHue);
+      const nameSpan = ctx.el("span", "compass-set-type-name", row.name);
+      btn.append(ic, nameSpan);
+      if (row.uses != null && row.uses > 0) {
+        btn.append(ctx.el("span", "compass-set-type-uses", String(row.uses)));
+      }
+      btn.addEventListener("click", ctx.guard(() => applySetType(row.name)));
+      setTypeList.append(btn);
+    }
+
+    if (!exactMatch) {
+      const newLabel = typed ? `New type: ${typed}` : "New type";
+      const newBtn = ctx.button("compass-set-type-item compass-set-type-new", "");
+      newBtn.dataset.newType = typed;
+      newBtn.setAttribute("role", "option");
+      const plusIcon = typeof ctx.iconSpan === "function"
+        ? ctx.iconSpan("plus", "compass-type-icon")
+        : ctx.el("span", "bp3-icon bp3-icon-plus compass-type-icon");
+      newBtn.append(plusIcon, ctx.el("span", "compass-set-type-name", newLabel));
+      newBtn.addEventListener("click", ctx.guard(() => {
+        const candidate = setTypeInput.value.trim();
+        if (!candidate) {
+          setTypeError.textContent = "Type a name above, then press Enter.";
+          setTypeError.hidden = false;
+          setTypeInput.focus?.({ preventScroll: true });
+          return;
+        }
+        return applySetType(candidate);
+      }));
+      setTypeList.append(newBtn);
+    }
+
+    setTypeActive = 0;
+    markSetTypeActive();
+  }
+
+  function openSetTypePopover(uid) {
+    if (!uid) return;
+    close();
+    closeAssignPopover();
+    ctx.hideFloating?.();
+    setTypeOpen = true;
+    setTypeUid = uid;
+    setTypeQuery = "";
+    setTypeActive = 0;
+    setTypeInput.value = "";
+    setTypeError.hidden = true;
+    setTypeError.textContent = "";
+    const pageTitle = ctx.titleOf?.(uid) || "";
+    setTypeTitle.textContent = pageTitle ? `Set type · ${pageTitle}` : "Set type";
+    renderSetTypeList();
+
+    const nodeEl = ctx.state?.nodeEls?.get?.(uid);
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    let x = stageRect.left + stageRect.width / 2;
+    let y = stageRect.top + 80;
+    if (nodeEl && typeof nodeEl.getBoundingClientRect === "function") {
+      const r = nodeEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        x = r.left;
+        y = r.bottom;
+      }
+    }
+    ctx.placeFloating(setTypePop, x, y);
+    setTypeInput.focus?.({ preventScroll: true });
+  }
+
+  function knownWords() {
+    return allWordRecords().map((item) => ({
+      name: item.name,
+      side: item.side,
+      partner: item.partner,
+    }));
+  }
+
+  function knownTypes() {
+    return allTypeRecords().map((item) => ({
+      name: item.name,
+      uses: item.uses,
+    }));
+  }
+
   // ---- Panel keyboard & pointer wiring ----
   function focusToggleAt(rowIndex) {
     const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
@@ -842,7 +1473,9 @@ export function createWords(ctx) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (addOpen) {
+      if (iconPopOpen) {
+        closeIconPopover({ restoreFocus: true });
+      } else if (addOpen) {
         closeAddRow({ restoreFocus: true });
       } else {
         close();
@@ -857,6 +1490,8 @@ export function createWords(ctx) {
       searchInput.select?.();
       return;
     }
+
+    if (activeTab === "types") return;
 
     if (target === searchInput && event.key === "ArrowDown") {
       event.preventDefault();
@@ -968,8 +1603,71 @@ export function createWords(ctx) {
   });
 
   ctx.lifecycle.event(closeBtn, "click", () => close());
+  ctx.lifecycle.event(wordsTabBtn, "click", () => {
+    if (activeTab === "words") return;
+    activeTab = "words";
+    syncActiveTab();
+  });
+  ctx.lifecycle.event(typesTabBtn, "click", () => {
+    if (activeTab === "types") return;
+    activeTab = "types";
+    syncActiveTab();
+  });
   ctx.lifecycle.event(scanBtn, "click", ctx.guard(() => startScan()));
-  ctx.lifecycle.event(cancelScanBtn, "click", () => cancelScan());
+  ctx.lifecycle.event(cancelScanBtn, "click", () => {
+    if (activeTab === "types") cancelTypeScan();
+    else cancelScan();
+  });
+  ctx.lifecycle.event(iconPopDefaultBtn, "click", ctx.guard(async () => {
+    const targetName = iconPopType;
+    closeIconPopover();
+    if (targetName) await saveTypeStylePatch(targetName, { icon: "" });
+  }));
+  ctx.lifecycle.event(iconPop, "keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeIconPopover({ restoreFocus: true });
+    }
+  });
+  ctx.lifecycle.event(setTypeCloseBtn, "click", () => closeSetTypePopover());
+  ctx.lifecycle.event(setTypeInput, "input", () => {
+    setTypeQuery = setTypeInput.value;
+    setTypeError.hidden = true;
+    renderSetTypeList();
+  });
+  ctx.lifecycle.event(setTypePop, "keydown", (event) => {
+    if (!setTypeOpen || setTypePop.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSetTypePopover();
+      return;
+    }
+    const items = [...setTypeList.querySelectorAll(".compass-set-type-item")];
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (items.length) {
+        setTypeActive = Math.min(items.length - 1, setTypeActive + 1);
+        markSetTypeActive();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (items.length) {
+        setTypeActive = Math.max(0, setTypeActive - 1);
+        markSetTypeActive();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const chosen = items[setTypeActive];
+      if (chosen) chosen.click();
+    }
+  });
+  ctx.lifecycle.event(toastUndoBtn, "click", ctx.guard(() => runUndo()));
+  ctx.lifecycle.event(toastCloseBtn, "click", () => hideToast());
   ctx.lifecycle.event(addToggleBtn, "click", () => {
     if (addOpen) closeAddRow({ restoreFocus: true });
     else openAddRow();
@@ -989,7 +1687,8 @@ export function createWords(ctx) {
   });
   ctx.lifecycle.event(searchInput, "input", () => {
     searchQuery = searchInput.value;
-    renderTable();
+    if (activeTab === "types") renderTypesTable();
+    else renderTable();
   });
   for (const [mode, btn] of filterBtns.entries()) {
     ctx.lifecycle.event(btn, "click", () => {
@@ -1002,6 +1701,12 @@ export function createWords(ctx) {
     if (assignOpen && !assignPop.contains(event.target)) {
       closeAssignPopover();
     }
+    if (setTypeOpen && !setTypePop.contains(event.target)) {
+      closeSetTypePopover();
+    }
+    if (iconPopOpen && !iconPop.contains(event.target) && !event.target?.closest?.(".compass-types-icon-btn")) {
+      closeIconPopover();
+    }
   });
 
   function commands() {
@@ -1011,14 +1716,21 @@ export function createWords(ctx) {
   }
 
   function nodeMenu(uid, node) {
+    const out = [];
     const unassigned = unassignedWordsOfNode(node);
-    if (!unassigned.length) return [];
-    return [
-      {
+    if (unassigned.length) {
+      out.push({
         title: "Assign side…",
         run: () => openAssignPopover(uid, unassigned),
-      },
-    ];
+      });
+    }
+    if (isPageTarget(uid, node)) {
+      out.push({
+        title: "Set type…",
+        run: () => openSetTypePopover(uid),
+      });
+    }
+    return out;
   }
 
   function evidenceActions({ node, item } = {}) {
@@ -1034,10 +1746,21 @@ export function createWords(ctx) {
   }
 
   function onSettings() {
-    if (panelOpen && savingCount === 0) renderTable();
+    if (panelOpen && savingCount === 0) {
+      if (activeTab === "types") renderTypesTable();
+      else renderTable();
+    }
   }
 
   function onEscape() {
+    if (iconPopOpen) {
+      closeIconPopover({ restoreFocus: true });
+      return true;
+    }
+    if (setTypeOpen) {
+      closeSetTypePopover();
+      return true;
+    }
     if (assignOpen) {
       closeAssignPopover();
       return true;
@@ -1052,17 +1775,24 @@ export function createWords(ctx) {
   }
 
   function onKey() {
-    return panelOpen || assignOpen;
+    return panelOpen || assignOpen || setTypeOpen || iconPopOpen;
   }
 
   function onClose() {
     cancelScan();
+    cancelTypeScan();
     closeAssignPopover();
+    closeSetTypePopover();
+    closeIconPopover();
+    hideToast();
     close();
   }
 
   function onNavigate(info) {
-    if (info?.changed) closeAssignPopover();
+    if (info?.changed) {
+      closeAssignPopover();
+      closeSetTypePopover();
+    }
   }
 
   return {
@@ -1072,6 +1802,8 @@ export function createWords(ctx) {
     isOpen: () => panelOpen,
     describe,
     addWord,
+    knownWords,
+    knownTypes,
     commands,
     nodeMenu,
     evidenceActions,

@@ -24,6 +24,7 @@ import * as dropModule from "./scenarios/drop.js";
 import * as hoverModule from "./scenarios/hover.js";
 import * as lookModule from "./scenarios/look.js";
 import * as wordsModule from "./scenarios/words.js";
+import * as typesModule from "./scenarios/types.js";
 import * as togetherModule from "./scenarios/together.js";
 
 const SCENARIO_SOURCES = [
@@ -51,6 +52,7 @@ const SCENARIO_SOURCES = [
   ["test/harness/scenarios/hover.js", hoverModule],
   ["test/harness/scenarios/look.js", lookModule],
   ["test/harness/scenarios/words.js", wordsModule],
+  ["test/harness/scenarios/types.js", typesModule],
   ["test/harness/scenarios/together.js", togetherModule],
 ];
 

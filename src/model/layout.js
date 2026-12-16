@@ -4,6 +4,24 @@ export const SIBLING = Object.freeze({ w: 148, h: 28 });
 export const ROW_H = 24;
 export const SUB_H = 20;
 
+export const DENSITY_OPTIONS = Object.freeze(["compact", "regular", "roomy"]);
+export const EDGE_STYLES = Object.freeze(["curved", "straight"]);
+
+export const DENSITY_METRICS = Object.freeze({
+  compact: Object.freeze({ colGap: 8, rowGap: 6, vGap: 44, hGap: 48, nodeH: 30, wrapH: 50, siblingH: 26, siblingWrapH: 42, siblingGap: 6 }),
+  regular: Object.freeze({ colGap: 14, rowGap: 12, vGap: 64, hGap: 72, nodeH: 34, wrapH: 54, siblingH: 28, siblingWrapH: 44, siblingGap: 8 }),
+  roomy: Object.freeze({ colGap: 22, rowGap: 18, vGap: 88, hGap: 96, nodeH: 40, wrapH: 60, siblingH: 32, siblingWrapH: 48, siblingGap: 12 }),
+});
+
+export const LAYOUT_DEFAULTS = Object.freeze({
+  density: "regular",
+  northColumns: 3,
+  southColumns: 4,
+  nodeWidth: NODE.w,
+  wrapLabels: false,
+  edges: "curved",
+});
+
 const COL_GAP = 14;
 const ROW_GAP = 12;
 const V_GAP = 64;
@@ -14,6 +32,23 @@ const HEADER_TWO_H = 76;
 const BADGE_H = 24;
 const MAX_ROWS = 40;
 
+function clampInt(value, min, max, fallback) {
+  const num = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(num)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(num)));
+}
+
+export function normalizeLayoutOptions(raw = {}) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const density = DENSITY_OPTIONS.includes(src.density) ? src.density : LAYOUT_DEFAULTS.density;
+  const northColumns = clampInt(src.northColumns, 1, 6, LAYOUT_DEFAULTS.northColumns);
+  const southColumns = clampInt(src.southColumns, 1, 8, LAYOUT_DEFAULTS.southColumns);
+  const nodeWidth = clampInt(src.nodeWidth, 120, 300, LAYOUT_DEFAULTS.nodeWidth);
+  const wrapLabels = src.wrapLabels === true;
+  const edges = EDGE_STYLES.includes(src.edges) ? src.edges : LAYOUT_DEFAULTS.edges;
+  return { density, northColumns, southColumns, nodeWidth, wrapLabels, edges };
+}
+
 function nodeHeight(uid, baseH, sub) {
   const count = sub?.[uid];
   return typeof count === "number" && Number.isFinite(count) && count > 0
@@ -21,12 +56,12 @@ function nodeHeight(uid, baseH, sub) {
     : baseH;
 }
 
-function gridWidth(count, columns, width) {
+function gridWidth(count, columns, width, colGap = COL_GAP) {
   const used = Math.min(count, columns);
-  return used ? used * width + (used - 1) * COL_GAP : 0;
+  return used ? used * width + (used - 1) * colGap : 0;
 }
 
-function grid(nodes, columns, direction, edge, sub) {
+function grid(nodes, columns, direction, edge, sub, { nodeW = NODE.w, nodeH = NODE.h, colGap = COL_GAP, rowGap = ROW_GAP } = {}) {
   const rows = Math.ceil(nodes.length / columns);
   const out = [];
   let cursor = edge;
@@ -34,25 +69,25 @@ function grid(nodes, columns, direction, edge, sub) {
     const start = row * columns;
     const rowNodes = nodes.slice(start, start + columns);
     const inRow = rowNodes.length;
-    const width = gridWidth(inRow, columns, NODE.w);
+    const width = gridWidth(inRow, columns, nodeW, colGap);
     let rowH = 0;
     for (const node of rowNodes) {
-      const h = nodeHeight(node.uid, NODE.h, sub);
+      const h = nodeHeight(node.uid, nodeH, sub);
       if (h > rowH) rowH = h;
     }
     for (let column = 0; column < inRow; column += 1) {
       const node = rowNodes[column];
-      const h = nodeHeight(node.uid, NODE.h, sub);
+      const h = nodeHeight(node.uid, nodeH, sub);
       out.push({
         uid: node.uid,
         zone: node.zone,
-        x: -width / 2 + column * (NODE.w + COL_GAP) + NODE.w / 2,
+        x: -width / 2 + column * (nodeW + colGap) + nodeW / 2,
         y: direction * (cursor + h / 2),
-        w: NODE.w,
+        w: nodeW,
         h,
       });
     }
-    cursor += rowH + ROW_GAP;
+    cursor += rowH + rowGap;
   }
   return out;
 }
@@ -139,56 +174,71 @@ export function layout(neighborhood, options = {}) {
   const flip = options.flip === true;
   const oneSided = options.oneSided === true;
   const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
+  const norm = normalizeLayoutOptions(options);
+  const metrics = DENSITY_METRICS[norm.density];
+  const colGap = metrics.colGap;
+  const rowGap = metrics.rowGap;
+  const vGap = metrics.vGap;
+  const hGap = metrics.hGap;
+  const nodeW = norm.nodeWidth;
+  const nodeH = norm.wrapLabels ? metrics.wrapH : metrics.nodeH;
+  const nodeSize = { w: nodeW, h: nodeH };
+  const siblingW = Math.max(120, Math.round(nodeW * (SIBLING.w / NODE.w)));
+  const siblingH = norm.wrapLabels ? metrics.siblingWrapH : metrics.siblingH;
+  const siblingSize = { w: siblingW, h: siblingH };
+  const siblingGap = metrics.siblingGap;
+
   const zone = (name) => nodes.filter((node) => node.zone === name);
   const north = zone("north");
   const south = zone("south");
   const west = zone("west");
   const east = zone("east");
   const siblings = zone("siblings");
-  const northColumns = 3;
-  const southColumns = 4;
+  const northColumns = norm.northColumns;
+  const southColumns = norm.southColumns;
 
+  const gridOpts = { nodeW, nodeH, colGap, rowGap };
   const items = [
-    ...grid(north, northColumns, -1, ch / 2 + V_GAP, sub),
-    ...grid(south, southColumns, 1, ch / 2 + V_GAP, sub),
+    ...grid(north, northColumns, -1, ch / 2 + vGap, sub, gridOpts),
+    ...grid(south, southColumns, 1, ch / 2 + vGap, sub, gridOpts),
   ];
   const wideHalf = Math.max(
     cw / 2,
-    gridWidth(north.length, northColumns, NODE.w) / 2,
-    gridWidth(south.length, southColumns, NODE.w) / 2,
+    gridWidth(north.length, northColumns, nodeW, colGap) / 2,
+    gridWidth(south.length, southColumns, nodeW, colGap) / 2,
   );
   // A short lateral column fits between the north and south bands; a tall one moves outside them.
   const lateralX = (height) => {
     const half = height / 2;
-    const clear = half <= ch / 2 + V_GAP - ROW_GAP;
-    return (clear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2;
+    const clear = half <= ch / 2 + vGap - rowGap;
+    return (clear ? cw / 2 : wideHalf) + hGap + nodeW / 2;
   };
 
   let eastOuter = 0;
   if (oneSided) {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const gapBetween = west.length && east.length ? ROW_GAP * 2 : 0;
+    const westH = columnHeight(west, nodeSize, rowGap, sub);
+    const eastH = columnHeight(east, nodeSize, rowGap, sub);
+    const gapBetween = west.length && east.length ? rowGap * 2 : 0;
     const sharedH = westH + gapBetween + eastH;
     const sharedClear = sharedH / 2 <= ch / 2;
-    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2);
+    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + hGap + nodeW / 2);
     const sharedTop = -sharedH / 2;
-    items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
+    items.push(...column(west, sharedX, sharedTop, nodeSize, rowGap, sub));
     const eastTop = west.length ? sharedTop + westH + gapBetween : sharedTop;
-    items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
+    items.push(...column(east, sharedX, eastTop, nodeSize, rowGap, sub));
   } else {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
+    const westH = columnHeight(west, nodeSize, rowGap, sub);
+    const eastH = columnHeight(east, nodeSize, rowGap, sub);
     const westX = -lateralX(westH);
     const eastX = lateralX(eastH);
-    items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
-    items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
-    eastOuter = east.length ? eastX + NODE.w / 2 : 0;
+    items.push(...column(west, westX, -westH / 2, nodeSize, rowGap, sub));
+    items.push(...column(east, eastX, -eastH / 2, nodeSize, rowGap, sub));
+    eastOuter = east.length ? eastX + nodeW / 2 : 0;
   }
 
-  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + SIBLING.w / 2;
-  const siblingTop = -(ch / 2 + V_GAP + NODE.h);
-  items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
+  const siblingX = Math.max(eastOuter, wideHalf) + hGap * 0.75 + siblingSize.w / 2;
+  const siblingTop = -(ch / 2 + vGap + nodeH);
+  items.push(...column(siblings, siblingX, siblingTop, siblingSize, siblingGap, sub));
 
   if (flip) {
     for (const item of items) {
@@ -244,6 +294,9 @@ export function layout(neighborhood, options = {}) {
   };
   if (flip) out.flip = true;
   if (oneSided) out.oneSided = true;
+  if (norm.density !== LAYOUT_DEFAULTS.density) out.density = norm.density;
+  if (norm.wrapLabels) out.wrapLabels = true;
+  if (norm.edges !== LAYOUT_DEFAULTS.edges) out.edges = norm.edges;
   return out;
 }
 

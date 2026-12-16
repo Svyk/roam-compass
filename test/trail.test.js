@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { createTrail, formatRelativeTime } from "../src/model/trail.js";
+import { createTrail, formatRelativeTime, uniqueTrailEntries } from "../src/model/trail.js";
 import { createTrail as createTrailFeature } from "../src/view/features/trail.js";
 
 test("createTrail records visits newest first, preserves duplicates, and stamps clock + seq", () => {
@@ -232,6 +232,30 @@ test("trail feature records navigations, ignores same-center refreshes, falls ba
   feature.startHere();
   assert.equal(feature.entries().length, 1);
   assert.equal(feature.entries()[0].uid, "p-fallback");
+});
+
+test("uniqueEntries de-duplicates revisits moving the revisited page to the front without altering full trail history", () => {
+  let t = 1_000;
+  const trail = createTrail({ clock: () => (t += 100) });
+  trail.visit({ uid: "p-a", title: "Alpha", kind: "page" });
+  trail.visit({ uid: "p-b", title: "Beta", kind: "page" });
+  trail.visit({ uid: "p-c", title: "Gamma", kind: "page" });
+  // Revisit Alpha -> moves Alpha to front in uniqueEntries, while entries() keeps full visit log.
+  trail.visit({ uid: "p-a", title: "Alpha", kind: "page" });
+  trail.visit({ uid: "p-b", title: "Beta", kind: "page" });
+
+  assert.deepEqual(
+    trail.entries().map((e) => e.uid),
+    ["p-b", "p-a", "p-c", "p-b", "p-a"],
+  );
+  assert.deepEqual(
+    trail.uniqueEntries().map((e) => e.uid),
+    ["p-b", "p-a", "p-c"],
+  );
+  assert.deepEqual(
+    uniqueTrailEntries(trail.entries()).map((e) => e.uid),
+    ["p-b", "p-a", "p-c"],
+  );
 });
 
 

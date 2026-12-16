@@ -129,3 +129,115 @@
   padding: 3px 8px;
   font-size: 12px;
 }
+
+/* Trail strip */
+.compass-root .compass-trail-strip {
+  position: relative;
+  z-index: 5;
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  height: 32px;
+  box-sizing: border-box;
+  padding: 0 10px;
+  border-top: 1px solid var(--compass-faint);
+  background: var(--compass-paper);
+  overflow: hidden;
+}
+
+.compass-root .compass-trail-strip[hidden],
+.compass-root.compass-zen .compass-trail-strip {
+  display: none;
+}
+
+.compass-root .compass-trail-strip-items {
+  display: flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.compass-root .compass-trail-strip-item {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  max-width: 176px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 0 8px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 11px;
+  background: transparent;
+  font-size: 11.5px;
+  line-height: 1;
+  white-space: nowrap;
+  user-select: none;
+}
+
+.compass-root .compass-trail-strip-item:hover {
+  border-color: var(--compass-line);
+  background: var(--compass-hover);
+}
+
+.compass-root .compass-trail-strip-draggable {
+  cursor: grab;
+}
+
+.compass-root .compass-trail-strip-current {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 12%, var(--compass-paper));
+  font-weight: 600;
+}
+
+.compass-root .compass-trail-strip-current:hover {
+  background: color-mix(in srgb, var(--compass-accent) 18%, var(--compass-paper));
+}
+
+.compass-root .compass-trail-strip-item[data-kind="block"] .compass-trail-strip-title {
+  font-style: italic;
+}
+
+.compass-root .compass-trail-strip-missing .compass-trail-strip-title {
+  text-decoration: line-through;
+}
+
+.compass-root .compass-trail-strip-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compass-root .compass-trail-strip-more {
+  flex: none;
+  height: 22px;
+  padding: 0 7px;
+  border-color: transparent;
+  border-radius: 11px;
+  color: var(--compass-muted);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+
+.compass-root .compass-trail-strip-more:hover {
+  color: var(--compass-ink);
+  border-color: var(--compass-faint);
+}
+
+.compass-root .compass-trail-strip-more[hidden] {
+  display: none;
+}
+
+.compass-root .compass-node.compass-drop-target {
+  border-color: var(--compass-accent);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--compass-accent) 32%, transparent);
+}
+
+.compass-root.compass-has-trail-strip .compass-related {
+  bottom: 100px;
+}

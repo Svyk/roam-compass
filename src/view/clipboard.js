@@ -68,6 +68,46 @@ export async function copyText(text) {
   return copyWithTextarea(value);
 }
 
+export async function readClipboardText() {
+  const clipboard = globalThis.navigator?.clipboard;
+  if (typeof clipboard?.readText !== "function") {
+    return { ok: false, text: "", reason: "unavailable" };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, text: "", reason: "timeout" });
+    }, CLIPBOARD_TIMEOUT_MS);
+    timer?.unref?.();
+    let pending;
+    try {
+      pending = clipboard.readText();
+    } catch {
+      clearTimeout(timer);
+      settled = true;
+      resolve({ ok: false, text: "", reason: "denied" });
+      return;
+    }
+    Promise.resolve(pending).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof value === "string") resolve({ ok: true, text: value });
+        else resolve({ ok: false, text: "", reason: "denied" });
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, text: "", reason: "denied" });
+      },
+    );
+  });
+}
+
 export async function copyBlob(blob) {
   if (!blob) return false;
   const clipboard = globalThis.navigator?.clipboard;

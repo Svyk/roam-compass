@@ -10,9 +10,15 @@ import {
 } from "../../model/facets.js";
 import { isHue } from "../../model/types.js";
 import { headerHeight } from "../../model/layout.js";
+import {
+  buildFacetPresetPrompt,
+  detectNameClash,
+  parsePastedPresets,
+  resolveNameClash,
+} from "../../model/prompt.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
-import { copyText } from "../clipboard.js";
+import { copyText, readClipboardText } from "../clipboard.js";
 
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), [tabindex="0"]';
 
@@ -146,9 +152,12 @@ export function createFacets(ctx) {
   let backdrop = null;
   let dialogEl = null;
   let listEl = null;
+  let editorWrapEl = null;
+  let pasteWrapEl = null;
   let jsonArea = null;
   let errorsEl = null;
   let loadedJsonSnapshot = "";
+  let pasteState = null;
 
   function readCustomList(settingsOverride = null) {
     const settings = settingsOverride ?? ctx?.state?.settings;
@@ -268,6 +277,7 @@ export function createFacets(ctx) {
       if (!item.builtin) {
         const editBtn = ctx.button("compass-facets-action-edit", "Edit", `Edit ${item.name}`);
         editBtn.addEventListener("click", () => {
+          closePasteView();
           setEditorJson(stripBuiltin(item));
           jsonArea?.focus();
         });
@@ -276,6 +286,7 @@ export function createFacets(ctx) {
 
       const dupBtn = ctx.button("compass-facets-action-duplicate", "Duplicate", `Duplicate ${item.name}`);
       dupBtn.addEventListener("click", () => {
+        closePasteView();
         const copy = uniqueCopyPreset(item, list);
         setEditorJson(copy);
         jsonArea?.focus();
@@ -351,8 +362,169 @@ export function createFacets(ctx) {
     ctx?.setStatus?.(`Saved preset "${saved.name}".`);
   }
 
+  function graphContextForPrompt() {
+    const wordsFeature = ctx?.features?.get?.("words");
+    const words = typeof wordsFeature?.knownWords === "function" ? wordsFeature.knownWords() : [];
+    const types = typeof wordsFeature?.knownTypes === "function" ? wordsFeature.knownTypes() : [];
+    return { words, types };
+  }
+
+  function validCustomPresets() {
+    const out = [];
+    for (const item of readCustomList()) {
+      const res = validatePreset(item);
+      if (res.ok) out.push(res.preset);
+    }
+    return out;
+  }
+
+  function closePasteView() {
+    pasteState = null;
+    if (pasteWrapEl) {
+      pasteWrapEl.hidden = true;
+      pasteWrapEl.replaceChildren();
+    }
+    if (editorWrapEl) editorWrapEl.hidden = false;
+  }
+
+  async function commitPastedPresets(mode = "keep-both") {
+    if (!pasteState?.parsed?.ok) return;
+    let nextList = validCustomPresets();
+    const builtinIds = BUILTIN_PRESETS.map((item) => item.id);
+    let lastSaved = null;
+    const savedNames = [];
+    for (const entry of pasteState.parsed.items) {
+      if (!entry.item) continue;
+      const customClash = detectNameClash(entry.item, nextList);
+      const effectiveMode = mode === "replace" && customClash ? "replace" : "keep-both";
+      const res = resolveNameClash(entry.item, nextList, effectiveMode, builtinIds);
+      nextList = res.list;
+      lastSaved = res.saved;
+      savedNames.push(res.saved.name);
+    }
+    if (!lastSaved) return;
+    await ctx?.saveSetting?.(SETTING_IDS.facetsPresets, nextList);
+    await selectPreset(lastSaved.id);
+    closePasteView();
+    setEditorJson(stripBuiltin(lastSaved));
+    refreshEditorList(lastSaved.id);
+    const label = savedNames.length === 1
+      ? `${mode === "replace" ? "Replaced" : "Added"} preset "${savedNames[0]}".`
+      : `Added ${savedNames.length} presets.`;
+    ctx?.setStatus?.(label);
+  }
+
+  function renderPasteView() {
+    if (!pasteWrapEl || !editorWrapEl) return;
+    pasteWrapEl.replaceChildren();
+    if (!pasteState) {
+      pasteWrapEl.hidden = true;
+      editorWrapEl.hidden = false;
+      return;
+    }
+    editorWrapEl.hidden = true;
+    pasteWrapEl.hidden = false;
+
+    const state = pasteState;
+    pasteWrapEl.append(ctx.el("div", "compass-facets-section-label", "Paste preset"));
+
+    const previewBox = ctx.el("div", "compass-facets-paste-preview");
+    const actionsBox = ctx.el("div", "compass-facets-editor-actions compass-panel-actions");
+
+    function updatePreviewAndActions() {
+      previewBox.replaceChildren();
+      actionsBox.replaceChildren();
+
+      const customList = validCustomPresets();
+      const parsed = state.parsed;
+      if (!parsed) {
+        previewBox.append(ctx.el("p", "compass-facets-paste-hint", "Paste preset JSON above to preview it before adding."));
+      } else if (!parsed.items.length) {
+        const errs = ctx.el("ul", "compass-facets-errors");
+        for (const msg of parsed.errors) errs.append(ctx.el("li", "compass-facets-error", msg));
+        previewBox.append(errs);
+      } else {
+        for (const entry of parsed.items) {
+          const card = ctx.el("div", `compass-facets-preview-card${entry.ok ? "" : " is-invalid"}`);
+          card.append(ctx.el("div", "compass-facets-preview-name", entry.name));
+          const matchLine = ctx.el("div", "compass-facets-preview-line", `Matches: ${entry.matches}`);
+          matchLine.dataset.preview = "matches";
+          const doesLine = ctx.el("div", "compass-facets-preview-line", `Does: ${entry.does}`);
+          doesLine.dataset.preview = "does";
+          card.append(matchLine, doesLine);
+
+          if (entry.ok && entry.item) {
+            const customClash = detectNameClash(entry.item, customList);
+            const builtinClash = !customClash ? detectNameClash(entry.item, BUILTIN_PRESETS) : null;
+            if (customClash) {
+              card.append(ctx.el("div", "compass-facets-preview-clash", `A preset named "${customClash.name}" already exists.`));
+            } else if (builtinClash) {
+              card.append(ctx.el("div", "compass-facets-preview-clash", `A built-in preset named "${builtinClash.name}" already exists.`));
+            }
+          }
+          if (!entry.ok && entry.errors.length) {
+            const errs = ctx.el("ul", "compass-facets-errors");
+            for (const msg of entry.errors) errs.append(ctx.el("li", "compass-facets-error", msg));
+            card.append(errs);
+          }
+          previewBox.append(card);
+        }
+      }
+
+      const cancelBtn = ctx.button("compass-facets-paste-cancel", "Cancel");
+      cancelBtn.addEventListener("click", () => closePasteView());
+      actionsBox.append(cancelBtn);
+
+      const allValid = Boolean(parsed?.ok && parsed.items.length > 0);
+      const hasCustomClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, customList));
+      const hasBuiltinClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, BUILTIN_PRESETS));
+
+      if (hasCustomClash) {
+        const replaceBtn = ctx.button("compass-facets-paste-replace", "Replace");
+        replaceBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("replace")));
+        const keepBtn = ctx.button("compass-facets-paste-keep-both compass-btn-primary", "Keep both");
+        keepBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(replaceBtn, keepBtn);
+      } else if (hasBuiltinClash) {
+        const keepBtn = ctx.button("compass-facets-paste-keep-both compass-btn-primary", "Keep both");
+        keepBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(keepBtn);
+      } else {
+        const addBtn = ctx.button("compass-facets-paste-add compass-btn-primary", "Add");
+        addBtn.disabled = !allValid;
+        addBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(addBtn);
+      }
+    }
+
+    if (state.showInput) {
+      if (state.clipboardRefused) {
+        pasteWrapEl.append(ctx.el("p", "compass-facets-paste-note", "Clipboard access was blocked. Paste the JSON below."));
+      }
+      const area = ctx.el("textarea", "compass-facets-json compass-facets-paste-input");
+      area.rows = 6;
+      area.spellcheck = false;
+      area.placeholder = "Paste preset JSON here…";
+      area.setAttribute("aria-label", "Paste preset JSON");
+      area.value = state.text;
+      area.addEventListener("input", () => {
+        state.text = area.value;
+        state.parsed = state.text.trim() ? parsePastedPresets(state.text) : null;
+        updatePreviewAndActions();
+      });
+      pasteWrapEl.append(area);
+    }
+
+    pasteWrapEl.append(previewBox, actionsBox);
+    updatePreviewAndActions();
+    if (state.showInput) {
+      pasteWrapEl.querySelector(".compass-facets-paste-input")?.focus?.({ preventScroll: true });
+    }
+  }
+
   function closePresetEditor({ restoreFocus = true } = {}) {
     if (!editorOpen || !backdrop) return;
+    closePasteView();
     editorOpen = false;
     backdrop.hidden = true;
     renderErrors([]);
@@ -382,10 +554,15 @@ export function createFacets(ctx) {
 
     const sidebar = ctx.el("div", "compass-facets-dialog-sidebar");
     const sidebarLabel = ctx.el("div", "compass-facets-section-label", "Presets");
+    const sidebarPromptRow = ctx.el("div", "compass-facets-prompt-actions");
+    const copyPromptBtn = ctx.button("compass-facets-copy-prompt", "Copy prompt", "Copy an AI prompt for a Facets preset");
+    const pastePromptBtn = ctx.button("compass-facets-paste", "Paste", "Paste preset JSON from clipboard");
+    sidebarPromptRow.append(copyPromptBtn, pastePromptBtn);
     listEl = ctx.el("div", "compass-facets-preset-list");
-    sidebar.append(sidebarLabel, listEl);
+    sidebar.append(sidebarLabel, sidebarPromptRow, listEl);
 
     const editorPane = ctx.el("div", "compass-facets-dialog-editor");
+    editorWrapEl = ctx.el("div", "compass-facets-editor-wrap");
     const editorLabel = ctx.el("div", "compass-facets-section-label", "Preset JSON");
     jsonArea = ctx.el("textarea", "compass-facets-json");
     jsonArea.rows = 14;
@@ -402,7 +579,10 @@ export function createFacets(ctx) {
     const importBtn = ctx.button("compass-facets-import", "Import");
     actionRow.append(saveBtn, cancelBtn, copyBtn, importBtn);
 
-    editorPane.append(editorLabel, jsonArea, errorsEl, actionRow);
+    editorWrapEl.append(editorLabel, jsonArea, errorsEl, actionRow);
+    pasteWrapEl = ctx.el("div", "compass-facets-paste-panel");
+    pasteWrapEl.hidden = true;
+    editorPane.append(editorWrapEl, pasteWrapEl);
     body.append(sidebar, editorPane);
     dialogEl.append(head, body);
     backdrop.append(dialogEl);
@@ -424,6 +604,23 @@ export function createFacets(ctx) {
     register(closeBtn, "click", () => closePresetEditor());
     register(cancelBtn, "click", () => closePresetEditor());
     register(saveBtn, "click", ctx.guard(() => handleSavePreset()));
+    register(copyPromptBtn, "click", ctx.guard(async () => {
+      const prompt = buildFacetPresetPrompt(graphContextForPrompt());
+      const ok = await copyText(prompt);
+      ctx?.setStatus?.(ok ? "Copied preset prompt." : "Could not copy preset prompt.");
+    }));
+    register(pastePromptBtn, "click", ctx.guard(async () => {
+      const clip = await readClipboardText();
+      const text = clip.ok ? clip.text : "";
+      const trimmed = text.trim();
+      pasteState = {
+        text,
+        clipboardRefused: !clip.ok,
+        showInput: !clip.ok || !trimmed,
+        parsed: trimmed ? parsePastedPresets(text) : null,
+      };
+      renderPasteView();
+    }));
     register(copyBtn, "click", ctx.guard(async () => {
       const ok = await copyText(jsonArea.value);
       ctx?.setStatus?.(ok ? "Copied preset JSON." : "Could not copy JSON.");
@@ -489,6 +686,7 @@ export function createFacets(ctx) {
   function openPresetEditor() {
     ensureDialog();
     if (!backdrop) return;
+    closePasteView();
     returnFocusEl = globalThis.document?.activeElement ?? null;
     const list = allPresets(readCustomList());
     const active = findPreset(list, viewSelection().preset);

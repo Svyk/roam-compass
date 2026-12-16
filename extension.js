@@ -3552,47 +3552,99 @@ function linkableUid(uid) {
   if (!clean) return false;
   return !/[()[\]\r\n\s]/.test(clean);
 }
-function planAttributeWrite({ attribute, title, targetUid, existing } = {}) {
+function planAttributeWrite({
+  attribute,
+  title,
+  targetUid,
+  form = "ref",
+  replaceSingle = false,
+  hasMultipleValues = false,
+  existing
+} = {}) {
   const attrName = typeof attribute === "string" ? attribute.trim() : "";
   if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused("attribute");
   if (isReadOnlyAttribute(attrName)) return refused("read-only");
-  let ref;
+  const isText = form === "text";
+  let written;
   let target;
   if (typeof targetUid === "string" && targetUid !== "") {
     if (!linkableUid(targetUid)) return refused("title");
     const cleanUid = targetUid.trim();
-    ref = `((${cleanUid}))`;
+    written = `((${cleanUid}))`;
     target = { uid: cleanUid };
+  } else if (isText) {
+    if (!linkableTitle(title)) return refused("title");
+    const cleanText = title.trim();
+    written = cleanText;
+    target = { text: cleanText };
   } else {
     if (!linkableTitle(title)) return refused("title");
-    ref = `[[${title}]]`;
-    target = { title };
+    const cleanTitle = title.trim();
+    written = `[[${cleanTitle}]]`;
+    target = { title: cleanTitle };
   }
-  if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${ref}` }]);
+  const matchesText = (rawText) => {
+    const clean = String(rawText ?? "").trim();
+    const want = String(target.text ?? target.title ?? "").trim();
+    return Boolean(want) && clean.toLowerCase() === want.toLowerCase();
+  };
+  if (existing == null) return safeWrite([{ op: "create", string: `${attrName}:: ${written}` }]);
   const current = typeof existing.string === "string" ? existing.string : String(existing.string ?? "");
   const parsed = parseAttribute(current);
   if (!parsed || parsed.name.toLowerCase() !== attrName.toLowerCase()) return refused("changed");
   if (isReadOnlyAttribute(parsed.name)) return refused("read-only");
   const shape = tailShape(parsed.tail);
+  const canReplaceSingle = replaceSingle === true && hasMultipleValues !== true;
   if (shape.kind === "refs") {
-    if (shape.values.some((token) => tokenMatches(token, target))) return refused("have");
-    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+    const already = isText ? shape.values.some((token) => token.type === "page" && matchesText(token.title)) : shape.values.some((token) => tokenMatches(token, target));
+    if (already) return refused("have");
+    if (canReplaceSingle && shape.values.length === 1) {
+      return safeWrite([{ op: "update", uid: existing.uid, string: `${parsed.name}:: ${written}` }]);
+    }
+    if (!isText) {
+      return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${written}` }]);
+    }
+    const createOp2 = { op: "create", string: `${attrName}:: ${written}` };
+    if (typeof existing.parentUid === "string" && existing.parentUid) createOp2.parentUid = existing.parentUid;
+    if (Number.isFinite(existing.order)) createOp2.order = existing.order + 1;
+    else if (createOp2.parentUid) createOp2.order = "last";
+    return safeWrite([createOp2]);
   }
   if (shape.kind === "bare") {
     const children = Array.isArray(existing.children) ? existing.children : [];
     const valueChildren = children.filter((child) => typeof child?.string === "string" && !parseAttribute(child.string));
     if (valueChildren.length > 0) {
+      let totalChildValues = 0;
       for (const child of valueChildren) {
         const childShape = tailShape(child.string);
-        if (childShape.kind === "refs" && childShape.values.some((token) => tokenMatches(token, target))) {
-          return refused("have");
+        if (childShape.kind === "refs") {
+          totalChildValues += childShape.values.length;
+          const dup = isText ? childShape.values.some((token) => token.type === "page" && matchesText(token.title)) : childShape.values.some((token) => tokenMatches(token, target));
+          if (dup) return refused("have");
+        } else {
+          totalChildValues += 1;
+          if (matchesText(child.string)) return refused("have");
         }
       }
-      return safeWrite([{ op: "create", parentUid: existing.uid, order: "last", string: ref }]);
+      if (canReplaceSingle && valueChildren.length === 1 && totalChildValues === 1) {
+        return safeWrite([{
+          op: "update",
+          uid: valueChildren[0].uid,
+          string: written,
+          previousString: valueChildren[0].string
+        }]);
+      }
+      return safeWrite([{ op: "create", parentUid: existing.uid, order: "last", string: written }]);
     }
-    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${ref}` }]);
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${current.trim()} ${written}` }]);
   }
-  const createOp = { op: "create", string: `${attrName}:: ${ref}` };
+  if (replaceSingle === true || isText) {
+    if (matchesText(parsed.tail)) return refused("have");
+  }
+  if (canReplaceSingle) {
+    return safeWrite([{ op: "update", uid: existing.uid, string: `${parsed.name}:: ${written}` }]);
+  }
+  const createOp = { op: "create", string: `${attrName}:: ${written}` };
   if (typeof existing.parentUid === "string" && existing.parentUid) createOp.parentUid = existing.parentUid;
   if (Number.isFinite(existing.order)) createOp.order = existing.order + 1;
   else if (createOp.parentUid) createOp.order = "last";
@@ -3747,6 +3799,13 @@ var ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
         [?b :block/string ?s]
         [(str ?title "::") ?prefix]
         [(clojure.string/starts-with? ?s ?prefix)]]`;
+var TYPE_BLOCKS_QUERY = `[:find ?uid ?s
+ :in $ ?attr
+ :where [?p :node/title ?attr]
+        [?b :block/refs ?p]
+        [?b :block/uid ?uid]
+        [?b :block/string ?s]]`;
+var TYPE_CHILDREN_PULL = "[:block/uid {:block/children [:block/string :block/order]}]";
 var FORBIDDEN_WRITE_TOKENS = [":harc/", ":entity/attrs", ":attr/proxy"];
 var MENTION_CAP = 500;
 var NAMESPACE_CAP = 200;
@@ -4832,12 +4891,14 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   }
   const derived = [...direct, ...external];
   if (!includeHarcs) return { pulled, assertions: derived };
+  const derivedBySource = new Map(derived.map((item) => [item.source?.uid, item]));
   const harcs = [];
   for (const harc of asList(pulled[":harc/_e"])) {
     const attribute = attributeOf(harc);
     const source = sourceOf(asList(harc?.[":harc/a-source"])[0]);
     if (!attribute || !source) continue;
-    harcs.push({ attribute, source, values: [] });
+    const matched = derivedBySource.get(source.uid);
+    harcs.push({ attribute, source, values: matched?.values ?? [] });
   }
   return { pulled, assertions: mergeBySourceUid(harcs, derived) };
 }
@@ -4878,8 +4939,83 @@ function assertionHasValue(assertion, value) {
     if (!item) return false;
     if (typeof value.uid === "string" && value.uid && item.uid === value.uid) return true;
     if (typeof value.title === "string" && value.title && item.title === value.title) return true;
+    if (typeof value.text === "string" && value.text) {
+      const want = value.text.trim().toLowerCase();
+      if (typeof item.text === "string" && item.text.trim().toLowerCase() === want) return true;
+      if (typeof item.title === "string" && item.title.trim().toLowerCase() === want) return true;
+    }
     return false;
   });
+}
+function countValuesForAttr(assertions, attrLower) {
+  let total = 0;
+  for (const item of Array.isArray(assertions) ? assertions : []) {
+    if (typeof item?.attribute !== "string" || item.attribute.toLowerCase() !== attrLower) continue;
+    const vals = Array.isArray(item.values) ? item.values : [];
+    for (const val of vals) {
+      if (val && (val.title || val.text || val.uid)) total += 1;
+    }
+  }
+  return total;
+}
+function stripClassTagsText(input) {
+  let text = String(input ?? "");
+  const tags = scanRefs(text, { nested: false }).filter((token) => token.classTag).sort((a, b) => b.start - a.start);
+  for (const tag of tags) text = removeToken(text, tag);
+  return text.trim();
+}
+function countAttributeValuesFromBlocks(api, rows, attrName) {
+  const attrLower = String(attrName ?? "").trim().toLowerCase();
+  if (!attrLower || !Array.isArray(rows) || !rows.length) return [];
+  const counts = /* @__PURE__ */ new Map();
+  const addValue = (rawName) => {
+    const clean = String(rawName ?? "").trim();
+    const key = clean.toLowerCase();
+    if (!key) return;
+    const prev = counts.get(key);
+    if (prev) prev.uses += 1;
+    else counts.set(key, { name: clean, uses: 1 });
+  };
+  const bareUids = [];
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const [uid, string] = row;
+    if (typeof uid !== "string" || !uid || typeof string !== "string") continue;
+    const parsed = parseAttribute(string);
+    if (!parsed || parsed.name.toLowerCase() !== attrLower) continue;
+    const shape = tailShape(parsed.tail);
+    if (shape.kind === "refs") {
+      for (const token of shape.values) {
+        if (token.type === "page" && token.title) addValue(token.title);
+      }
+    } else if (shape.kind === "text") {
+      addValue(stripClassTagsText(parsed.tail));
+    } else {
+      bareUids.push(uid);
+    }
+  }
+  if (bareUids.length && typeof api?.pull === "function") {
+    const childMap = pullMany(api, TYPE_CHILDREN_PULL, bareUids);
+    for (const uid of bareUids) {
+      const raw = childMap.get(uid);
+      const children = [...asList(raw?.[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+      for (const child of children) {
+        const cStr = child?.[":block/string"];
+        if (typeof cStr !== "string" || parseAttribute(cStr)) continue;
+        const cShape = tailShape(cStr);
+        if (cShape.kind === "refs") {
+          for (const token of cShape.values) {
+            if (token.type === "page" && token.title) addValue(token.title);
+          }
+        } else {
+          addValue(stripClassTagsText(cStr));
+        }
+      }
+    }
+  }
+  return [...counts.values()].sort(
+    (a, b) => b.uses - a.uses || a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+  );
 }
 function deriveSingleBlockAssertion(api, blockUid, proxyNames) {
   if (typeof blockUid !== "string" || !blockUid) return null;
@@ -5155,6 +5291,69 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       }, 0);
     });
   }
+  function typeUsage(attribute = "Type", { signal } = {}) {
+    const attrName = typeof attribute === "string" ? attribute.trim() : "";
+    const abortError = () => {
+      const error = new Error("Type scan cancelled");
+      error.name = "AbortError";
+      return error;
+    };
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (!attrName) return Promise.resolve([]);
+    const api = currentApi()?.data;
+    const hasAsyncQ = typeof api?.async?.q === "function";
+    const hasSyncQ = typeof api?.q === "function";
+    if (!hasAsyncQ && !hasSyncQ) return Promise.resolve([]);
+    if (hasAsyncQ) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(abortError());
+        };
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        Promise.resolve().then(() => api.async.q(TYPE_BLOCKS_QUERY, attrName)).then(
+          (rows) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            resolve(countAttributeValuesFromBlocks(api, rows, attrName));
+          },
+          (error) => {
+            signal?.removeEventListener?.("abort", onAbort);
+            if (settled) return;
+            settled = true;
+            console.error("[compass] type usage", error);
+            resolve([]);
+          }
+        );
+      });
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timerId = null;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId != null) globalThis.clearTimeout(timerId);
+        reject(abortError());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      timerId = globalThis.setTimeout(() => {
+        timerId = null;
+        signal?.removeEventListener?.("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        try {
+          resolve(countAttributeValuesFromBlocks(api, api.q(TYPE_BLOCKS_QUERY, attrName), attrName));
+        } catch (error) {
+          console.error("[compass] type usage", error);
+          resolve([]);
+        }
+      }, 0);
+    });
+  }
   function insertRelationWord({ mode = "block", word, blockUid, windowId = null } = {}) {
     const cleanWord = typeof word === "string" ? word.trim() : "";
     if (!cleanWord || cleanWord.includes("::") || /[[\]\n\r]/.test(cleanWord)) {
@@ -5405,18 +5604,27 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     }
     return null;
   }
-  function writeAttribute({ centerUid, attribute, title, targetUid, where = "page" } = {}) {
+  function writeAttribute({
+    centerUid,
+    attribute,
+    title,
+    targetUid,
+    form,
+    replaceSingle = false,
+    where = "page"
+  } = {}) {
     if (typeof centerUid !== "string" || !centerUid) return Promise.resolve({ ok: false, reason: "missing" });
     const attrName = typeof attribute === "string" ? attribute.trim() : "";
     if (!attrName) return Promise.resolve({ ok: false, reason: "attribute" });
     const attrLower = attrName.toLowerCase();
     const cleanTargetUid = typeof targetUid === "string" ? targetUid.trim() : "";
-    const valueTarget = cleanTargetUid ? { uid: cleanTargetUid } : { title };
+    const writeForm = form === "text" && !cleanTargetUid ? "text" : "ref";
+    const valueTarget = cleanTargetUid ? { uid: cleanTargetUid } : writeForm === "text" ? { text: String(title ?? "").trim() } : { title: String(title ?? "").trim() };
     const task = () => withLock(`compass:${currentGraphName2()}:${centerUid}`, async () => {
       const api = data();
       const proxyNames = proxyAttributeNames(api);
       if (where === "today") {
-        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing: null });
+        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, form: writeForm, existing: null });
         if (!dryRun.ops.length) return { ok: false, reason: dryRun.reason };
         if (dryRun.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
         const today = dailyPage(/* @__PURE__ */ new Date());
@@ -5446,7 +5654,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
             holderUid = holder.uid;
             const holderAssertions = deriveEntityAssertions(holder, { proxyNames });
             const existing2 = pickExistingAttribute(holderAssertions, attrLower, valueTarget);
-            const plan2 = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing: existing2 });
+            const plan2 = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, form: writeForm, existing: existing2 });
             if (!plan2.ops.length) return { ok: false, reason: plan2.reason };
             if (plan2.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
             if (existing2 != null) {
@@ -5502,11 +5710,36 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         }
       }
       const { pulled, assertions } = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: true });
+      const existingCount = countValuesForAttr(assertions, attrLower);
       const existing = pickExistingAttribute(assertions, attrLower, valueTarget);
-      const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || void 0, existing });
+      const plan = planAttributeWrite({
+        attribute: attrName,
+        title,
+        targetUid: cleanTargetUid || void 0,
+        form: writeForm,
+        replaceSingle: replaceSingle === true,
+        hasMultipleValues: existingCount > 1,
+        existing
+      });
       if (!plan.ops.length) return { ok: false, reason: plan.reason };
       if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
-      if (existing != null) {
+      const firstOp = plan.ops[0];
+      let undo = null;
+      if (firstOp.op === "update") {
+        const expectedString = typeof firstOp.previousString === "string" ? firstOp.previousString : existing?.string;
+        if (typeof expectedString === "string") {
+          const fresh = pull(api, GUARD_PULL, firstOp.uid);
+          if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== expectedString) {
+            return { ok: false, reason: "changed" };
+          }
+          undo = {
+            op: "update",
+            uid: firstOp.uid,
+            previousString: expectedString,
+            writtenString: firstOp.string
+          };
+        }
+      } else if (existing != null) {
         const fresh = pull(api, GUARD_PULL, existing.uid);
         if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== existing.string) {
           return { ok: false, reason: "changed" };
@@ -5522,14 +5755,20 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       }
       for (const op of plan.ops) {
         if (op.op === "create") {
-          await applyOp(api, {
+          const newUid = op.uid ?? currentApi()?.util?.generateUID?.() ?? void 0;
+          const createOp = {
             op: "create",
             string: op.string,
             parentUid: op.parentUid ?? defaultParentUid,
             order: op.order ?? "last"
-          });
+          };
+          if (typeof newUid === "string" && newUid) createOp.uid = newUid;
+          await applyOp(api, createOp);
+          if (!undo && createOp.uid) {
+            undo = { op: "create", uid: createOp.uid, writtenString: op.string };
+          }
         } else {
-          await applyOp(api, op);
+          await applyOp(api, { op: op.op, uid: op.uid, string: op.string });
         }
       }
       const after = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: false });
@@ -5537,9 +5776,52 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, valueTarget)
       );
       if (!verified) return { ok: false, reason: "unverified" };
-      return { ok: true };
+      if (replaceSingle !== true && form == null) return { ok: true };
+      const afterCount = countValuesForAttr(after.assertions, attrLower);
+      const action = existingCount === 0 ? "created" : replaceSingle === true && existingCount === 1 && firstOp.op === "update" ? "replaced" : "added";
+      return { ok: true, action, count: afterCount, undo };
     });
     const run = queue.then(task, task);
+    queue = run.then(() => void 0, () => void 0);
+    return run;
+  }
+  function undoAttributeWrite(undo) {
+    if (!undo || typeof undo !== "object" || typeof undo.uid !== "string" || !undo.uid) {
+      return Promise.resolve({ ok: false, reason: "missing" });
+    }
+    const task = () => withLock(`compass:${currentGraphName2()}:${undo.uid}`, async () => {
+      const api = data();
+      const fresh = pull(api, GUARD_PULL, undo.uid);
+      if (!fresh || typeof fresh[":block/string"] !== "string") {
+        return { ok: false, reason: "missing" };
+      }
+      if (typeof undo.writtenString === "string" && fresh[":block/string"] !== undo.writtenString) {
+        return { ok: false, reason: "changed" };
+      }
+      if (undo.op === "update") {
+        if (typeof undo.previousString !== "string") return { ok: false, reason: "invalid" };
+        if (hasForbiddenToken(undo.previousString)) return { ok: false, reason: "forbidden" };
+        await applyOp(api, { op: "update", uid: undo.uid, string: undo.previousString });
+        const verify = pull(api, GUARD_PULL, undo.uid);
+        if (!verify || verify[":block/string"] !== undo.previousString) {
+          return { ok: false, reason: "unverified" };
+        }
+        return { ok: true };
+      }
+      if (undo.op === "create") {
+        await applyOp(api, { op: "delete", uid: undo.uid });
+        const verify = pull(api, GUARD_PULL, undo.uid);
+        if (verify && typeof verify[":block/string"] === "string") {
+          return { ok: false, reason: "unverified" };
+        }
+        return { ok: true };
+      }
+      return { ok: false, reason: "invalid" };
+    });
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] undo attribute write", error);
+      return { ok: false, reason: "failed" };
+    });
     queue = run.then(() => void 0, () => void 0);
     return run;
   }
@@ -5972,6 +6254,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     setBlockFocus,
     blockInfo,
     attributeUsage,
+    typeUsage,
     insertRelationWord,
     openInSidebar,
     openInMain,
@@ -5985,6 +6268,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     crossRows,
     findDrawingBlock,
     writeAttribute,
+    undoAttributeWrite,
     drawingRows,
     entity,
     pageByTitle: findPageByTitle,
@@ -6454,6 +6738,21 @@ var NODE = Object.freeze({ w: 180, h: 34 });
 var SIBLING = Object.freeze({ w: 148, h: 28 });
 var ROW_H = 24;
 var SUB_H = 20;
+var DENSITY_OPTIONS = Object.freeze(["compact", "regular", "roomy"]);
+var EDGE_STYLES = Object.freeze(["curved", "straight"]);
+var DENSITY_METRICS = Object.freeze({
+  compact: Object.freeze({ colGap: 8, rowGap: 6, vGap: 44, hGap: 48, nodeH: 30, wrapH: 50, siblingH: 26, siblingWrapH: 42, siblingGap: 6 }),
+  regular: Object.freeze({ colGap: 14, rowGap: 12, vGap: 64, hGap: 72, nodeH: 34, wrapH: 54, siblingH: 28, siblingWrapH: 44, siblingGap: 8 }),
+  roomy: Object.freeze({ colGap: 22, rowGap: 18, vGap: 88, hGap: 96, nodeH: 40, wrapH: 60, siblingH: 32, siblingWrapH: 48, siblingGap: 12 })
+});
+var LAYOUT_DEFAULTS = Object.freeze({
+  density: "regular",
+  northColumns: 3,
+  southColumns: 4,
+  nodeWidth: NODE.w,
+  wrapLabels: false,
+  edges: "curved"
+});
 var COL_GAP = 14;
 var ROW_GAP = 12;
 var V_GAP = 64;
@@ -6463,15 +6762,30 @@ var HEADER_H = 56;
 var HEADER_TWO_H = 76;
 var BADGE_H = 24;
 var MAX_ROWS = 40;
+function clampInt(value, min, max, fallback) {
+  const num2 = typeof value === "number" ? value : typeof value === "string" && value.trim() ? Number(value) : NaN;
+  if (!Number.isFinite(num2)) return fallback;
+  return Math.min(max, Math.max(min, Math.trunc(num2)));
+}
+function normalizeLayoutOptions(raw = {}) {
+  const src = raw && typeof raw === "object" ? raw : {};
+  const density = DENSITY_OPTIONS.includes(src.density) ? src.density : LAYOUT_DEFAULTS.density;
+  const northColumns = clampInt(src.northColumns, 1, 6, LAYOUT_DEFAULTS.northColumns);
+  const southColumns = clampInt(src.southColumns, 1, 8, LAYOUT_DEFAULTS.southColumns);
+  const nodeWidth = clampInt(src.nodeWidth, 120, 300, LAYOUT_DEFAULTS.nodeWidth);
+  const wrapLabels = src.wrapLabels === true;
+  const edges = EDGE_STYLES.includes(src.edges) ? src.edges : LAYOUT_DEFAULTS.edges;
+  return { density, northColumns, southColumns, nodeWidth, wrapLabels, edges };
+}
 function nodeHeight(uid, baseH, sub) {
   const count2 = sub?.[uid];
   return typeof count2 === "number" && Number.isFinite(count2) && count2 > 0 ? baseH + count2 * SUB_H : baseH;
 }
-function gridWidth(count2, columns, width) {
+function gridWidth(count2, columns, width, colGap = COL_GAP) {
   const used = Math.min(count2, columns);
-  return used ? used * width + (used - 1) * COL_GAP : 0;
+  return used ? used * width + (used - 1) * colGap : 0;
 }
-function grid(nodes, columns, direction, edge, sub) {
+function grid(nodes, columns, direction, edge, sub, { nodeW = NODE.w, nodeH = NODE.h, colGap = COL_GAP, rowGap = ROW_GAP } = {}) {
   const rows = Math.ceil(nodes.length / columns);
   const out = [];
   let cursor = edge;
@@ -6479,25 +6793,25 @@ function grid(nodes, columns, direction, edge, sub) {
     const start = row * columns;
     const rowNodes = nodes.slice(start, start + columns);
     const inRow = rowNodes.length;
-    const width = gridWidth(inRow, columns, NODE.w);
+    const width = gridWidth(inRow, columns, nodeW, colGap);
     let rowH = 0;
     for (const node of rowNodes) {
-      const h = nodeHeight(node.uid, NODE.h, sub);
+      const h = nodeHeight(node.uid, nodeH, sub);
       if (h > rowH) rowH = h;
     }
     for (let column2 = 0; column2 < inRow; column2 += 1) {
       const node = rowNodes[column2];
-      const h = nodeHeight(node.uid, NODE.h, sub);
+      const h = nodeHeight(node.uid, nodeH, sub);
       out.push({
         uid: node.uid,
         zone: node.zone,
-        x: -width / 2 + column2 * (NODE.w + COL_GAP) + NODE.w / 2,
+        x: -width / 2 + column2 * (nodeW + colGap) + nodeW / 2,
         y: direction * (cursor + h / 2),
-        w: NODE.w,
+        w: nodeW,
         h
       });
     }
-    cursor += rowH + ROW_GAP;
+    cursor += rowH + rowGap;
   }
   return out;
 }
@@ -6564,52 +6878,66 @@ function layout(neighborhood, options = {}) {
   const flip = options.flip === true;
   const oneSided = options.oneSided === true;
   const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
+  const norm = normalizeLayoutOptions(options);
+  const metrics = DENSITY_METRICS[norm.density];
+  const colGap = metrics.colGap;
+  const rowGap = metrics.rowGap;
+  const vGap = metrics.vGap;
+  const hGap = metrics.hGap;
+  const nodeW = norm.nodeWidth;
+  const nodeH = norm.wrapLabels ? metrics.wrapH : metrics.nodeH;
+  const nodeSize = { w: nodeW, h: nodeH };
+  const siblingW = Math.max(120, Math.round(nodeW * (SIBLING.w / NODE.w)));
+  const siblingH = norm.wrapLabels ? metrics.siblingWrapH : metrics.siblingH;
+  const siblingSize = { w: siblingW, h: siblingH };
+  const siblingGap = metrics.siblingGap;
   const zone = (name) => nodes.filter((node) => node.zone === name);
   const north = zone("north");
   const south = zone("south");
   const west = zone("west");
   const east = zone("east");
   const siblings = zone("siblings");
-  const northColumns = 3;
-  const southColumns = 4;
+  const northColumns = norm.northColumns;
+  const southColumns = norm.southColumns;
+  const gridOpts = { nodeW, nodeH, colGap, rowGap };
   const items = [
-    ...grid(north, northColumns, -1, ch / 2 + V_GAP, sub),
-    ...grid(south, southColumns, 1, ch / 2 + V_GAP, sub)
+    ...grid(north, northColumns, -1, ch / 2 + vGap, sub, gridOpts),
+    ...grid(south, southColumns, 1, ch / 2 + vGap, sub, gridOpts)
   ];
   const wideHalf = Math.max(
     cw / 2,
-    gridWidth(north.length, northColumns, NODE.w) / 2,
-    gridWidth(south.length, southColumns, NODE.w) / 2
+    gridWidth(north.length, northColumns, nodeW, colGap) / 2,
+    gridWidth(south.length, southColumns, nodeW, colGap) / 2
   );
   const lateralX = (height) => {
     const half = height / 2;
-    const clear = half <= ch / 2 + V_GAP - ROW_GAP;
-    return (clear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2;
+    const clear = half <= ch / 2 + vGap - rowGap;
+    return (clear ? cw / 2 : wideHalf) + hGap + nodeW / 2;
   };
   let eastOuter = 0;
   if (oneSided) {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const gapBetween = west.length && east.length ? ROW_GAP * 2 : 0;
+    const westH = columnHeight(west, nodeSize, rowGap, sub);
+    const eastH = columnHeight(east, nodeSize, rowGap, sub);
+    const gapBetween = west.length && east.length ? rowGap * 2 : 0;
     const sharedH = westH + gapBetween + eastH;
     const sharedClear = sharedH / 2 <= ch / 2;
-    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2);
+    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + hGap + nodeW / 2);
     const sharedTop = -sharedH / 2;
-    items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
+    items.push(...column(west, sharedX, sharedTop, nodeSize, rowGap, sub));
     const eastTop = west.length ? sharedTop + westH + gapBetween : sharedTop;
-    items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
+    items.push(...column(east, sharedX, eastTop, nodeSize, rowGap, sub));
   } else {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
+    const westH = columnHeight(west, nodeSize, rowGap, sub);
+    const eastH = columnHeight(east, nodeSize, rowGap, sub);
     const westX = -lateralX(westH);
     const eastX = lateralX(eastH);
-    items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
-    items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
-    eastOuter = east.length ? eastX + NODE.w / 2 : 0;
+    items.push(...column(west, westX, -westH / 2, nodeSize, rowGap, sub));
+    items.push(...column(east, eastX, -eastH / 2, nodeSize, rowGap, sub));
+    eastOuter = east.length ? eastX + nodeW / 2 : 0;
   }
-  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + SIBLING.w / 2;
-  const siblingTop = -(ch / 2 + V_GAP + NODE.h);
-  items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
+  const siblingX = Math.max(eastOuter, wideHalf) + hGap * 0.75 + siblingSize.w / 2;
+  const siblingTop = -(ch / 2 + vGap + nodeH);
+  items.push(...column(siblings, siblingX, siblingTop, siblingSize, siblingGap, sub));
   if (flip) {
     for (const item of items) {
       if (item.zone === "west" || item.zone === "east" || item.zone === "siblings") {
@@ -6660,6 +6988,9 @@ function layout(neighborhood, options = {}) {
   };
   if (flip) out.flip = true;
   if (oneSided) out.oneSided = true;
+  if (norm.density !== LAYOUT_DEFAULTS.density) out.density = norm.density;
+  if (norm.wrapLabels) out.wrapLabels = true;
+  if (norm.edges !== LAYOUT_DEFAULTS.edges) out.edges = norm.edges;
   return out;
 }
 function sideAt(point, center, flip = false) {
@@ -6835,6 +7166,7 @@ function matchConditions(match, fact) {
 }
 
 // src/model/types.js
+var TYPE_HUES = HUES;
 var CHROMATIC_HUES = HUES.slice(0, 7);
 var TYPE_ICONS = Object.freeze([
   "document",
@@ -6892,6 +7224,149 @@ var DEFAULT_TYPE_STYLES = Object.freeze({
   types: Object.freeze({})
 });
 var DEFAULT_TYPE_STYLES_JSON = '{"version":1,"types":{}}';
+var BUILTIN_TYPES = Object.freeze([
+  Object.freeze({ id: "daily", label: "Daily note", icon: "calendar" }),
+  Object.freeze({ id: "week", label: "Week", icon: "timeline-events" }),
+  Object.freeze({ id: "month", label: "Month", icon: "timeline-events" }),
+  Object.freeze({ id: "year", label: "Year", icon: "timeline-events" }),
+  Object.freeze({ id: "block", label: "Block", icon: "paragraph" }),
+  Object.freeze({ id: "drawing", label: "Drawing", icon: "draw" }),
+  Object.freeze({ id: "board", label: "Board", icon: "grid-view" })
+]);
+var FORBIDDEN_STYLE_KEYS = /* @__PURE__ */ new Set(["__proto__", "constructor", "prototype"]);
+function cleanTypeName(name) {
+  if (typeof name !== "string") return "";
+  const clean = name.trim();
+  if (!clean || clean.includes("::") || /[[\]\r\n]/.test(clean)) return "";
+  return clean;
+}
+function serializeTypeStyles(styles) {
+  return JSON.stringify(parseTypeStyles(styles));
+}
+function setTypeStyle(raw, typeName, { icon, hue } = {}) {
+  const styles = parseTypeStyles(raw);
+  const key = String(typeName ?? "").trim().toLowerCase();
+  if (!key || FORBIDDEN_STYLE_KEYS.has(key)) return styles;
+  const current = styles.types[key] ? { ...styles.types[key] } : {};
+  if (icon !== void 0) {
+    const cleanIcon = typeof icon === "string" ? icon.trim() : "";
+    if (!cleanIcon) delete current.icon;
+    else if (ICON_SET.has(cleanIcon)) current.icon = cleanIcon;
+  }
+  if (hue !== void 0) {
+    const cleanHue = typeof hue === "string" ? hue.trim().toLowerCase() : "";
+    if (!cleanHue) delete current.hue;
+    else if (HUE_SET.has(cleanHue)) current.hue = cleanHue;
+  }
+  const nextTypes = { ...styles.types };
+  if (current.icon || current.hue) nextTypes[key] = current;
+  else delete nextTypes[key];
+  return { version: 1, types: nextTypes };
+}
+function summarizeSessionTypes(sessionPageAttrs, typeAttribute = "Type") {
+  const target = String(typeAttribute ?? "Type").trim().toLowerCase();
+  const counts = /* @__PURE__ */ new Map();
+  let refCount = 0;
+  let textCount = 0;
+  if (!target || !sessionPageAttrs) {
+    return { types: [], preferredForm: "ref", refCount: 0, textCount: 0 };
+  }
+  const entries = sessionPageAttrs instanceof Map ? sessionPageAttrs.values() : Object.values(sessionPageAttrs);
+  for (const attrs of entries) {
+    if (!attrs || typeof attrs !== "object") continue;
+    let entry = attrs[target];
+    if (!entry) {
+      for (const [rawKey, candidate] of Object.entries(attrs)) {
+        if (rawKey.trim().toLowerCase() === target || typeof candidate?.name === "string" && candidate.name.trim().toLowerCase() === target) {
+          entry = candidate;
+          break;
+        }
+      }
+    }
+    const rawValues = Array.isArray(entry?.values) ? entry.values : [];
+    const seenOnPage = /* @__PURE__ */ new Set();
+    for (const val of rawValues) {
+      if (!val || typeof val !== "object") continue;
+      let name = "";
+      if (typeof val.title === "string" && val.title.trim()) {
+        name = val.title.trim();
+        refCount += 1;
+      } else if (typeof val.text === "string" && val.text.trim()) {
+        name = val.text.trim();
+        if (!val.uid) textCount += 1;
+      }
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (seenOnPage.has(key)) continue;
+      seenOnPage.add(key);
+      const prev = counts.get(key);
+      if (prev) prev.uses += 1;
+      else counts.set(key, { name, uses: 1 });
+    }
+  }
+  const types = [...counts.values()].sort(
+    (a, b) => b.uses - a.uses || a.name.toLowerCase().localeCompare(b.name.toLowerCase())
+  );
+  const preferredForm = textCount > refCount ? "text" : "ref";
+  return { types, preferredForm, refCount, textCount };
+}
+function mergeTypeRows({ sessionTypes = [], scannedTypes = null, savedStyles = DEFAULT_TYPE_STYLES } = {}) {
+  const styles = parseTypeStyles(savedStyles);
+  const byKey = /* @__PURE__ */ new Map();
+  const source = Array.isArray(scannedTypes) ? scannedTypes : sessionTypes;
+  const scanned = Array.isArray(scannedTypes);
+  const upsert = (rawName, uses, fromScan) => {
+    const name = String(rawName ?? "").trim();
+    const key = name.toLowerCase();
+    if (!key) return;
+    const prev = byKey.get(key);
+    if (prev) {
+      if (fromScan) prev.uses = uses;
+      else if (!prev.fromScan) prev.uses = Math.max(prev.uses ?? 0, uses ?? 0);
+      return;
+    }
+    byKey.set(key, { name, key, uses, fromScan });
+  };
+  for (const row of Array.isArray(source) ? source : []) {
+    if (!row || typeof row.name !== "string") continue;
+    const uses = Number.isFinite(row.uses) ? Math.max(0, Math.floor(row.uses)) : 0;
+    upsert(row.name, uses, scanned);
+  }
+  if (scanned) {
+    for (const row of Array.isArray(sessionTypes) ? sessionTypes : []) {
+      if (!row || typeof row.name !== "string") continue;
+      const key = row.name.trim().toLowerCase();
+      if (key && !byKey.has(key)) {
+        upsert(row.name, Number.isFinite(row.uses) ? Math.max(0, Math.floor(row.uses)) : 0, false);
+      }
+    }
+  }
+  for (const key of Object.keys(styles.types)) {
+    if (!byKey.has(key)) {
+      byKey.set(key, { name: key.charAt(0).toUpperCase() + key.slice(1), key, uses: scanned ? 0 : null, fromScan: false });
+    }
+  }
+  const rows = [...byKey.values()].map((item) => {
+    const custom = styles.types[item.key] ?? {};
+    return {
+      name: item.name,
+      key: item.key,
+      uses: item.uses,
+      icon: custom.icon ?? "",
+      hue: custom.hue ?? "",
+      effectiveIcon: custom.icon || "document",
+      effectiveHue: custom.hue || hashHue(item.name),
+      hasCustomStyle: Boolean(custom.icon || custom.hue)
+    };
+  });
+  rows.sort((a, b) => {
+    const ua = a.uses ?? -1;
+    const ub = b.uses ?? -1;
+    if (ua !== ub) return ub - ua;
+    return a.key < b.key ? -1 : a.key > b.key ? 1 : 0;
+  });
+  return rows;
+}
 var MONTHS_RE = "(?:January|February|March|April|May|June|July|August|September|October|November|December)";
 var DAILY_TITLE_RE = new RegExp(`^${MONTHS_RE} (?:[1-9]|[12]\\d|3[01])(?:st|nd|rd|th), \\d{4}$`);
 var DAILY_UID_RE3 = /^(?:0[1-9]|1[0-2])-(?:0[1-9]|[12]\d|3[01])-\d{4}$/;
@@ -7112,7 +7587,14 @@ var SETTING_IDS = Object.freeze({
   typeStyles: "compass-type-styles",
   labels: "compass-labels",
   hoverDim: "compass-hover-dim",
-  words: "compass-words"
+  words: "compass-words",
+  trailStrip: "compass-trail-strip",
+  layoutDensity: "compass-layout-density",
+  layoutNorthColumns: "compass-layout-north-columns",
+  layoutSouthColumns: "compass-layout-south-columns",
+  layoutNodeWidth: "compass-layout-node-width",
+  layoutWrap: "compass-layout-wrap",
+  layoutEdges: "compass-layout-edges"
 });
 var DEFAULTS = Object.freeze({
   "compass-north": MODEL_DEFAULTS.parent,
@@ -7163,7 +7645,14 @@ var DEFAULTS = Object.freeze({
   "compass-type-styles": DEFAULT_TYPE_STYLES_JSON,
   "compass-labels": true,
   "compass-hover-dim": "always",
-  "compass-words": DEFAULT_WORDS_JSON
+  "compass-words": DEFAULT_WORDS_JSON,
+  "compass-trail-strip": true,
+  "compass-layout-density": LAYOUT_DEFAULTS.density,
+  "compass-layout-north-columns": String(LAYOUT_DEFAULTS.northColumns),
+  "compass-layout-south-columns": String(LAYOUT_DEFAULTS.southColumns),
+  "compass-layout-node-width": String(LAYOUT_DEFAULTS.nodeWidth),
+  "compass-layout-wrap": LAYOUT_DEFAULTS.wrapLabels,
+  "compass-layout-edges": LAYOUT_DEFAULTS.edges
 });
 var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.links,
@@ -7189,14 +7678,18 @@ var SWITCHES = /* @__PURE__ */ new Set([
   SETTING_IDS.calendar,
   SETTING_IDS.skipEmptyDays,
   SETTING_IDS.onThisDay,
-  SETTING_IDS.doneTasks
+  SETTING_IDS.doneTasks,
+  SETTING_IDS.trailStrip,
+  SETTING_IDS.layoutWrap
 ]);
 var SELECT_ITEMS = Object.freeze({
   [SETTING_IDS.sort]: Object.freeze(["connections", "name", "edited", "created"]),
   [SETTING_IDS.view]: VIEWS,
   [SETTING_IDS.weekStart]: Object.freeze(["monday", "sunday"]),
   [SETTING_IDS.mindmapDirection]: Object.freeze(["right", "left", "balanced"]),
-  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"])
+  [SETTING_IDS.hoverDim]: Object.freeze(["always", "alt", "never"]),
+  [SETTING_IDS.layoutDensity]: DENSITY_OPTIONS,
+  [SETTING_IDS.layoutEdges]: EDGE_STYLES
 });
 var ROWS = [
   [SETTING_IDS.north, "Parents (north)", "Attributes whose value sits above the center. The first one is written when you drag a node north. Write `Name|Partner` to pair two fields so each end gets its own word."],
@@ -7241,7 +7734,14 @@ var ROWS = [
   [SETTING_IDS.mindmapGenerations, "Mind Map generations", "How many generations open at first, 1 to 5."],
   [SETTING_IDS.wanderSeconds, "Wander pace", "Seconds per move, 3 to 15."],
   [SETTING_IDS.labels, "Node labels", "Show Name:: labels on nodes instead of page titles."],
-  [SETTING_IDS.hoverDim, "Hover dimming", "Dim unrelated nodes when hovering: always, only while Alt/Option is held, or never."]
+  [SETTING_IDS.hoverDim, "Hover dimming", "Dim unrelated nodes when hovering: always, only while Alt/Option is held, or never."],
+  [SETTING_IDS.trailStrip, "Trail strip", "Show the session trail along the bottom edge of the overlay."],
+  [SETTING_IDS.layoutDensity, "Layout density", "Spacing and card height on the Compass canvas: compact, regular, or roomy."],
+  [SETTING_IDS.layoutNorthColumns, "Parent columns", "How many columns the north (parents) grid uses, 1 to 6."],
+  [SETTING_IDS.layoutSouthColumns, "Child columns", "How many columns the south (children) grid uses, 1 to 8."],
+  [SETTING_IDS.layoutNodeWidth, "Node width", "Width of neighbor cards in pixels, 120 to 300."],
+  [SETTING_IDS.layoutWrap, "Wrap node labels", "Wrap long node titles onto two lines."],
+  [SETTING_IDS.layoutEdges, "Edge style", "Draw edges as smooth curves or straight lines."]
 ];
 function readChoice(value, allowed, fallback) {
   return allowed.includes(value) ? value : fallback;
@@ -7363,7 +7863,14 @@ function readCompassSettings(extensionAPI) {
     typeStyles: parseTypeStyles(read(SETTING_IDS.typeStyles)),
     labels: flag2(read(SETTING_IDS.labels), true),
     hoverDim: readChoice(read(SETTING_IDS.hoverDim), SELECT_ITEMS[SETTING_IDS.hoverDim], "always"),
-    words
+    words,
+    trailStrip: flag2(read(SETTING_IDS.trailStrip), true),
+    layoutDensity: readChoice(read(SETTING_IDS.layoutDensity), DENSITY_OPTIONS, LAYOUT_DEFAULTS.density),
+    layoutNorthColumns: readClampedInt(read(SETTING_IDS.layoutNorthColumns), 1, 6, LAYOUT_DEFAULTS.northColumns),
+    layoutSouthColumns: readClampedInt(read(SETTING_IDS.layoutSouthColumns), 1, 8, LAYOUT_DEFAULTS.southColumns),
+    layoutNodeWidth: readClampedInt(read(SETTING_IDS.layoutNodeWidth), 120, 300, LAYOUT_DEFAULTS.nodeWidth),
+    layoutWrap: flag2(read(SETTING_IDS.layoutWrap), LAYOUT_DEFAULTS.wrapLabels),
+    layoutEdges: readChoice(read(SETTING_IDS.layoutEdges), EDGE_STYLES, LAYOUT_DEFAULTS.edges)
   };
 }
 async function writeSetting(extensionAPI, id, value) {
@@ -9004,6 +9511,17 @@ function createTrail({ cap = DEFAULT_CAP, clock, now } = {}) {
       }
       return out;
     },
+    uniqueEntries() {
+      const seen = /* @__PURE__ */ new Set();
+      const out = [];
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const entry = items[i];
+        if (!entry?.uid || seen.has(entry.uid)) continue;
+        seen.add(entry.uid);
+        out.push(copy(entry));
+      }
+      return out;
+    },
     current() {
       return items.length ? copy(items[items.length - 1]) : null;
     },
@@ -9103,6 +9621,45 @@ async function copyText(text) {
   }
   return copyWithTextarea(value);
 }
+async function readClipboardText() {
+  const clipboard = globalThis.navigator?.clipboard;
+  if (typeof clipboard?.readText !== "function") {
+    return { ok: false, text: "", reason: "unavailable" };
+  }
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve({ ok: false, text: "", reason: "timeout" });
+    }, CLIPBOARD_TIMEOUT_MS);
+    timer?.unref?.();
+    let pending;
+    try {
+      pending = clipboard.readText();
+    } catch {
+      clearTimeout(timer);
+      settled = true;
+      resolve({ ok: false, text: "", reason: "denied" });
+      return;
+    }
+    Promise.resolve(pending).then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (typeof value === "string") resolve({ ok: true, text: value });
+        else resolve({ ok: false, text: "", reason: "denied" });
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve({ ok: false, text: "", reason: "denied" });
+      }
+    );
+  });
+}
 async function copyBlob(blob) {
   if (!blob) return false;
   const clipboard = globalThis.navigator?.clipboard;
@@ -9170,6 +9727,167 @@ function createTrail2(ctx) {
   let startBtn = null;
   let refreshTimer = null;
   let justOpened = false;
+  let strip = null;
+  let stripItems = null;
+  let stripMore = null;
+  let stripGhost = null;
+  let stripDrag = null;
+  let suppressClickUntil = 0;
+  function hasAddFeature() {
+    return typeof ctx?.features?.get?.("add")?.open === "function";
+  }
+  function isStripEnabled() {
+    return ctx?.state?.settings?.trailStrip !== false;
+  }
+  function isCompassView() {
+    const view = ctx?.dom?.root?.dataset?.view || ctx?.features?.get?.("views")?.current?.()?.view;
+    return !view || view === "compass";
+  }
+  function setHotHint(side) {
+    const hints = ctx?.dom?.stage?.querySelectorAll?.(".compass-hint");
+    if (!hints) return;
+    for (const hint of hints) {
+      const match = Boolean(side && hint.classList?.contains?.(`compass-hint-${side}`));
+      hint.classList?.toggle?.("compass-hint-hot", match);
+    }
+  }
+  function clearStripDrag() {
+    if (stripDrag?.hoveredNodeEl) {
+      stripDrag.hoveredNodeEl.classList?.remove?.("compass-drop-target");
+    }
+    stripDrag = null;
+    if (stripGhost) stripGhost.hidden = true;
+    ctx?.dom?.root?.classList?.remove?.("compass-dragging");
+    setHotHint(null);
+  }
+  function renderStrip() {
+    if (!strip || !stripItems || !stripMore) return;
+    const unique = trail.uniqueEntries();
+    const visible = isStripEnabled() && unique.length > 0;
+    strip.hidden = !visible;
+    ctx?.dom?.root?.classList?.toggle?.("compass-has-trail-strip", visible);
+    stripItems.replaceChildren();
+    stripMore.hidden = true;
+    stripMore.textContent = "";
+    if (!visible) return;
+    const currentUid = ctx?.state?.current || unique[0]?.uid || "";
+    const draggable = hasAddFeature();
+    const pageNodes = unique.filter((entry) => entry.kind !== "block").map((entry) => ({ uid: entry.uid, kind: "page", title: entry.title }));
+    const sessionAttrs = typeof ctx?.sessionAttrs === "function" ? ctx.sessionAttrs() : null;
+    const factMap = pageNodes.length && sessionAttrs ? factsFor(pageNodes, sessionAttrs, { typeAttribute: ctx?.state?.settings?.typeAttribute || "Type" }) : null;
+    const built = [];
+    for (const entry of unique) {
+      const live = ctx?.host?.entity?.(entry.uid) ?? null;
+      const missing = live == null;
+      if (!missing && live.kind === "page" && live.title && live.title !== entry.title) {
+        trail.retitle(entry.uid, live.title);
+        entry.title = live.title;
+      }
+      const displayTitle = !missing && live?.title ? live.title : entry.title || entry.uid;
+      const item = ctx.button("compass-trail-strip-item");
+      item.dataset.uid = entry.uid;
+      item.dataset.kind = entry.kind;
+      item.dataset.draggable = draggable && !missing ? "true" : "false";
+      if (draggable && !missing) item.classList.add("compass-trail-strip-draggable");
+      if (entry.uid === currentUid) {
+        item.classList.add("compass-trail-strip-current");
+        item.setAttribute("aria-current", "page");
+      }
+      if (missing) {
+        item.classList.add("compass-trail-strip-missing");
+        item.disabled = true;
+      }
+      item.title = displayTitle;
+      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+        const info = ctx.typeInfo({ uid: entry.uid, kind: entry.kind, title: displayTitle }, factMap);
+        const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+        ctx.applyHue?.(ic, info.hue);
+        item.append(ic);
+      }
+      item.append(ctx.el("span", "compass-trail-strip-title", displayTitle));
+      stripItems.append(item);
+      built.push(item);
+    }
+    const availWidth = strip.clientWidth ? strip.clientWidth - 20 : 0;
+    if (availWidth <= 0 || built.length <= 1) return;
+    const gap = 6;
+    const widths = built.map((el2) => {
+      const rectW = el2.getBoundingClientRect?.().width ?? 0;
+      return Math.ceil(rectW || el2.offsetWidth || 0);
+    });
+    const totalAll = widths.reduce((sum, w, idx) => sum + w + (idx > 0 ? gap : 0), 0);
+    if (totalAll <= availWidth) return;
+    const moreReserve = 44;
+    const budget = Math.max(80, availWidth - moreReserve - gap);
+    let used = 0;
+    let keep = 0;
+    for (let i = 0; i < widths.length; i += 1) {
+      const next = used + (i > 0 ? gap : 0) + widths[i];
+      if (i > 0 && next > budget) break;
+      used = next;
+      keep = i + 1;
+    }
+    const overflow = built.length - keep;
+    if (overflow > 0) {
+      for (let i = keep; i < built.length; i += 1) {
+        built[i].remove();
+      }
+      stripMore.textContent = `+${overflow}`;
+      stripMore.title = `Show all ${built.length} visited pages`;
+      stripMore.setAttribute("aria-label", `Show ${overflow} more pages in Footprints`);
+      stripMore.hidden = false;
+    }
+  }
+  function findDropNodeAt(clientX, clientY, draggedUid) {
+    const world = ctx?.dom?.world;
+    if (!world || typeof world.querySelectorAll !== "function") return null;
+    const candidates = world.querySelectorAll(".compass-node[data-uid]");
+    for (const el2 of candidates) {
+      if (!el2 || el2.hidden) continue;
+      if (el2.dataset.kind === "group") continue;
+      if (el2.dataset.uid === draggedUid) continue;
+      const rect = el2.getBoundingClientRect?.();
+      if (!rect || rect.width === 0 && rect.height === 0) continue;
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return el2;
+      }
+    }
+    return null;
+  }
+  function updateStripDragTarget(clientX, clientY) {
+    if (!stripDrag) return;
+    if (stripDrag.hoveredNodeEl) {
+      stripDrag.hoveredNodeEl.classList?.remove?.("compass-drop-target");
+      stripDrag.hoveredNodeEl = null;
+    }
+    stripDrag.hoveredUid = null;
+    stripDrag.hoveredSide = null;
+    const stage = ctx?.dom?.stage;
+    const stageRect = stage?.getBoundingClientRect?.();
+    const insideStage = Boolean(
+      stageRect && stageRect.width > 0 && stageRect.height > 0 && clientX >= stageRect.left && clientX <= stageRect.right && clientY >= stageRect.top && clientY <= stageRect.bottom
+    );
+    if (!insideStage) {
+      setHotHint(null);
+      return;
+    }
+    const hitNode = findDropNodeAt(clientX, clientY, stripDrag.uid);
+    if (hitNode) {
+      stripDrag.hoveredNodeEl = hitNode;
+      stripDrag.hoveredUid = hitNode.dataset.uid;
+      hitNode.classList?.add?.("compass-drop-target");
+      setHotHint(null);
+      return;
+    }
+    if (isCompassView() && ctx?.state?.geometry?.center && typeof ctx?.clientToWorld === "function") {
+      const worldPt = ctx.clientToWorld(clientX, clientY);
+      const side = sideAt(worldPt, ctx.state.geometry.center, ctx.state.geometry.flip === true);
+      stripDrag.hoveredSide = side;
+      setHotHint(side);
+    } else {
+      setHotHint(null);
+    }
+  }
   function isPanelOpen() {
     return Boolean(panel && !panel.hidden);
   }
@@ -9302,6 +10020,7 @@ function createTrail2(ctx) {
     } else {
       trail.startHere();
     }
+    renderStrip();
     if (isPanelOpen()) {
       renderPanel({ preserveScroll: false });
       const newest = listEl?.querySelector(".compass-trail-row:not(:disabled)") ?? startBtn;
@@ -9339,6 +10058,94 @@ function createTrail2(ctx) {
     footer.append(copyBtn, startBtn);
     panel.append(header, listEl, footer);
     ctx.lifecycle.node(panel, ctx.dom.root);
+    strip = ctx.el("div", "compass-trail-strip");
+    strip.hidden = true;
+    strip.setAttribute("role", "navigation");
+    strip.setAttribute("aria-label", "Session trail");
+    stripItems = ctx.el("div", "compass-trail-strip-items");
+    stripMore = ctx.button("compass-trail-strip-more", "", "Show all footprints");
+    stripMore.hidden = true;
+    strip.append(stripItems, stripMore);
+    ctx.lifecycle.node(strip, ctx.dom.root);
+    if (ctx.dom.stage && typeof ctx.dom.stage.after === "function") {
+      ctx.dom.stage.after(strip);
+    }
+    stripGhost = ctx.el("div", "compass-ghost compass-trail-strip-ghost");
+    stripGhost.hidden = true;
+    stripGhost.setAttribute("aria-hidden", "true");
+    ctx.lifecycle.node(stripGhost, ctx.dom.root);
+    ctx.lifecycle.event(stripMore, "click", () => open());
+    ctx.lifecycle.event(stripItems, "click", (event) => {
+      if (Date.now() < suppressClickUntil) return;
+      const item = event.target?.closest?.(".compass-trail-strip-item");
+      if (!item || item.disabled || !item.dataset.uid) return;
+      ctx?.focusUid?.(item.dataset.uid);
+    });
+    ctx.lifecycle.event(stripItems, "pointerdown", (event) => {
+      if (!hasAddFeature()) return;
+      if (event.button != null && event.button !== 0) return;
+      const item = event.target?.closest?.(".compass-trail-strip-item");
+      if (!item || item.disabled || !item.dataset.uid) return;
+      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+      stripDrag = {
+        uid: item.dataset.uid,
+        kind: item.dataset.kind || "page",
+        title: item.title || item.textContent || item.dataset.uid,
+        startX: event.clientX,
+        startY: event.clientY,
+        active: false,
+        hoveredNodeEl: null,
+        hoveredUid: null,
+        hoveredSide: null
+      };
+    });
+    const docForDrag = globalThis.document ?? ctx.dom.root;
+    ctx.lifecycle.event(docForDrag, "pointermove", (event) => {
+      if (!stripDrag) return;
+      if (!Number.isFinite(event.clientX) || !Number.isFinite(event.clientY)) return;
+      if (!stripDrag.active) {
+        if (Math.hypot(event.clientX - stripDrag.startX, event.clientY - stripDrag.startY) < 5) return;
+        stripDrag.active = true;
+        stripGhost.textContent = stripDrag.title;
+        stripGhost.hidden = false;
+        if (isCompassView()) ctx.dom.root.classList.add("compass-dragging");
+      }
+      const rootRect = ctx.dom.root.getBoundingClientRect?.() ?? { left: 0, top: 0 };
+      stripGhost.style.left = `${Math.round(event.clientX - rootRect.left + 12)}px`;
+      stripGhost.style.top = `${Math.round(event.clientY - rootRect.top - 12)}px`;
+      updateStripDragTarget(event.clientX, event.clientY);
+    });
+    const finishStripDrag = (event) => {
+      if (!stripDrag) return;
+      const drag = stripDrag;
+      if (drag.active && event.type !== "pointercancel" && Number.isFinite(event.clientX) && Number.isFinite(event.clientY)) {
+        updateStripDragTarget(event.clientX, event.clientY);
+      }
+      const { active, uid, hoveredUid, hoveredSide } = drag;
+      clearStripDrag();
+      if (!active || event.type === "pointercancel") return;
+      suppressClickUntil = Date.now() + 250;
+      const target = ctx?.host?.entity?.(uid);
+      if (!target) return;
+      const anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY) ? { x: event.clientX, y: event.clientY } : void 0;
+      if (hoveredUid) {
+        const owner = ctx?.host?.entity?.(hoveredUid);
+        if (owner) {
+          ctx?.features?.get?.("add")?.open?.({ owner, target, anchor });
+        }
+      } else if (hoveredSide) {
+        ctx?.features?.get?.("add")?.open?.({ side: hoveredSide, target, anchor });
+      }
+    };
+    ctx.lifecycle.event(docForDrag, "pointerup", finishStripDrag);
+    ctx.lifecycle.event(docForDrag, "pointercancel", finishStripDrag);
+    if (typeof globalThis.ResizeObserver === "function") {
+      const stripObs = new globalThis.ResizeObserver(() => {
+        if (!strip.hidden) renderStrip();
+      });
+      stripObs.observe(strip);
+      ctx.lifecycle.add(() => stripObs.disconnect());
+    }
     ctx.lifecycle.event(barBtn, "click", () => toggle());
     ctx.lifecycle.event(copyBtn, "click", () => {
       void copyMarkdown();
@@ -9413,14 +10220,22 @@ function createTrail2(ctx) {
     if (globalThis.addEventListener) {
       ctx.lifecycle.event(globalThis, "resize", () => {
         if (isPanelOpen()) placePanel();
+        if (strip && !strip.hidden) renderStrip();
       });
     }
-    ctx.lifecycle.add(() => stopRefreshTimer());
+    ctx.lifecycle.add(() => {
+      stopRefreshTimer();
+      clearStripDrag();
+      ctx.dom.root.classList.remove("compass-has-trail-strip");
+    });
   }
   return {
     name: "trail",
     entries() {
       return trail.entries();
+    },
+    uniqueEntries() {
+      return trail.uniqueEntries();
     },
     markdown() {
       return trail.markdown();
@@ -9429,6 +10244,9 @@ function createTrail2(ctx) {
     open,
     close: () => close({ restoreFocus: false }),
     toggle,
+    onSettings() {
+      renderStrip();
+    },
     onNavigate({ uid, changed } = {}) {
       if (!uid) return;
       if (changed || trail.size === 0) {
@@ -9437,6 +10255,7 @@ function createTrail2(ctx) {
           renderPanel({ preserveScroll: true });
         }
       }
+      renderStrip();
     },
     afterRender({ hood } = {}) {
       const center = hood?.center;
@@ -9446,11 +10265,17 @@ function createTrail2(ctx) {
           renderPanel({ preserveScroll: true, preserveFocus: true });
         }
       }
+      renderStrip();
     },
     onClose() {
+      clearStripDrag();
       close({ restoreFocus: false });
     },
     onEscape() {
+      if (stripDrag) {
+        clearStripDrag();
+        return true;
+      }
       if (!isPanelOpen()) return false;
       close({ restoreFocus: true });
       return true;
@@ -11916,16 +12741,31 @@ function createMindMap(ctx) {
 
 // src/model/facets.js
 var FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
-var VALID_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "role", "kind", "rule"]);
-var AUTO_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "kind"]);
-var VALID_LAYOUTS = /* @__PURE__ */ new Set(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
-var VALID_ROLES = /* @__PURE__ */ new Set(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
-var VALID_KINDS = /* @__PURE__ */ new Set(["page", "block", "drawing", "region", "board", "card", "empty"]);
-var RULE_SINGLE_FIELDS = /* @__PURE__ */ new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
-var RULE_OPS = /* @__PURE__ */ new Set(["exists", "missing", "is", "is-not", "contains", "not-contains"]);
-var VALUE_OPS = /* @__PURE__ */ new Set(["is", "is-not", "contains", "not-contains"]);
-var RESERVED_CATEGORY_IDS = /* @__PURE__ */ new Set(["unassigned", "conflicting"]);
-var ID_PATTERN = /^[a-z0-9-]+$/;
+var FACET_SCHEMA = Object.freeze({
+  idPattern: "^[a-z0-9-]+$",
+  sources: Object.freeze(["attribute", "type", "role", "kind", "rule"]),
+  autoSources: Object.freeze(["attribute", "type", "kind"]),
+  layouts: Object.freeze(["circular", "concentric", "horizontal", "vertical", "quadrants"]),
+  roles: Object.freeze(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]),
+  kinds: Object.freeze(["page", "block", "drawing", "region", "board", "card", "empty"]),
+  ruleFields: Object.freeze(["title", "kind", "group", "type", "role", "zone", "style", "label"]),
+  ruleOperators: Object.freeze(["exists", "missing", "is", "is-not", "contains", "not-contains"]),
+  valueOperators: Object.freeze(["is", "is-not", "contains", "not-contains"]),
+  reservedCategoryIds: Object.freeze(["unassigned", "conflicting"]),
+  colors: HUES,
+  minCategories: 2,
+  maxCategories: 7
+});
+var VALID_SOURCES = new Set(FACET_SCHEMA.sources);
+var AUTO_SOURCES = new Set(FACET_SCHEMA.autoSources);
+var VALID_LAYOUTS = new Set(FACET_SCHEMA.layouts);
+var VALID_ROLES = new Set(FACET_SCHEMA.roles);
+var VALID_KINDS = new Set(FACET_SCHEMA.kinds);
+var RULE_SINGLE_FIELDS = new Set(FACET_SCHEMA.ruleFields);
+var RULE_OPS = new Set(FACET_SCHEMA.ruleOperators);
+var VALUE_OPS = new Set(FACET_SCHEMA.valueOperators);
+var RESERVED_CATEGORY_IDS = new Set(FACET_SCHEMA.reservedCategoryIds);
+var ID_PATTERN = new RegExp(FACET_SCHEMA.idPattern);
 var LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
 var STATUS_NEUTRAL_COLOR = "grey";
 var BUILTIN_PRESETS = Object.freeze([
@@ -12189,8 +13029,8 @@ function validatePreset(raw) {
     } else {
       categories = "auto";
     }
-  } else if (!Array.isArray(rawCategories) || rawCategories.length < 2 || rawCategories.length > 7) {
-    errors.push("A preset needs 2 to 7 categories.");
+  } else if (!Array.isArray(rawCategories) || rawCategories.length < FACET_SCHEMA.minCategories || rawCategories.length > FACET_SCHEMA.maxCategories) {
+    errors.push(`A preset needs ${FACET_SCHEMA.minCategories} to ${FACET_SCHEMA.maxCategories} categories.`);
   } else if (VALID_SOURCES.has(source)) {
     const seenIds = /* @__PURE__ */ new Set();
     const normalized = rawCategories.map((cat, idx) => validateCategory(cat, idx, source, seenIds, errors));
@@ -13105,6 +13945,730 @@ function facetEdges(geo) {
   return out;
 }
 
+// src/model/lens.js
+var FIELDS = Object.freeze({
+  node: Object.freeze([
+    Object.freeze({ field: "title", label: "Title" }),
+    Object.freeze({ field: "kind", label: "Kind" }),
+    Object.freeze({ field: "type", label: "Type" }),
+    Object.freeze({ field: "attr:", label: "Attribute…" })
+  ]),
+  relationship: Object.freeze([
+    Object.freeze({ field: "role", label: "Role" }),
+    Object.freeze({ field: "zone", label: "Zone" }),
+    Object.freeze({ field: "style", label: "Style" }),
+    Object.freeze({ field: "label", label: "Label" })
+  ])
+});
+var OPERATORS = Object.freeze([
+  Object.freeze({ op: "is", label: "Is", needsValue: true }),
+  Object.freeze({ op: "is-not", label: "Is not", needsValue: true }),
+  Object.freeze({ op: "contains", label: "Contains", needsValue: true }),
+  Object.freeze({ op: "not-contains", label: "Does not contain", needsValue: true }),
+  Object.freeze({ op: "exists", label: "Exists", needsValue: false }),
+  Object.freeze({ op: "missing", label: "Missing", needsValue: false })
+]);
+var EXAMPLE_LENSES = Object.freeze([
+  Object.freeze({
+    id: "typed-only",
+    name: "Typed relations only",
+    enabled: false,
+    scope: "relationship",
+    effect: "hide",
+    match: Object.freeze({
+      any: Object.freeze([
+        Object.freeze({ field: "style", op: "is", value: "link" }),
+        Object.freeze({ field: "style", op: "is", value: "mention" })
+      ])
+    }),
+    style: Object.freeze({ fill: "", border: "", text: "" })
+  }),
+  Object.freeze({
+    id: "highlight-challengers",
+    name: "Highlight challengers",
+    enabled: false,
+    scope: "relationship",
+    effect: "style",
+    match: Object.freeze({
+      any: Object.freeze([
+        Object.freeze({ field: "role", op: "is", value: "challenger" }),
+        Object.freeze({ field: "role", op: "is", value: "next" })
+      ])
+    }),
+    style: Object.freeze({ fill: "", border: "#ea580c", text: "" })
+  }),
+  Object.freeze({
+    id: "tasks",
+    name: "Tasks",
+    enabled: false,
+    scope: "node",
+    effect: "show",
+    match: Object.freeze({
+      all: Object.freeze([
+        Object.freeze({ field: "type", op: "is", value: "Task" })
+      ])
+    }),
+    style: Object.freeze({ fill: "", border: "", text: "" })
+  })
+]);
+var LENS_SCHEMA = Object.freeze({
+  idPattern: "^[a-z0-9-]+$",
+  scopes: Object.freeze(["node", "relationship"]),
+  effects: Object.freeze(["show", "hide", "style"]),
+  nodeFields: Object.freeze(["title", "kind", "group", "type", "attr:<AttributeName>"]),
+  relationshipFields: Object.freeze(["role", "zone", "style", "label"]),
+  directFields: Object.freeze(["title", "kind", "group", "type", "role", "zone", "style", "label"]),
+  operators: Object.freeze(OPERATORS.map((item) => item.op)),
+  noValueOperators: Object.freeze(OPERATORS.filter((item) => !item.needsValue).map((item) => item.op)),
+  matchModes: Object.freeze(["all", "any"]),
+  styleKeys: Object.freeze(["fill", "border", "text"])
+});
+var VALID_ID = new RegExp(LENS_SCHEMA.idPattern);
+var SCOPES = new Set(LENS_SCHEMA.scopes);
+var EFFECTS = new Set(LENS_SCHEMA.effects);
+var DIRECT_FIELDS = new Set(LENS_SCHEMA.directFields);
+var OPERATOR_BY_OP = new Map(OPERATORS.map((item) => [item.op, item]));
+var COLOR_CHARS = /^[A-Za-z0-9#(),.% ]+$/;
+var HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
+var FUNC_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?=.*[0-9])[A-Za-z0-9,%. ]+\)$/i;
+function isPlainObject2(value) {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+function slugLensId(name, existingIds = []) {
+  const base = String(name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "lens";
+  const taken = existingIds instanceof Set ? existingIds : new Set(Array.isArray(existingIds) ? existingIds : []);
+  if (!taken.has(base)) return base;
+  let suffix = 2;
+  while (taken.has(`${base}-${suffix}`)) suffix += 1;
+  return `${base}-${suffix}`;
+}
+function isValidColor(value) {
+  if (!value || value.length > 40) return false;
+  if (!COLOR_CHARS.test(value)) return false;
+  return HEX_COLOR.test(value) || FUNC_COLOR.test(value);
+}
+function normalizeCondition(raw, errors) {
+  if (!isPlainObject2(raw)) {
+    errors.push("Each condition must be an object.");
+    return null;
+  }
+  const rawField = typeof raw.field === "string" ? raw.field.trim() : "";
+  let field = "";
+  if (rawField.startsWith("attr:")) {
+    const attrName = rawField.slice(5).trim();
+    if (!attrName) errors.push("Enter an attribute name.");
+    else field = `attr:${attrName}`;
+  } else if (DIRECT_FIELDS.has(rawField)) {
+    field = rawField;
+  } else {
+    errors.push("Choose a valid condition field.");
+  }
+  const rawOp = typeof raw.op === "string" ? raw.op.trim() : "";
+  const operator = OPERATOR_BY_OP.get(rawOp);
+  if (!operator) {
+    errors.push("Choose a valid operator.");
+    return null;
+  }
+  if (!operator.needsValue) {
+    return field ? { field, op: operator.op } : null;
+  }
+  const value = typeof raw.value === "string" ? raw.value.trim() : "";
+  if (!value) {
+    errors.push("Enter a value for every condition.");
+    return null;
+  }
+  return field ? { field, op: operator.op, value } : null;
+}
+function validateLens(raw) {
+  if (!isPlainObject2(raw)) return { ok: false, errors: ["Lens must be an object."] };
+  const errors = [];
+  const name = typeof raw.name === "string" ? raw.name.trim() : "";
+  if (!name) errors.push("Enter a name for the lens.");
+  let id = "";
+  if (raw.id === void 0) {
+    id = slugLensId(name);
+  } else if (typeof raw.id === "string" && VALID_ID.test(raw.id.trim())) {
+    id = raw.id.trim();
+  } else {
+    errors.push("Lens ID may only use lowercase letters, digits, and hyphens.");
+  }
+  let enabled = false;
+  if (raw.enabled !== void 0) {
+    if (typeof raw.enabled === "boolean") enabled = raw.enabled;
+    else errors.push("Enabled must be true or false.");
+  }
+  let scope = "node";
+  if (raw.scope !== void 0) {
+    if (SCOPES.has(raw.scope)) scope = raw.scope;
+    else errors.push("Scope must be node or relationship.");
+  }
+  const effect = typeof raw.effect === "string" ? raw.effect.trim() : "";
+  if (!EFFECTS.has(effect)) errors.push("Effect must be show, hide, or style.");
+  const match = {};
+  if (!isPlainObject2(raw.match)) {
+    errors.push("Match rules are required.");
+  } else {
+    const hasAll = raw.match.all !== void 0;
+    const hasAny = raw.match.any !== void 0;
+    if (hasAll && !Array.isArray(raw.match.all)) errors.push("Match all must be a list.");
+    if (hasAny && !Array.isArray(raw.match.any)) errors.push("Match any must be a list.");
+    const rawAll = Array.isArray(raw.match.all) ? raw.match.all : [];
+    const rawAny = Array.isArray(raw.match.any) ? raw.match.any : [];
+    if (!rawAll.length && !rawAny.length) {
+      errors.push("Add at least one condition.");
+    } else {
+      const all = rawAll.map((item) => normalizeCondition(item, errors)).filter(Boolean);
+      const any = rawAny.map((item) => normalizeCondition(item, errors)).filter(Boolean);
+      if (all.length) match.all = all;
+      if (any.length) match.any = any;
+    }
+  }
+  const style = { fill: "", border: "", text: "" };
+  if (raw.style !== void 0 && !isPlainObject2(raw.style)) {
+    errors.push("Style must be an object.");
+  } else if (raw.style) {
+    for (const key of LENS_SCHEMA.styleKeys) {
+      const rawColor = raw.style[key];
+      if (rawColor === void 0 || rawColor === "") continue;
+      if (typeof rawColor !== "string") {
+        errors.push(`Invalid ${key} color.`);
+        continue;
+      }
+      const trimmed = rawColor.trim();
+      if (!trimmed) continue;
+      if (!isValidColor(trimmed)) {
+        errors.push(`Invalid ${key} color.`);
+      } else {
+        style[key] = trimmed;
+      }
+    }
+  }
+  if (errors.length) return { ok: false, errors: [...new Set(errors)] };
+  return {
+    ok: true,
+    lens: { id, name, enabled, scope, effect, match, style }
+  };
+}
+function normalizeLenses(list) {
+  if (!Array.isArray(list)) return [];
+  const seen = /* @__PURE__ */ new Set();
+  const out = [];
+  for (const item of list) {
+    const result = validateLens(item);
+    if (!result.ok || seen.has(result.lens.id)) continue;
+    seen.add(result.lens.id);
+    out.push(result.lens);
+  }
+  return out;
+}
+function factEntries(facts) {
+  if (!facts) return [];
+  if (facts instanceof Map) return [...facts.entries()];
+  if (Array.isArray(facts)) {
+    const out = [];
+    for (const fact of facts) {
+      if (typeof fact?.uid === "string" && fact.uid) out.push([fact.uid, fact]);
+    }
+    return out;
+  }
+  if (typeof facts === "object") return Object.entries(facts);
+  return [];
+}
+function evaluateLenses(lenses, facts) {
+  const hidden = /* @__PURE__ */ new Set();
+  const styles = /* @__PURE__ */ new Map();
+  const entries = factEntries(facts);
+  if (!entries.length) return { hidden, styles };
+  const active = Array.isArray(lenses) ? lenses.filter((lens) => lens?.enabled === true) : [];
+  const showLenses = active.filter((lens) => lens.effect === "show");
+  const hideLenses = active.filter((lens) => lens.effect === "hide");
+  const styleLenses = active.filter((lens) => lens.effect === "style");
+  for (const [uid, fact] of entries) {
+    if (typeof uid !== "string" || !uid || !fact || typeof fact !== "object") continue;
+    if (showLenses.length > 0 && !showLenses.some((lens) => matchConditions(lens.match, fact))) {
+      hidden.add(uid);
+      continue;
+    }
+    if (hideLenses.some((lens) => matchConditions(lens.match, fact))) {
+      hidden.add(uid);
+      continue;
+    }
+    if (!styleLenses.length) continue;
+    let fill = "";
+    let border = "";
+    let text = "";
+    for (const lens of styleLenses) {
+      if (!matchConditions(lens.match, fact)) continue;
+      if (lens.style?.fill) fill = lens.style.fill;
+      if (lens.style?.border) border = lens.style.border;
+      if (lens.style?.text) text = lens.style.text;
+    }
+    if (fill || border || text) {
+      styles.set(uid, { fill, border, text });
+    }
+  }
+  return { hidden, styles };
+}
+function typeFilter(facts, selectedTypes) {
+  const hidden = /* @__PURE__ */ new Set();
+  const selected = selectedTypes instanceof Set ? selectedTypes : new Set(Array.isArray(selectedTypes) ? selectedTypes : []);
+  if (selected.size === 0) return hidden;
+  for (const [uid, fact] of factEntries(facts)) {
+    if (typeof uid !== "string" || !uid || !fact || typeof fact !== "object") continue;
+    const type = typeof fact.type === "string" ? fact.type : "";
+    if (!selected.has(type)) hidden.add(uid);
+  }
+  return hidden;
+}
+function typesPresent(facts) {
+  const counts = /* @__PURE__ */ new Map();
+  for (const [, fact] of factEntries(facts)) {
+    if (!fact || typeof fact !== "object") continue;
+    const type = typeof fact.type === "string" ? fact.type : "";
+    counts.set(type, (counts.get(type) ?? 0) + 1);
+  }
+  const named = [];
+  let untypedCount = 0;
+  for (const [type, count2] of counts.entries()) {
+    if (type === "") untypedCount = count2;
+    else named.push({ type, count: count2 });
+  }
+  named.sort((a, b) => b.count - a.count || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
+  if (untypedCount > 0) named.push({ type: "", count: untypedCount });
+  return named;
+}
+function lensToJson(lens) {
+  const validated = validateLens(lens);
+  return JSON.stringify(validated.ok ? validated.lens : lens, null, 2);
+}
+function lensFromJson(text) {
+  if (typeof text !== "string" || !text.trim()) {
+    return { ok: false, errors: ["Paste lens JSON to import."] };
+  }
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    return { ok: false, errors: ["Invalid JSON."] };
+  }
+  return validateLens(parsed);
+}
+
+// src/model/prompt.js
+var PRESET_EXAMPLES = Object.freeze([
+  Object.freeze({
+    id: "priority-lanes",
+    name: "Priority lanes",
+    help: "Sort neighbors into Priority:: columns.",
+    source: "attribute",
+    attribute: "Priority",
+    layout: "horizontal",
+    edges: true,
+    focusInCategory: false,
+    hideEmptyStatus: true,
+    categories: Object.freeze([
+      Object.freeze({ id: "high", label: "High", values: Object.freeze(["High", "Urgent"]), color: "red" }),
+      Object.freeze({ id: "medium", label: "Medium", values: Object.freeze(["Medium"]), color: "amber" }),
+      Object.freeze({ id: "low", label: "Low", values: Object.freeze(["Low"]), color: "blue" })
+    ])
+  }),
+  Object.freeze({
+    id: "work-split",
+    name: "Work split",
+    help: "Split active tasks from supporting sources using rules.",
+    source: "rule",
+    layout: "circular",
+    edges: true,
+    focusInCategory: false,
+    hideEmptyStatus: true,
+    categories: Object.freeze([
+      Object.freeze({
+        id: "active-tasks",
+        label: "Active tasks",
+        color: "teal",
+        match: Object.freeze({
+          all: Object.freeze([
+            Object.freeze({ field: "type", op: "is", value: "Task" }),
+            Object.freeze({ field: "attr:Status", op: "is-not", value: "Done" })
+          ])
+        })
+      }),
+      Object.freeze({
+        id: "sources",
+        label: "Sources",
+        color: "purple",
+        match: Object.freeze({
+          all: Object.freeze([
+            Object.freeze({ field: "type", op: "is", value: "Source" })
+          ])
+        })
+      })
+    ])
+  })
+]);
+function quotedList(values) {
+  return (Array.isArray(values) ? values : []).map((v) => `"${v}"`).join(", ");
+}
+function formatGraphContext({ words = [], types = [] } = {}) {
+  const lines = ["Graph vocabulary known in this session (names only):"];
+  const bySide = /* @__PURE__ */ new Map();
+  for (const word of Array.isArray(words) ? words : []) {
+    const name = typeof word?.name === "string" ? word.name.trim() : "";
+    const side = typeof word?.side === "string" ? word.side.trim() : "";
+    if (!name) continue;
+    const label = SIDE_LABELS[side] ?? (side || "Unassigned");
+    if (!bySide.has(label)) bySide.set(label, []);
+    const bucket = bySide.get(label);
+    if (!bucket.includes(name)) bucket.push(name);
+  }
+  if (bySide.size > 0) {
+    lines.push("Relation words by side:");
+    for (const [sideLabel, names] of bySide.entries()) {
+      lines.push(`- ${sideLabel}: ${names.join(", ")}`);
+    }
+  } else {
+    lines.push("Relation words: none observed yet.");
+  }
+  const cleanTypes = [];
+  const seenTypes = /* @__PURE__ */ new Set();
+  for (const item of Array.isArray(types) ? types : []) {
+    const name = typeof item === "string" ? item.trim() : typeof item?.name === "string" ? item.name.trim() : "";
+    const key = name.toLowerCase();
+    if (!key || seenTypes.has(key)) continue;
+    seenTypes.add(key);
+    cleanTypes.push(name);
+  }
+  if (cleanTypes.length > 0) {
+    lines.push(`Types: ${cleanTypes.join(", ")}`);
+  } else {
+    lines.push("Types: none observed yet.");
+  }
+  return lines.join("\n");
+}
+function buildLensPrompt({
+  words = [],
+  types = [],
+  schema = LENS_SCHEMA,
+  examples = EXAMPLE_LENSES.slice(0, 2)
+} = {}) {
+  const s = schema ?? LENS_SCHEMA;
+  const worked = (Array.isArray(examples) && examples.length >= 2 ? examples : EXAMPLE_LENSES).slice(0, 2);
+  const sections = [
+    "Write a Roam Compass Lens in JSON.",
+    "",
+    "What a lens is:",
+    "A lens is a saved rule that shows, hides, or styles matching nodes on the Compass map without modifying the Roam graph.",
+    "",
+    "JSON format (every field and allowed value):",
+    `- "id" (optional string): lowercase letters, digits, and hyphens (${s.idPattern}).`,
+    '- "name" (required string): short human-readable label.',
+    '- "enabled" (optional boolean): true or false (default false).',
+    `- "scope" (optional string): ${quotedList(s.scopes)} (default "${s.scopes[0]}").`,
+    `- "effect" (required string): ${quotedList(s.effects)}.`,
+    `- "match" (required object): at least one non-empty array under ${quotedList(s.matchModes)}.`,
+    "  Each condition is { field, op, value }:",
+    `  - Node fields: ${quotedList(s.nodeFields)}`,
+    `  - Relationship fields: ${quotedList(s.relationshipFields)}`,
+    `  - Operators ("op"): ${quotedList(s.operators)}`,
+    `  - Operators that omit "value": ${quotedList(s.noValueOperators)}; all other operators require a non-empty string "value".`,
+    `- "style" (optional object, used when effect is "style"): keys ${quotedList(s.styleKeys)} with valid CSS hex or color function values, or "".`,
+    "",
+    "Worked examples:",
+    "Example 1:",
+    "```json",
+    JSON.stringify(worked[0], null, 2),
+    "```",
+    "Example 2:",
+    "```json",
+    JSON.stringify(worked[1], null, 2),
+    "```",
+    "",
+    formatGraphContext({ words, types }),
+    "",
+    "Instructions:",
+    "Answer with JSON only (one lens object or a JSON array of lens objects). Do not include any explanation outside the JSON."
+  ];
+  return sections.join("\n");
+}
+function buildFacetPresetPrompt({
+  words = [],
+  types = [],
+  schema = FACET_SCHEMA,
+  examples = PRESET_EXAMPLES
+} = {}) {
+  const s = schema ?? FACET_SCHEMA;
+  const worked = (Array.isArray(examples) && examples.length >= 2 ? examples : PRESET_EXAMPLES).slice(0, 2);
+  const noValueOps = s.ruleOperators.filter((op) => !s.valueOperators.includes(op));
+  const sections = [
+    "Write a Roam Compass Facets preset in JSON.",
+    "",
+    "What a Facets preset is:",
+    "A Facets preset sorts the center page's direct neighbors into labelled regions on the canvas without modifying the Roam graph.",
+    "",
+    "JSON format (every field and allowed value):",
+    `- "id" (required string): lowercase letters, digits, and hyphens (${s.idPattern}).`,
+    '- "name" (required string): short human-readable preset name.',
+    '- "help" (optional string): one-line description.',
+    `- "source" (required string): ${quotedList(s.sources)}.`,
+    '- "attribute" (required when source is "attribute"): Roam attribute name without "::".',
+    `- "layout" (optional string): ${quotedList(s.layouts)} (default "${s.layouts[0]}").`,
+    '- "edges" (optional boolean): draw edges from center to regions (default true).',
+    '- "focusInCategory" (optional boolean): place the center inside its matching category (default false).',
+    '- "hideEmptyStatus" (optional boolean): hide empty Unassigned/Conflicting regions (default true).',
+    `- "categories" (required): either "auto" (only when source is ${quotedList(s.autoSources)}) or an array of ${s.minCategories} to ${s.maxCategories} category objects:`,
+    `  - "id" (optional string): ${s.idPattern}; cannot be ${quotedList(s.reservedCategoryIds)}.`,
+    '  - "label" (required string): region heading.',
+    `  - "color" (optional string): named hue (${quotedList(s.colors)}) or hex/rgb/hsl color.`,
+    '  - "values" (required unless source is "rule"): non-empty array of strings.',
+    `    - When source is "role", allowed values: ${quotedList(s.roles)}.`,
+    `    - When source is "kind", allowed values: ${quotedList(s.kinds)}.`,
+    '  - "match" (required when source is "rule"): { all: [...], any: [...] } with conditions { field, op, value }:',
+    `    - Allowed fields: ${quotedList(s.ruleFields)}, or "attr:<AttributeName>".`,
+    `    - Allowed operators: ${quotedList(s.ruleOperators)} (${quotedList(noValueOps)} omit "value").`,
+    "",
+    "Worked examples:",
+    "Example 1:",
+    "```json",
+    JSON.stringify(worked[0], null, 2),
+    "```",
+    "Example 2:",
+    "```json",
+    JSON.stringify(worked[1], null, 2),
+    "```",
+    "",
+    formatGraphContext({ words, types }),
+    "",
+    "Instructions:",
+    "Answer with JSON only (one preset object or a JSON array of preset objects). Do not include any explanation outside the JSON."
+  ];
+  return sections.join("\n");
+}
+function scanBalancedJson(source, startIndex) {
+  const open = source[startIndex];
+  const stack = [open === "{" ? "}" : "]"];
+  let inString = false;
+  let escaped = false;
+  for (let i = startIndex + 1; i < source.length; i += 1) {
+    const ch = source[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === "\\") {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+    if (ch === '"') {
+      inString = true;
+      continue;
+    }
+    if (ch === "{") {
+      stack.push("}");
+    } else if (ch === "[") {
+      stack.push("]");
+    } else if (ch === "}" || ch === "]") {
+      if (stack[stack.length - 1] !== ch) return -1;
+      stack.pop();
+      if (stack.length === 0) return i;
+    }
+  }
+  return -1;
+}
+function extractFirstJson(rawText) {
+  if (typeof rawText !== "string" || !rawText.trim()) {
+    return { ok: false, error: "Paste JSON text first." };
+  }
+  const text = rawText.trim();
+  const candidates = [];
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let fenceMatch;
+  while ((fenceMatch = fenceRe.exec(text)) !== null) {
+    if (fenceMatch[1]?.trim()) candidates.push(fenceMatch[1].trim());
+  }
+  candidates.push(text);
+  let sawDelimiter = false;
+  for (const chunk of candidates) {
+    for (let i = 0; i < chunk.length; i += 1) {
+      const ch = chunk[i];
+      if (ch !== "{" && ch !== "[") continue;
+      sawDelimiter = true;
+      const end = scanBalancedJson(chunk, i);
+      if (end < 0) continue;
+      const slice = chunk.slice(i, end + 1);
+      try {
+        const value = JSON.parse(slice);
+        if (value && typeof value === "object") {
+          return { ok: true, value, raw: slice };
+        }
+      } catch {
+      }
+    }
+  }
+  return {
+    ok: false,
+    error: sawDelimiter ? "Invalid JSON. Check quotes, commas, and brackets." : "No JSON object or array found in the pasted text."
+  };
+}
+function describeCondition(cond) {
+  if (!cond || typeof cond !== "object") return "invalid condition";
+  const field = typeof cond.field === "string" ? cond.field.startsWith("attr:") ? `${cond.field.slice(5)}::` : cond.field : "?";
+  const op = typeof cond.op === "string" ? cond.op : "?";
+  if (op === "exists" || op === "missing") return `${field} ${op}`;
+  return `${field} ${op} "${cond.value ?? ""}"`;
+}
+function describeLensMatch(raw) {
+  const scopeLabel = raw?.scope === "relationship" ? "Relationships" : "Nodes";
+  const all = Array.isArray(raw?.match?.all) ? raw.match.all : [];
+  const any = Array.isArray(raw?.match?.any) ? raw.match.any : [];
+  const parts = [];
+  if (all.length) parts.push(all.map(describeCondition).join(" and "));
+  if (any.length) parts.push(any.map(describeCondition).join(" or "));
+  if (!parts.length) return `${scopeLabel} (no conditions)`;
+  return `${scopeLabel} where ${parts.join("; ")}`;
+}
+function describeLensEffect(raw) {
+  const effect = typeof raw?.effect === "string" ? raw.effect.trim() : "";
+  if (effect === "show") return "Show only matching items";
+  if (effect === "hide") return "Hide matching items";
+  if (effect === "style") {
+    const colors = [];
+    if (raw?.style?.fill) colors.push(`fill ${raw.style.fill}`);
+    if (raw?.style?.border) colors.push(`border ${raw.style.border}`);
+    if (raw?.style?.text) colors.push(`text ${raw.style.text}`);
+    return colors.length ? `Style matching items (${colors.join(", ")})` : "Style matching items";
+  }
+  return effect ? `Effect: ${effect}` : "Unknown effect";
+}
+function parsePastedLenses(rawText) {
+  const extracted = extractFirstJson(rawText);
+  if (!extracted.ok) {
+    return { ok: false, errors: [extracted.error], items: [] };
+  }
+  const rawList = Array.isArray(extracted.value) ? extracted.value : [extracted.value];
+  if (!rawList.length) {
+    return { ok: false, errors: ["The pasted JSON array is empty."], items: [] };
+  }
+  const items = rawList.map((entry) => {
+    const result = validateLens(entry);
+    const source = result.ok ? result.lens : entry && typeof entry === "object" ? entry : {};
+    return {
+      ok: result.ok,
+      name: typeof source?.name === "string" && source.name.trim() ? source.name.trim() : "(unnamed)",
+      matches: describeLensMatch(source),
+      does: describeLensEffect(source),
+      errors: result.ok ? [] : result.errors,
+      item: result.ok ? result.lens : null
+    };
+  });
+  const errors = items.flatMap((entry) => entry.errors);
+  return {
+    ok: items.every((entry) => entry.ok),
+    errors,
+    items
+  };
+}
+function describePresetMatch(raw) {
+  const source = typeof raw?.source === "string" ? raw.source.trim() : "";
+  let base = source || "unknown source";
+  if (source === "attribute") base = raw?.attribute ? `Attribute ${raw.attribute}::` : "Attribute";
+  else if (source === "type") base = "Node type";
+  else if (source === "role") base = "Relationship role";
+  else if (source === "kind") base = "Node kind";
+  else if (source === "rule") base = "Custom rules";
+  if (raw?.categories === "auto") return `${base} · automatic categories`;
+  if (Array.isArray(raw?.categories)) {
+    const labels = raw.categories.map((cat) => typeof cat?.label === "string" ? cat.label.trim() : "").filter(Boolean);
+    const count2 = raw.categories.length;
+    const summary = labels.length ? ` (${labels.join(", ")})` : "";
+    return `${base} · ${count2} ${count2 === 1 ? "category" : "categories"}${summary}`;
+  }
+  return base;
+}
+function describePresetEffect(raw) {
+  const layout2 = typeof raw?.layout === "string" && raw.layout.trim() ? raw.layout.trim() : "circular";
+  const capLayout = layout2.charAt(0).toUpperCase() + layout2.slice(1);
+  const parts = [`${capLayout} layout`];
+  parts.push(raw?.edges === false ? "edges off" : "edges on");
+  if (raw?.focusInCategory) parts.push("center inside category");
+  return parts.join(", ");
+}
+function parsePastedPresets(rawText) {
+  const extracted = extractFirstJson(rawText);
+  if (!extracted.ok) {
+    return { ok: false, errors: [extracted.error], items: [] };
+  }
+  const rawList = Array.isArray(extracted.value) ? extracted.value : [extracted.value];
+  if (!rawList.length) {
+    return { ok: false, errors: ["The pasted JSON array is empty."], items: [] };
+  }
+  const items = rawList.map((entry) => {
+    const result = validatePreset(entry);
+    const source = result.ok ? result.preset : entry && typeof entry === "object" ? entry : {};
+    return {
+      ok: result.ok,
+      name: typeof source?.name === "string" && source.name.trim() ? source.name.trim() : "(unnamed)",
+      matches: describePresetMatch(source),
+      does: describePresetEffect(source),
+      errors: result.ok ? [] : result.errors,
+      item: result.ok ? result.preset : null
+    };
+  });
+  const errors = items.flatMap((entry) => entry.errors);
+  return {
+    ok: items.every((entry) => entry.ok),
+    errors,
+    items
+  };
+}
+function detectNameClash(incoming, existingList = []) {
+  if (!incoming || typeof incoming !== "object") return null;
+  const incomingName = String(incoming.name ?? "").trim().toLowerCase();
+  const incomingId = String(incoming.id ?? "").trim().toLowerCase();
+  for (const existing of Array.isArray(existingList) ? existingList : []) {
+    if (!existing || typeof existing !== "object") continue;
+    const existingName = String(existing.name ?? "").trim().toLowerCase();
+    const existingId = String(existing.id ?? "").trim().toLowerCase();
+    if (incomingName && existingName === incomingName || incomingId && existingId === incomingId) {
+      return existing;
+    }
+  }
+  return null;
+}
+function uniqueName(baseName, existingList) {
+  const taken = new Set(
+    (Array.isArray(existingList) ? existingList : []).map((item) => String(item?.name ?? "").trim().toLowerCase()).filter(Boolean)
+  );
+  const clean = String(baseName ?? "").trim() || "Item";
+  if (!taken.has(clean.toLowerCase())) return clean;
+  let suffix = 2;
+  while (taken.has(`${clean} (${suffix})`.toLowerCase())) suffix += 1;
+  return `${clean} (${suffix})`;
+}
+function resolveNameClash(incoming, existingList = [], mode = "keep-both", allKnownIds = null) {
+  const list = Array.isArray(existingList) ? existingList : [];
+  const clash = detectNameClash(incoming, list);
+  const takenIds = new Set(
+    [
+      ...list.map((item) => item?.id),
+      ...Array.isArray(allKnownIds) ? allKnownIds : []
+    ].filter((id) => typeof id === "string" && id)
+  );
+  if (mode === "replace" && clash) {
+    const replaced = { ...incoming, id: clash.id || incoming.id };
+    const nextList = list.map((item) => item === clash ? replaced : item);
+    return { list: nextList, saved: replaced };
+  }
+  if (mode === "replace" && !clash) {
+    return { list: [...list, incoming], saved: incoming };
+  }
+  const nextName = clash ? uniqueName(incoming.name, list) : incoming.name;
+  const nextId = takenIds.has(incoming.id) ? slugLensId(nextName, takenIds) : incoming.id;
+  const added = { ...incoming, id: nextId, name: nextName };
+  return { list: [...list, added], saved: added };
+}
+
 // src/view/features/facets.js
 var FOCUSABLE_SELECTOR = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), [tabindex="0"]';
 function stripBuiltin(preset) {
@@ -13227,9 +14791,12 @@ function createFacets(ctx) {
   let backdrop = null;
   let dialogEl = null;
   let listEl = null;
+  let editorWrapEl = null;
+  let pasteWrapEl = null;
   let jsonArea = null;
   let errorsEl = null;
   let loadedJsonSnapshot = "";
+  let pasteState = null;
   function readCustomList(settingsOverride = null) {
     const settings = settingsOverride ?? ctx?.state?.settings;
     if (Array.isArray(settings?.facetsPresets)) return settings.facetsPresets;
@@ -13336,6 +14903,7 @@ function createFacets(ctx) {
       if (!item.builtin) {
         const editBtn = ctx.button("compass-facets-action-edit", "Edit", `Edit ${item.name}`);
         editBtn.addEventListener("click", () => {
+          closePasteView();
           setEditorJson(stripBuiltin(item));
           jsonArea?.focus();
         });
@@ -13343,6 +14911,7 @@ function createFacets(ctx) {
       }
       const dupBtn = ctx.button("compass-facets-action-duplicate", "Duplicate", `Duplicate ${item.name}`);
       dupBtn.addEventListener("click", () => {
+        closePasteView();
         const copy = uniqueCopyPreset(item, list);
         setEditorJson(copy);
         jsonArea?.focus();
@@ -13412,8 +14981,152 @@ function createFacets(ctx) {
     refreshEditorList(saved.id);
     ctx?.setStatus?.(`Saved preset "${saved.name}".`);
   }
+  function graphContextForPrompt() {
+    const wordsFeature = ctx?.features?.get?.("words");
+    const words = typeof wordsFeature?.knownWords === "function" ? wordsFeature.knownWords() : [];
+    const types = typeof wordsFeature?.knownTypes === "function" ? wordsFeature.knownTypes() : [];
+    return { words, types };
+  }
+  function validCustomPresets() {
+    const out = [];
+    for (const item of readCustomList()) {
+      const res = validatePreset(item);
+      if (res.ok) out.push(res.preset);
+    }
+    return out;
+  }
+  function closePasteView() {
+    pasteState = null;
+    if (pasteWrapEl) {
+      pasteWrapEl.hidden = true;
+      pasteWrapEl.replaceChildren();
+    }
+    if (editorWrapEl) editorWrapEl.hidden = false;
+  }
+  async function commitPastedPresets(mode = "keep-both") {
+    if (!pasteState?.parsed?.ok) return;
+    let nextList = validCustomPresets();
+    const builtinIds = BUILTIN_PRESETS.map((item) => item.id);
+    let lastSaved = null;
+    const savedNames = [];
+    for (const entry of pasteState.parsed.items) {
+      if (!entry.item) continue;
+      const customClash = detectNameClash(entry.item, nextList);
+      const effectiveMode = mode === "replace" && customClash ? "replace" : "keep-both";
+      const res = resolveNameClash(entry.item, nextList, effectiveMode, builtinIds);
+      nextList = res.list;
+      lastSaved = res.saved;
+      savedNames.push(res.saved.name);
+    }
+    if (!lastSaved) return;
+    await ctx?.saveSetting?.(SETTING_IDS.facetsPresets, nextList);
+    await selectPreset(lastSaved.id);
+    closePasteView();
+    setEditorJson(stripBuiltin(lastSaved));
+    refreshEditorList(lastSaved.id);
+    const label = savedNames.length === 1 ? `${mode === "replace" ? "Replaced" : "Added"} preset "${savedNames[0]}".` : `Added ${savedNames.length} presets.`;
+    ctx?.setStatus?.(label);
+  }
+  function renderPasteView() {
+    if (!pasteWrapEl || !editorWrapEl) return;
+    pasteWrapEl.replaceChildren();
+    if (!pasteState) {
+      pasteWrapEl.hidden = true;
+      editorWrapEl.hidden = false;
+      return;
+    }
+    editorWrapEl.hidden = true;
+    pasteWrapEl.hidden = false;
+    const state = pasteState;
+    pasteWrapEl.append(ctx.el("div", "compass-facets-section-label", "Paste preset"));
+    const previewBox = ctx.el("div", "compass-facets-paste-preview");
+    const actionsBox = ctx.el("div", "compass-facets-editor-actions compass-panel-actions");
+    function updatePreviewAndActions() {
+      previewBox.replaceChildren();
+      actionsBox.replaceChildren();
+      const customList = validCustomPresets();
+      const parsed = state.parsed;
+      if (!parsed) {
+        previewBox.append(ctx.el("p", "compass-facets-paste-hint", "Paste preset JSON above to preview it before adding."));
+      } else if (!parsed.items.length) {
+        const errs = ctx.el("ul", "compass-facets-errors");
+        for (const msg of parsed.errors) errs.append(ctx.el("li", "compass-facets-error", msg));
+        previewBox.append(errs);
+      } else {
+        for (const entry of parsed.items) {
+          const card = ctx.el("div", `compass-facets-preview-card${entry.ok ? "" : " is-invalid"}`);
+          card.append(ctx.el("div", "compass-facets-preview-name", entry.name));
+          const matchLine = ctx.el("div", "compass-facets-preview-line", `Matches: ${entry.matches}`);
+          matchLine.dataset.preview = "matches";
+          const doesLine = ctx.el("div", "compass-facets-preview-line", `Does: ${entry.does}`);
+          doesLine.dataset.preview = "does";
+          card.append(matchLine, doesLine);
+          if (entry.ok && entry.item) {
+            const customClash = detectNameClash(entry.item, customList);
+            const builtinClash = !customClash ? detectNameClash(entry.item, BUILTIN_PRESETS) : null;
+            if (customClash) {
+              card.append(ctx.el("div", "compass-facets-preview-clash", `A preset named "${customClash.name}" already exists.`));
+            } else if (builtinClash) {
+              card.append(ctx.el("div", "compass-facets-preview-clash", `A built-in preset named "${builtinClash.name}" already exists.`));
+            }
+          }
+          if (!entry.ok && entry.errors.length) {
+            const errs = ctx.el("ul", "compass-facets-errors");
+            for (const msg of entry.errors) errs.append(ctx.el("li", "compass-facets-error", msg));
+            card.append(errs);
+          }
+          previewBox.append(card);
+        }
+      }
+      const cancelBtn = ctx.button("compass-facets-paste-cancel", "Cancel");
+      cancelBtn.addEventListener("click", () => closePasteView());
+      actionsBox.append(cancelBtn);
+      const allValid = Boolean(parsed?.ok && parsed.items.length > 0);
+      const hasCustomClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, customList));
+      const hasBuiltinClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, BUILTIN_PRESETS));
+      if (hasCustomClash) {
+        const replaceBtn = ctx.button("compass-facets-paste-replace", "Replace");
+        replaceBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("replace")));
+        const keepBtn = ctx.button("compass-facets-paste-keep-both compass-btn-primary", "Keep both");
+        keepBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(replaceBtn, keepBtn);
+      } else if (hasBuiltinClash) {
+        const keepBtn = ctx.button("compass-facets-paste-keep-both compass-btn-primary", "Keep both");
+        keepBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(keepBtn);
+      } else {
+        const addBtn = ctx.button("compass-facets-paste-add compass-btn-primary", "Add");
+        addBtn.disabled = !allValid;
+        addBtn.addEventListener("click", ctx.guard(() => commitPastedPresets("keep-both")));
+        actionsBox.append(addBtn);
+      }
+    }
+    if (state.showInput) {
+      if (state.clipboardRefused) {
+        pasteWrapEl.append(ctx.el("p", "compass-facets-paste-note", "Clipboard access was blocked. Paste the JSON below."));
+      }
+      const area = ctx.el("textarea", "compass-facets-json compass-facets-paste-input");
+      area.rows = 6;
+      area.spellcheck = false;
+      area.placeholder = "Paste preset JSON here…";
+      area.setAttribute("aria-label", "Paste preset JSON");
+      area.value = state.text;
+      area.addEventListener("input", () => {
+        state.text = area.value;
+        state.parsed = state.text.trim() ? parsePastedPresets(state.text) : null;
+        updatePreviewAndActions();
+      });
+      pasteWrapEl.append(area);
+    }
+    pasteWrapEl.append(previewBox, actionsBox);
+    updatePreviewAndActions();
+    if (state.showInput) {
+      pasteWrapEl.querySelector(".compass-facets-paste-input")?.focus?.({ preventScroll: true });
+    }
+  }
   function closePresetEditor({ restoreFocus = true } = {}) {
     if (!editorOpen || !backdrop) return;
+    closePasteView();
     editorOpen = false;
     backdrop.hidden = true;
     renderErrors([]);
@@ -13438,9 +15151,14 @@ function createFacets(ctx) {
     const body = ctx.el("div", "compass-facets-dialog-body");
     const sidebar = ctx.el("div", "compass-facets-dialog-sidebar");
     const sidebarLabel = ctx.el("div", "compass-facets-section-label", "Presets");
+    const sidebarPromptRow = ctx.el("div", "compass-facets-prompt-actions");
+    const copyPromptBtn = ctx.button("compass-facets-copy-prompt", "Copy prompt", "Copy an AI prompt for a Facets preset");
+    const pastePromptBtn = ctx.button("compass-facets-paste", "Paste", "Paste preset JSON from clipboard");
+    sidebarPromptRow.append(copyPromptBtn, pastePromptBtn);
     listEl = ctx.el("div", "compass-facets-preset-list");
-    sidebar.append(sidebarLabel, listEl);
+    sidebar.append(sidebarLabel, sidebarPromptRow, listEl);
     const editorPane = ctx.el("div", "compass-facets-dialog-editor");
+    editorWrapEl = ctx.el("div", "compass-facets-editor-wrap");
     const editorLabel = ctx.el("div", "compass-facets-section-label", "Preset JSON");
     jsonArea = ctx.el("textarea", "compass-facets-json");
     jsonArea.rows = 14;
@@ -13454,7 +15172,10 @@ function createFacets(ctx) {
     const copyBtn = ctx.button("compass-facets-copy", "Copy JSON");
     const importBtn = ctx.button("compass-facets-import", "Import");
     actionRow.append(saveBtn, cancelBtn, copyBtn, importBtn);
-    editorPane.append(editorLabel, jsonArea, errorsEl, actionRow);
+    editorWrapEl.append(editorLabel, jsonArea, errorsEl, actionRow);
+    pasteWrapEl = ctx.el("div", "compass-facets-paste-panel");
+    pasteWrapEl.hidden = true;
+    editorPane.append(editorWrapEl, pasteWrapEl);
     body.append(sidebar, editorPane);
     dialogEl.append(head, body);
     backdrop.append(dialogEl);
@@ -13473,6 +15194,23 @@ function createFacets(ctx) {
     register(closeBtn, "click", () => closePresetEditor());
     register(cancelBtn, "click", () => closePresetEditor());
     register(saveBtn, "click", ctx.guard(() => handleSavePreset()));
+    register(copyPromptBtn, "click", ctx.guard(async () => {
+      const prompt = buildFacetPresetPrompt(graphContextForPrompt());
+      const ok = await copyText(prompt);
+      ctx?.setStatus?.(ok ? "Copied preset prompt." : "Could not copy preset prompt.");
+    }));
+    register(pastePromptBtn, "click", ctx.guard(async () => {
+      const clip = await readClipboardText();
+      const text = clip.ok ? clip.text : "";
+      const trimmed = text.trim();
+      pasteState = {
+        text,
+        clipboardRefused: !clip.ok,
+        showInput: !clip.ok || !trimmed,
+        parsed: trimmed ? parsePastedPresets(text) : null
+      };
+      renderPasteView();
+    }));
     register(copyBtn, "click", ctx.guard(async () => {
       const ok = await copyText(jsonArea.value);
       ctx?.setStatus?.(ok ? "Copied preset JSON." : "Could not copy JSON.");
@@ -13536,6 +15274,7 @@ function createFacets(ctx) {
   function openPresetEditor() {
     ensureDialog();
     if (!backdrop) return;
+    closePasteView();
     returnFocusEl = globalThis.document?.activeElement ?? null;
     const list = allPresets(readCustomList());
     const active = findPreset(list, viewSelection().preset);
@@ -13866,303 +15605,6 @@ function createFacets(ctx) {
   };
 }
 
-// src/model/lens.js
-var FIELDS = Object.freeze({
-  node: Object.freeze([
-    Object.freeze({ field: "title", label: "Title" }),
-    Object.freeze({ field: "kind", label: "Kind" }),
-    Object.freeze({ field: "type", label: "Type" }),
-    Object.freeze({ field: "attr:", label: "Attribute…" })
-  ]),
-  relationship: Object.freeze([
-    Object.freeze({ field: "role", label: "Role" }),
-    Object.freeze({ field: "zone", label: "Zone" }),
-    Object.freeze({ field: "style", label: "Style" }),
-    Object.freeze({ field: "label", label: "Label" })
-  ])
-});
-var OPERATORS = Object.freeze([
-  Object.freeze({ op: "is", label: "Is", needsValue: true }),
-  Object.freeze({ op: "is-not", label: "Is not", needsValue: true }),
-  Object.freeze({ op: "contains", label: "Contains", needsValue: true }),
-  Object.freeze({ op: "not-contains", label: "Does not contain", needsValue: true }),
-  Object.freeze({ op: "exists", label: "Exists", needsValue: false }),
-  Object.freeze({ op: "missing", label: "Missing", needsValue: false })
-]);
-var EXAMPLE_LENSES = Object.freeze([
-  Object.freeze({
-    id: "typed-only",
-    name: "Typed relations only",
-    enabled: false,
-    scope: "relationship",
-    effect: "hide",
-    match: Object.freeze({
-      any: Object.freeze([
-        Object.freeze({ field: "style", op: "is", value: "link" }),
-        Object.freeze({ field: "style", op: "is", value: "mention" })
-      ])
-    }),
-    style: Object.freeze({ fill: "", border: "", text: "" })
-  }),
-  Object.freeze({
-    id: "highlight-challengers",
-    name: "Highlight challengers",
-    enabled: false,
-    scope: "relationship",
-    effect: "style",
-    match: Object.freeze({
-      any: Object.freeze([
-        Object.freeze({ field: "role", op: "is", value: "challenger" }),
-        Object.freeze({ field: "role", op: "is", value: "next" })
-      ])
-    }),
-    style: Object.freeze({ fill: "", border: "#ea580c", text: "" })
-  }),
-  Object.freeze({
-    id: "tasks",
-    name: "Tasks",
-    enabled: false,
-    scope: "node",
-    effect: "show",
-    match: Object.freeze({
-      all: Object.freeze([
-        Object.freeze({ field: "type", op: "is", value: "Task" })
-      ])
-    }),
-    style: Object.freeze({ fill: "", border: "", text: "" })
-  })
-]);
-var VALID_ID = /^[a-z0-9-]+$/;
-var SCOPES = /* @__PURE__ */ new Set(["node", "relationship"]);
-var EFFECTS = /* @__PURE__ */ new Set(["show", "hide", "style"]);
-var DIRECT_FIELDS = /* @__PURE__ */ new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
-var OPERATOR_BY_OP = new Map(OPERATORS.map((item) => [item.op, item]));
-var COLOR_CHARS = /^[A-Za-z0-9#(),.% ]+$/;
-var HEX_COLOR = /^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$/;
-var FUNC_COLOR = /^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color)\((?=.*[0-9])[A-Za-z0-9,%. ]+\)$/i;
-function isPlainObject2(value) {
-  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
-}
-function slugLensId(name, existingIds = []) {
-  const base = String(name ?? "").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "") || "lens";
-  const taken = existingIds instanceof Set ? existingIds : new Set(Array.isArray(existingIds) ? existingIds : []);
-  if (!taken.has(base)) return base;
-  let suffix = 2;
-  while (taken.has(`${base}-${suffix}`)) suffix += 1;
-  return `${base}-${suffix}`;
-}
-function isValidColor(value) {
-  if (!value || value.length > 40) return false;
-  if (!COLOR_CHARS.test(value)) return false;
-  return HEX_COLOR.test(value) || FUNC_COLOR.test(value);
-}
-function normalizeCondition(raw, errors) {
-  if (!isPlainObject2(raw)) {
-    errors.push("Each condition must be an object.");
-    return null;
-  }
-  const rawField = typeof raw.field === "string" ? raw.field.trim() : "";
-  let field = "";
-  if (rawField.startsWith("attr:")) {
-    const attrName = rawField.slice(5).trim();
-    if (!attrName) errors.push("Enter an attribute name.");
-    else field = `attr:${attrName}`;
-  } else if (DIRECT_FIELDS.has(rawField)) {
-    field = rawField;
-  } else {
-    errors.push("Choose a valid condition field.");
-  }
-  const rawOp = typeof raw.op === "string" ? raw.op.trim() : "";
-  const operator = OPERATOR_BY_OP.get(rawOp);
-  if (!operator) {
-    errors.push("Choose a valid operator.");
-    return null;
-  }
-  if (!operator.needsValue) {
-    return field ? { field, op: operator.op } : null;
-  }
-  const value = typeof raw.value === "string" ? raw.value.trim() : "";
-  if (!value) {
-    errors.push("Enter a value for every condition.");
-    return null;
-  }
-  return field ? { field, op: operator.op, value } : null;
-}
-function validateLens(raw) {
-  if (!isPlainObject2(raw)) return { ok: false, errors: ["Lens must be an object."] };
-  const errors = [];
-  const name = typeof raw.name === "string" ? raw.name.trim() : "";
-  if (!name) errors.push("Enter a name for the lens.");
-  let id = "";
-  if (raw.id === void 0) {
-    id = slugLensId(name);
-  } else if (typeof raw.id === "string" && VALID_ID.test(raw.id.trim())) {
-    id = raw.id.trim();
-  } else {
-    errors.push("Lens ID may only use lowercase letters, digits, and hyphens.");
-  }
-  let enabled = false;
-  if (raw.enabled !== void 0) {
-    if (typeof raw.enabled === "boolean") enabled = raw.enabled;
-    else errors.push("Enabled must be true or false.");
-  }
-  let scope = "node";
-  if (raw.scope !== void 0) {
-    if (SCOPES.has(raw.scope)) scope = raw.scope;
-    else errors.push("Scope must be node or relationship.");
-  }
-  const effect = typeof raw.effect === "string" ? raw.effect.trim() : "";
-  if (!EFFECTS.has(effect)) errors.push("Effect must be show, hide, or style.");
-  const match = {};
-  if (!isPlainObject2(raw.match)) {
-    errors.push("Match rules are required.");
-  } else {
-    const hasAll = raw.match.all !== void 0;
-    const hasAny = raw.match.any !== void 0;
-    if (hasAll && !Array.isArray(raw.match.all)) errors.push("Match all must be a list.");
-    if (hasAny && !Array.isArray(raw.match.any)) errors.push("Match any must be a list.");
-    const rawAll = Array.isArray(raw.match.all) ? raw.match.all : [];
-    const rawAny = Array.isArray(raw.match.any) ? raw.match.any : [];
-    if (!rawAll.length && !rawAny.length) {
-      errors.push("Add at least one condition.");
-    } else {
-      const all = rawAll.map((item) => normalizeCondition(item, errors)).filter(Boolean);
-      const any = rawAny.map((item) => normalizeCondition(item, errors)).filter(Boolean);
-      if (all.length) match.all = all;
-      if (any.length) match.any = any;
-    }
-  }
-  const style = { fill: "", border: "", text: "" };
-  if (raw.style !== void 0 && !isPlainObject2(raw.style)) {
-    errors.push("Style must be an object.");
-  } else if (raw.style) {
-    for (const key of ["fill", "border", "text"]) {
-      const rawColor = raw.style[key];
-      if (rawColor === void 0 || rawColor === "") continue;
-      if (typeof rawColor !== "string") {
-        errors.push(`Invalid ${key} color.`);
-        continue;
-      }
-      const trimmed = rawColor.trim();
-      if (!trimmed) continue;
-      if (!isValidColor(trimmed)) {
-        errors.push(`Invalid ${key} color.`);
-      } else {
-        style[key] = trimmed;
-      }
-    }
-  }
-  if (errors.length) return { ok: false, errors: [...new Set(errors)] };
-  return {
-    ok: true,
-    lens: { id, name, enabled, scope, effect, match, style }
-  };
-}
-function normalizeLenses(list) {
-  if (!Array.isArray(list)) return [];
-  const seen = /* @__PURE__ */ new Set();
-  const out = [];
-  for (const item of list) {
-    const result = validateLens(item);
-    if (!result.ok || seen.has(result.lens.id)) continue;
-    seen.add(result.lens.id);
-    out.push(result.lens);
-  }
-  return out;
-}
-function factEntries(facts) {
-  if (!facts) return [];
-  if (facts instanceof Map) return [...facts.entries()];
-  if (Array.isArray(facts)) {
-    const out = [];
-    for (const fact of facts) {
-      if (typeof fact?.uid === "string" && fact.uid) out.push([fact.uid, fact]);
-    }
-    return out;
-  }
-  if (typeof facts === "object") return Object.entries(facts);
-  return [];
-}
-function evaluateLenses(lenses, facts) {
-  const hidden = /* @__PURE__ */ new Set();
-  const styles = /* @__PURE__ */ new Map();
-  const entries = factEntries(facts);
-  if (!entries.length) return { hidden, styles };
-  const active = Array.isArray(lenses) ? lenses.filter((lens) => lens?.enabled === true) : [];
-  const showLenses = active.filter((lens) => lens.effect === "show");
-  const hideLenses = active.filter((lens) => lens.effect === "hide");
-  const styleLenses = active.filter((lens) => lens.effect === "style");
-  for (const [uid, fact] of entries) {
-    if (typeof uid !== "string" || !uid || !fact || typeof fact !== "object") continue;
-    if (showLenses.length > 0 && !showLenses.some((lens) => matchConditions(lens.match, fact))) {
-      hidden.add(uid);
-      continue;
-    }
-    if (hideLenses.some((lens) => matchConditions(lens.match, fact))) {
-      hidden.add(uid);
-      continue;
-    }
-    if (!styleLenses.length) continue;
-    let fill = "";
-    let border = "";
-    let text = "";
-    for (const lens of styleLenses) {
-      if (!matchConditions(lens.match, fact)) continue;
-      if (lens.style?.fill) fill = lens.style.fill;
-      if (lens.style?.border) border = lens.style.border;
-      if (lens.style?.text) text = lens.style.text;
-    }
-    if (fill || border || text) {
-      styles.set(uid, { fill, border, text });
-    }
-  }
-  return { hidden, styles };
-}
-function typeFilter(facts, selectedTypes) {
-  const hidden = /* @__PURE__ */ new Set();
-  const selected = selectedTypes instanceof Set ? selectedTypes : new Set(Array.isArray(selectedTypes) ? selectedTypes : []);
-  if (selected.size === 0) return hidden;
-  for (const [uid, fact] of factEntries(facts)) {
-    if (typeof uid !== "string" || !uid || !fact || typeof fact !== "object") continue;
-    const type = typeof fact.type === "string" ? fact.type : "";
-    if (!selected.has(type)) hidden.add(uid);
-  }
-  return hidden;
-}
-function typesPresent(facts) {
-  const counts = /* @__PURE__ */ new Map();
-  for (const [, fact] of factEntries(facts)) {
-    if (!fact || typeof fact !== "object") continue;
-    const type = typeof fact.type === "string" ? fact.type : "";
-    counts.set(type, (counts.get(type) ?? 0) + 1);
-  }
-  const named = [];
-  let untypedCount = 0;
-  for (const [type, count2] of counts.entries()) {
-    if (type === "") untypedCount = count2;
-    else named.push({ type, count: count2 });
-  }
-  named.sort((a, b) => b.count - a.count || (a.type < b.type ? -1 : a.type > b.type ? 1 : 0));
-  if (untypedCount > 0) named.push({ type: "", count: untypedCount });
-  return named;
-}
-function lensToJson(lens) {
-  const validated = validateLens(lens);
-  return JSON.stringify(validated.ok ? validated.lens : lens, null, 2);
-}
-function lensFromJson(text) {
-  if (typeof text !== "string" || !text.trim()) {
-    return { ok: false, errors: ["Paste lens JSON to import."] };
-  }
-  let parsed;
-  try {
-    parsed = JSON.parse(text);
-  } catch {
-    return { ok: false, errors: ["Invalid JSON."] };
-  }
-  return validateLens(parsed);
-}
-
 // src/view/features/lenses.js
 var VIEW_BUTTONS = [
   ["compass", "Compass"],
@@ -14292,6 +15734,7 @@ function createLenses(ctx) {
   let panelOpen = false;
   let editorState = null;
   let importState = null;
+  let pasteState = null;
   let savingCount = 0;
   const barBtn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-vl-btn", "filter", "Views and lenses") : ctx.button("compass-vl-btn", "", "Views and lenses");
   barBtn.setAttribute("aria-expanded", "false");
@@ -14377,14 +15820,18 @@ function createLenses(ctx) {
   const lensList = ctx.el("div", "compass-gl-list");
   const lensFooter = ctx.el("div", "compass-gl-footer");
   const newLensBtn = ctx.button("compass-gl-new", "New lens");
+  const copyPromptBtn = ctx.button("compass-gl-copy-prompt", "Copy prompt");
+  const pasteBtn = ctx.button("compass-gl-paste-open", "Paste");
   const importBtn = ctx.button("compass-gl-import-open", "Import");
   const examplesBtn = ctx.button("compass-gl-examples", "Add examples");
-  lensFooter.append(newLensBtn, importBtn, examplesBtn);
+  lensFooter.append(newLensBtn, copyPromptBtn, pasteBtn, importBtn, examplesBtn);
   const editorWrap = ctx.el("div", "compass-gl-editor");
   editorWrap.hidden = true;
   const importWrap = ctx.el("div", "compass-gl-import");
   importWrap.hidden = true;
-  lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap);
+  const pasteWrap = ctx.el("div", "compass-gl-paste");
+  pasteWrap.hidden = true;
+  lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap, pasteWrap);
   panel.append(head, viewSec, qfSec, reflowSec, lensesSec);
   ctx.lifecycle.node(panel, ctx.dom.root);
   function mapNeighborNodes() {
@@ -14609,6 +16056,7 @@ function createLenses(ctx) {
       const editBtn = ctx.button("compass-gl-edit", "Edit");
       editBtn.addEventListener("click", () => {
         importState = null;
+        pasteState = null;
         editorState = makeEditorDraft(lens);
         renderLensesMode();
         positionPanel();
@@ -14930,12 +16378,121 @@ function createLenses(ctx) {
     actions.append(cancelBtn, submitBtn);
     importWrap.append(areaField, errorsEl, actions);
   }
+  function graphContextForPrompt() {
+    const wordsFeature = ctx.features?.get?.("words");
+    const words = typeof wordsFeature?.knownWords === "function" ? wordsFeature.knownWords() : [];
+    const types = typeof wordsFeature?.knownTypes === "function" ? wordsFeature.knownTypes() : [];
+    return { words, types };
+  }
+  function commitPastedLenses(mode = "keep-both") {
+    if (!pasteState?.parsed?.ok) return Promise.resolve();
+    let nextList = lenses.map(cloneLens);
+    const addedNames = [];
+    for (const entry of pasteState.parsed.items) {
+      if (!entry.item) continue;
+      const res = resolveNameClash(entry.item, nextList, mode);
+      nextList = res.list;
+      addedNames.push(res.saved.name);
+    }
+    pasteState = null;
+    return persistLenses(nextList).then(() => {
+      const label = addedNames.length === 1 ? `Added lens "${addedNames[0]}".` : `Added ${addedNames.length} lenses.`;
+      ctx.setStatus(mode === "replace" ? label.replace(/^Added/, "Saved") : label);
+    });
+  }
+  function renderPasteBox() {
+    pasteWrap.replaceChildren();
+    if (!pasteState) return;
+    const state = pasteState;
+    const previewBox = ctx.el("div", "compass-gl-paste-preview");
+    const actionsBox = ctx.el("div", "compass-gl-form-actions");
+    function updatePreviewAndActions() {
+      previewBox.replaceChildren();
+      actionsBox.replaceChildren();
+      const parsed = state.parsed;
+      if (!parsed) {
+        previewBox.append(ctx.el("p", "compass-gl-paste-hint", "Paste lens JSON above to preview it before adding."));
+      } else if (!parsed.items.length) {
+        const errs = ctx.el("ul", "compass-gl-errors");
+        renderEditorErrors(errs, parsed.errors);
+        previewBox.append(errs);
+      } else {
+        for (const entry of parsed.items) {
+          const card = ctx.el("div", `compass-gl-preview-card${entry.ok ? "" : " is-invalid"}`);
+          card.append(ctx.el("div", "compass-gl-preview-name", entry.name));
+          const matchLine = ctx.el("div", "compass-gl-preview-line", `Matches: ${entry.matches}`);
+          matchLine.dataset.preview = "matches";
+          const doesLine = ctx.el("div", "compass-gl-preview-line", `Does: ${entry.does}`);
+          doesLine.dataset.preview = "does";
+          card.append(matchLine, doesLine);
+          if (entry.ok && entry.item) {
+            const clash = detectNameClash(entry.item, lenses);
+            if (clash) {
+              card.append(ctx.el("div", "compass-gl-preview-clash", `A lens named "${clash.name}" already exists.`));
+            }
+          }
+          if (!entry.ok && entry.errors.length) {
+            const errs = ctx.el("ul", "compass-gl-errors");
+            renderEditorErrors(errs, entry.errors);
+            card.append(errs);
+          }
+          previewBox.append(card);
+        }
+      }
+      const cancelBtn = ctx.button("compass-gl-cancel", "Cancel");
+      cancelBtn.addEventListener("click", () => {
+        pasteState = null;
+        renderLensesMode();
+        positionPanel();
+      });
+      actionsBox.append(cancelBtn);
+      const allValid = Boolean(parsed?.ok && parsed.items.length > 0);
+      const hasClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, lenses));
+      if (hasClash) {
+        const replaceBtn = ctx.button("compass-gl-paste-replace", "Replace");
+        replaceBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("replace")));
+        const keepBothBtn = ctx.button("compass-gl-paste-keep-both compass-gl-save", "Keep both");
+        keepBothBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("keep-both")));
+        actionsBox.append(replaceBtn, keepBothBtn);
+      } else {
+        const addBtn = ctx.button("compass-gl-paste-add compass-gl-save", "Add");
+        addBtn.disabled = !allValid;
+        addBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("keep-both")));
+        actionsBox.append(addBtn);
+      }
+      positionPanel();
+    }
+    if (state.showInput) {
+      if (state.clipboardRefused) {
+        pasteWrap.append(ctx.el("p", "compass-gl-paste-note", "Clipboard access was blocked. Paste the JSON below."));
+      }
+      const field = ctx.el("label", "compass-gl-field");
+      field.append(ctx.el("span", "compass-gl-label", "Paste lens JSON"));
+      const area = ctx.el("textarea", "compass-gl-paste-input");
+      area.placeholder = "Paste lens JSON here…";
+      area.setAttribute("aria-label", "Paste lens JSON");
+      area.value = state.text;
+      area.addEventListener("input", () => {
+        state.text = area.value;
+        state.parsed = state.text.trim() ? parsePastedLenses(state.text) : null;
+        updatePreviewAndActions();
+      });
+      field.append(area);
+      pasteWrap.append(field);
+    }
+    pasteWrap.append(previewBox, actionsBox);
+    updatePreviewAndActions();
+    if (state.showInput) {
+      pasteWrap.querySelector(".compass-gl-paste-input")?.focus?.({ preventScroll: true });
+    }
+  }
   function renderLensesMode() {
     if (editorState) {
       lensEmpty.hidden = true;
       lensList.hidden = true;
       lensFooter.hidden = true;
       importWrap.hidden = true;
+      pasteWrap.hidden = true;
       editorWrap.hidden = false;
       renderEditor();
       return;
@@ -14945,14 +16502,27 @@ function createLenses(ctx) {
       lensList.hidden = true;
       lensFooter.hidden = true;
       editorWrap.hidden = true;
+      pasteWrap.hidden = true;
       importWrap.hidden = false;
       renderImportBox();
+      return;
+    }
+    if (pasteState) {
+      lensEmpty.hidden = true;
+      lensList.hidden = true;
+      lensFooter.hidden = true;
+      editorWrap.hidden = true;
+      importWrap.hidden = true;
+      pasteWrap.hidden = false;
+      renderPasteBox();
       return;
     }
     editorWrap.hidden = true;
     editorWrap.replaceChildren();
     importWrap.hidden = true;
     importWrap.replaceChildren();
+    pasteWrap.hidden = true;
+    pasteWrap.replaceChildren();
     lensFooter.hidden = false;
     renderLensList();
   }
@@ -14962,7 +16532,7 @@ function createLenses(ctx) {
     syncViewsSection();
     syncQuickFilterSection();
     syncReflowSection();
-    if (!editorState && !importState) renderLensesMode();
+    if (!editorState && !importState && !pasteState) renderLensesMode();
     positionPanel();
   }
   function open() {
@@ -14979,6 +16549,7 @@ function createLenses(ctx) {
     panelOpen = false;
     editorState = null;
     importState = null;
+    pasteState = null;
     panel.hidden = true;
     barBtn.setAttribute("aria-expanded", "false");
   }
@@ -15054,12 +16625,34 @@ function createLenses(ctx) {
   }));
   ctx.lifecycle.event(newLensBtn, "click", () => {
     importState = null;
+    pasteState = null;
     editorState = makeEditorDraft(null);
     renderLensesMode();
     positionPanel();
   });
+  ctx.lifecycle.event(copyPromptBtn, "click", ctx.guard(async () => {
+    const prompt = buildLensPrompt(graphContextForPrompt());
+    const copied = await copyText(prompt);
+    ctx.setStatus(copied ? "Copied lens prompt." : "Could not copy lens prompt.");
+  }));
+  ctx.lifecycle.event(pasteBtn, "click", ctx.guard(async () => {
+    const clip = await readClipboardText();
+    editorState = null;
+    importState = null;
+    const text = clip.ok ? clip.text : "";
+    const trimmed = text.trim();
+    pasteState = {
+      text,
+      clipboardRefused: !clip.ok,
+      showInput: !clip.ok || !trimmed,
+      parsed: trimmed ? parsePastedLenses(text) : null
+    };
+    renderLensesMode();
+    positionPanel();
+  }));
   ctx.lifecycle.event(importBtn, "click", () => {
     editorState = null;
+    pasteState = null;
     importState = { text: "", errors: [] };
     renderLensesMode();
     positionPanel();
@@ -15304,6 +16897,15 @@ function groupNodes(nodes, facts, { unfolded = /* @__PURE__ */ new Set(), oneSid
 // src/view/features/layout-options.js
 var EXPANDABLE_ZONES = /* @__PURE__ */ new Set(["north", "south", "west", "east"]);
 var SUB_CAP = 4;
+var DENSITY_LABELS = Object.freeze({
+  compact: "Compact",
+  regular: "Regular",
+  roomy: "Roomy"
+});
+var EDGE_LABELS = Object.freeze({
+  curved: "Curved",
+  straight: "Straight"
+});
 function isExpandableNeighbor(node) {
   if (!node || typeof node.uid !== "string" || !node.uid) return false;
   if (!EXPANDABLE_ZONES.has(node.zone)) return false;
@@ -15311,12 +16913,29 @@ function isExpandableNeighbor(node) {
   if (node.style === "board" || node.style === "card") return false;
   return true;
 }
+function readLayoutFromSettings(settings) {
+  return normalizeLayoutOptions({
+    density: settings?.layoutDensity,
+    northColumns: settings?.layoutNorthColumns,
+    southColumns: settings?.layoutSouthColumns,
+    nodeWidth: settings?.layoutNodeWidth,
+    wrapLabels: settings?.layoutWrap,
+    edges: settings?.layoutEdges
+  });
+}
 function createLayoutOptions(ctx) {
+  const initial = readLayoutFromSettings(ctx?.state?.settings);
   let groupOn = Boolean(ctx?.state?.settings?.group);
   let expandedOn = Boolean(ctx?.state?.settings?.expanded);
   let flipOn = Boolean(ctx?.state?.settings?.flip);
   let oneSidedOn = Boolean(ctx?.state?.settings?.oneSided);
   let trackpadOn = Boolean(ctx?.state?.settings?.trackpad);
+  let density = initial.density;
+  let northColumns = initial.northColumns;
+  let southColumns = initial.southColumns;
+  let nodeWidth = initial.nodeWidth;
+  let wrapLabelsOn = initial.wrapLabels;
+  let edgesStyle = initial.edges;
   let saving = 0;
   const unfoldedByCenter = /* @__PURE__ */ new Map();
   const childrenCache = /* @__PURE__ */ new Map();
@@ -15326,6 +16945,19 @@ function createLayoutOptions(ctx) {
   const groupButton = typeof ctx?.iconButton === "function" ? ctx.iconButton("compass-group", "layers", "Group nodes by type") : ctx?.button?.("compass-group", "Group", "Group nodes by type") ?? null;
   const expandedButton = typeof ctx?.iconButton === "function" ? ctx.iconButton("compass-expanded", "expand-all", "Expanded view") : ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null;
   let layoutPanel = null;
+  let resetAllBtn = null;
+  const resetBtns = /* @__PURE__ */ new Map();
+  const densityBtns = /* @__PURE__ */ new Map();
+  const edgeBtns = /* @__PURE__ */ new Map();
+  let northValEl = null;
+  let northDecBtn = null;
+  let northIncBtn = null;
+  let southValEl = null;
+  let southDecBtn = null;
+  let southIncBtn = null;
+  let widthValEl = null;
+  let widthRange = null;
+  let wrapToggleBtn = null;
   let flipToggleBtn = null;
   let oneSidedToggleBtn = null;
   let trackpadToggleBtn = null;
@@ -15333,17 +16965,50 @@ function createLayoutOptions(ctx) {
   function isLayoutPanelOpen() {
     return Boolean(layoutPanel && !layoutPanel.hidden);
   }
+  function hasNonDefaultLayoutOption() {
+    return density !== LAYOUT_DEFAULTS.density || northColumns !== LAYOUT_DEFAULTS.northColumns || southColumns !== LAYOUT_DEFAULTS.southColumns || nodeWidth !== LAYOUT_DEFAULTS.nodeWidth || wrapLabelsOn !== LAYOUT_DEFAULTS.wrapLabels || edgesStyle !== LAYOUT_DEFAULTS.edges || flipOn || oneSidedOn || trackpadOn;
+  }
   function syncLayoutPanel() {
     if (layoutButton) layoutButton.setAttribute("aria-expanded", isLayoutPanelOpen() ? "true" : "false");
+    for (const [opt, btn] of densityBtns) {
+      btn.setAttribute("aria-pressed", density === opt ? "true" : "false");
+    }
+    for (const [opt, btn] of edgeBtns) {
+      btn.setAttribute("aria-pressed", edgesStyle === opt ? "true" : "false");
+    }
+    if (northValEl) northValEl.textContent = String(northColumns);
+    if (northDecBtn) northDecBtn.disabled = northColumns <= 1;
+    if (northIncBtn) northIncBtn.disabled = northColumns >= 6;
+    if (southValEl) southValEl.textContent = String(southColumns);
+    if (southDecBtn) southDecBtn.disabled = southColumns <= 1;
+    if (southIncBtn) southIncBtn.disabled = southColumns >= 8;
+    if (widthValEl) widthValEl.textContent = `${nodeWidth}px`;
+    if (widthRange && Number(widthRange.value) !== nodeWidth) widthRange.value = String(nodeWidth);
     const syncRow = (btn, on) => {
       if (!btn) return;
       btn.setAttribute("aria-pressed", on ? "true" : "false");
       const st = btn.querySelector(".compass-layout-state");
       if (st) st.textContent = on ? "On" : "Off";
     };
+    syncRow(wrapToggleBtn, wrapLabelsOn);
     syncRow(flipToggleBtn, flipOn);
     syncRow(oneSidedToggleBtn, oneSidedOn);
     syncRow(trackpadToggleBtn, trackpadOn);
+    const isDefault = {
+      density: density === LAYOUT_DEFAULTS.density,
+      northColumns: northColumns === LAYOUT_DEFAULTS.northColumns,
+      southColumns: southColumns === LAYOUT_DEFAULTS.southColumns,
+      nodeWidth: nodeWidth === LAYOUT_DEFAULTS.nodeWidth,
+      wrapLabels: wrapLabelsOn === LAYOUT_DEFAULTS.wrapLabels,
+      edges: edgesStyle === LAYOUT_DEFAULTS.edges,
+      flip: !flipOn,
+      oneSided: !oneSidedOn,
+      trackpad: !trackpadOn
+    };
+    for (const [key, btn] of resetBtns) {
+      btn.disabled = Boolean(isDefault[key]);
+    }
+    if (resetAllBtn) resetAllBtn.disabled = !hasNonDefaultLayoutOption();
   }
   function closeLayoutPanel({ restoreFocus = false } = {}) {
     if (!layoutPanel || layoutPanel.hidden) return;
@@ -15366,7 +17031,7 @@ function createLayoutOptions(ctx) {
     Promise.resolve().then(() => {
       layoutPanelJustOpened = false;
     });
-    flipToggleBtn?.focus?.({ preventScroll: true });
+    densityBtns.get(density)?.focus?.({ preventScroll: true });
   }
   function toggleLayoutPanel() {
     if (isLayoutPanelOpen()) closeLayoutPanel({ restoreFocus: true });
@@ -15387,19 +17052,144 @@ function createLayoutOptions(ctx) {
     layoutPanel.hidden = true;
     layoutPanel.setAttribute("role", "dialog");
     layoutPanel.setAttribute("aria-label", "Layout options");
-    layoutPanel.append(ctx.el("p", "compass-panel-title", "Layout"));
+    const head = ctx.el("div", "compass-layout-head");
+    head.append(ctx.el("p", "compass-panel-title compass-layout-title", "Layout"));
+    resetAllBtn = ctx.button("compass-layout-reset-all", "Reset all", "Reset all layout options");
+    ctx?.lifecycle?.event?.(resetAllBtn, "click", ctx.guard ? ctx.guard(() => resetAllOptions()) : () => resetAllOptions());
+    head.append(resetAllBtn);
+    layoutPanel.append(head);
     const list = ctx.el("div", "compass-layout-list");
-    const makeRow = (label, handler) => {
+    const guardWrap = (fn) => ctx.guard ? ctx.guard(fn) : fn;
+    const makeResetBtn = (key, title, handler) => {
+      const btn = typeof ctx.iconButton === "function" ? ctx.iconButton("compass-layout-reset", "reset", title) : ctx.button("compass-layout-reset", "↺", title);
+      btn.dataset.reset = key;
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(handler));
+      resetBtns.set(key, btn);
+      return btn;
+    };
+    const densityCtrl = ctx.el("div", "compass-layout-control");
+    densityCtrl.dataset.control = "density";
+    const densityTop = ctx.el("div", "compass-layout-control-head");
+    densityTop.append(
+      ctx.el("span", "compass-layout-label", "Density"),
+      makeResetBtn("density", "Reset density", () => setDensity(LAYOUT_DEFAULTS.density))
+    );
+    const densitySeg = ctx.el("div", "compass-layout-seg");
+    densitySeg.setAttribute("role", "group");
+    densitySeg.setAttribute("aria-label", "Density");
+    for (const opt of DENSITY_OPTIONS) {
+      const btn = ctx.button("compass-layout-seg-btn", DENSITY_LABELS[opt]);
+      btn.dataset.density = opt;
+      btn.setAttribute("aria-pressed", density === opt ? "true" : "false");
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(() => setDensity(opt)));
+      densityBtns.set(opt, btn);
+      densitySeg.append(btn);
+    }
+    densityCtrl.append(densityTop, densitySeg);
+    list.append(densityCtrl);
+    const northCtrl = ctx.el("div", "compass-layout-control compass-layout-row-inline");
+    northCtrl.dataset.control = "northColumns";
+    northCtrl.append(ctx.el("span", "compass-layout-label", "Parent columns"));
+    const northRight = ctx.el("div", "compass-layout-inline-right");
+    const northStepper = ctx.el("div", "compass-layout-stepper");
+    northDecBtn = ctx.button("compass-layout-step", "−", "Fewer parent columns");
+    northDecBtn.dataset.step = "down";
+    northValEl = ctx.el("span", "compass-layout-value", String(northColumns));
+    northIncBtn = ctx.button("compass-layout-step", "+", "More parent columns");
+    northIncBtn.dataset.step = "up";
+    ctx?.lifecycle?.event?.(northDecBtn, "click", guardWrap(() => setNorthColumns(northColumns - 1)));
+    ctx?.lifecycle?.event?.(northIncBtn, "click", guardWrap(() => setNorthColumns(northColumns + 1)));
+    northStepper.append(northDecBtn, northValEl, northIncBtn);
+    northRight.append(
+      northStepper,
+      makeResetBtn("northColumns", "Reset parent columns", () => setNorthColumns(LAYOUT_DEFAULTS.northColumns))
+    );
+    northCtrl.append(northRight);
+    list.append(northCtrl);
+    const southCtrl = ctx.el("div", "compass-layout-control compass-layout-row-inline");
+    southCtrl.dataset.control = "southColumns";
+    southCtrl.append(ctx.el("span", "compass-layout-label", "Child columns"));
+    const southRight = ctx.el("div", "compass-layout-inline-right");
+    const southStepper = ctx.el("div", "compass-layout-stepper");
+    southDecBtn = ctx.button("compass-layout-step", "−", "Fewer child columns");
+    southDecBtn.dataset.step = "down";
+    southValEl = ctx.el("span", "compass-layout-value", String(southColumns));
+    southIncBtn = ctx.button("compass-layout-step", "+", "More child columns");
+    southIncBtn.dataset.step = "up";
+    ctx?.lifecycle?.event?.(southDecBtn, "click", guardWrap(() => setSouthColumns(southColumns - 1)));
+    ctx?.lifecycle?.event?.(southIncBtn, "click", guardWrap(() => setSouthColumns(southColumns + 1)));
+    southStepper.append(southDecBtn, southValEl, southIncBtn);
+    southRight.append(
+      southStepper,
+      makeResetBtn("southColumns", "Reset child columns", () => setSouthColumns(LAYOUT_DEFAULTS.southColumns))
+    );
+    southCtrl.append(southRight);
+    list.append(southCtrl);
+    const widthCtrl = ctx.el("div", "compass-layout-control");
+    widthCtrl.dataset.control = "nodeWidth";
+    const widthTop = ctx.el("div", "compass-layout-control-head");
+    const widthLabelWrap = ctx.el("span", "compass-layout-label-wrap");
+    widthValEl = ctx.el("span", "compass-layout-value", `${nodeWidth}px`);
+    widthLabelWrap.append(ctx.el("span", "compass-layout-label", "Node width"), widthValEl);
+    widthTop.append(
+      widthLabelWrap,
+      makeResetBtn("nodeWidth", "Reset node width", () => setNodeWidth(LAYOUT_DEFAULTS.nodeWidth))
+    );
+    widthRange = ctx.el("input", "compass-layout-range");
+    widthRange.type = "range";
+    widthRange.min = "120";
+    widthRange.max = "300";
+    widthRange.step = "10";
+    widthRange.value = String(nodeWidth);
+    widthRange.dataset.layoutInput = "nodeWidth";
+    widthRange.setAttribute("aria-label", "Node width");
+    const onWidthChange = guardWrap(() => setNodeWidth(Number(widthRange.value)));
+    ctx?.lifecycle?.event?.(widthRange, "input", onWidthChange);
+    ctx?.lifecycle?.event?.(widthRange, "change", onWidthChange);
+    widthCtrl.append(widthTop, widthRange);
+    list.append(widthCtrl);
+    const makeToggleRow = (key, label, toggleHandler, resetHandler) => {
+      const wrap = ctx.el("div", "compass-layout-toggle-row");
+      wrap.dataset.control = key;
       const row = ctx.button("compass-layout-toggle");
+      row.dataset.option = key;
       row.setAttribute("aria-pressed", "false");
       row.append(ctx.el("span", "", label), ctx.el("span", "compass-layout-state", "Off"));
-      ctx?.lifecycle?.event?.(row, "click", ctx.guard ? ctx.guard(handler) : handler);
-      list.append(row);
+      ctx?.lifecycle?.event?.(row, "click", guardWrap(toggleHandler));
+      wrap.append(row, makeResetBtn(key, `Reset ${label.toLowerCase()}`, resetHandler));
+      list.append(wrap);
       return row;
     };
-    flipToggleBtn = makeRow("Flip East–West", () => toggleFlip());
-    oneSidedToggleBtn = makeRow("One-sided layout", () => toggleOneSided());
-    trackpadToggleBtn = makeRow("Trackpad navigation", () => toggleTrackpad());
+    wrapToggleBtn = makeToggleRow(
+      "wrapLabels",
+      "Wrap labels to two lines",
+      () => toggleWrapLabels(),
+      () => setWrapLabels(LAYOUT_DEFAULTS.wrapLabels)
+    );
+    const edgesCtrl = ctx.el("div", "compass-layout-control");
+    edgesCtrl.dataset.control = "edges";
+    const edgesTop = ctx.el("div", "compass-layout-control-head");
+    edgesTop.append(
+      ctx.el("span", "compass-layout-label", "Edges"),
+      makeResetBtn("edges", "Reset edges", () => setEdgesStyle(LAYOUT_DEFAULTS.edges))
+    );
+    const edgesSeg = ctx.el("div", "compass-layout-seg compass-layout-seg-2");
+    edgesSeg.setAttribute("role", "group");
+    edgesSeg.setAttribute("aria-label", "Edges");
+    for (const opt of EDGE_STYLES) {
+      const btn = ctx.button("compass-layout-seg-btn", EDGE_LABELS[opt]);
+      btn.dataset.edges = opt;
+      btn.setAttribute("aria-pressed", edgesStyle === opt ? "true" : "false");
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(() => setEdgesStyle(opt)));
+      edgeBtns.set(opt, btn);
+      edgesSeg.append(btn);
+    }
+    edgesCtrl.append(edgesTop, edgesSeg);
+    list.append(edgesCtrl);
+    list.append(ctx.el("div", "compass-layout-sep"));
+    flipToggleBtn = makeToggleRow("flip", "Flip East–West", () => toggleFlip(), () => setFlip(false));
+    oneSidedToggleBtn = makeToggleRow("oneSided", "One-sided layout", () => toggleOneSided(), () => setOneSided(false));
+    trackpadToggleBtn = makeToggleRow("trackpad", "Trackpad navigation", () => toggleTrackpad(), () => setTrackpad(false));
     layoutPanel.append(list);
     ctx?.lifecycle?.node?.(layoutPanel, ctx.dom.root);
     ctx?.lifecycle?.event?.(layoutPanel, "keydown", (event) => {
@@ -15442,15 +17232,28 @@ function createLayoutOptions(ctx) {
     else delete root.dataset.flip;
     if (activeCompass && oneSidedOn) root.dataset.oneSided = "true";
     else delete root.dataset.oneSided;
+    if (activeCompass && wrapLabelsOn) root.dataset.wrapLabels = "true";
+    else delete root.dataset.wrapLabels;
+    if (activeCompass && density !== LAYOUT_DEFAULTS.density) root.dataset.density = density;
+    else delete root.dataset.density;
+    if (activeCompass && edgesStyle !== LAYOUT_DEFAULTS.edges) root.dataset.edges = edgesStyle;
+    else delete root.dataset.edges;
   }
   function onSettings(settings) {
     childrenCache.clear();
     if (!settings || saving > 0) return;
+    const next = readLayoutFromSettings(settings);
     groupOn = Boolean(settings.group);
     expandedOn = Boolean(settings.expanded);
     flipOn = Boolean(settings.flip);
     oneSidedOn = Boolean(settings.oneSided);
     trackpadOn = Boolean(settings.trackpad);
+    density = next.density;
+    northColumns = next.northColumns;
+    southColumns = next.southColumns;
+    nodeWidth = next.nodeWidth;
+    wrapLabelsOn = next.wrapLabels;
+    edgesStyle = next.edges;
     syncButtons();
   }
   function onNavigate({ uid, previous, changed } = {}) {
@@ -15496,17 +17299,113 @@ function createLayoutOptions(ctx) {
     syncButtons();
     await persistOption(SETTING_IDS.expanded, expandedOn);
   }
-  async function toggleFlip() {
-    flipOn = !flipOn;
+  async function setFlip(nextVal) {
+    const value = Boolean(nextVal);
+    if (flipOn === value) return;
+    flipOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.flip, flipOn, { fit: true });
   }
-  async function toggleOneSided() {
-    oneSidedOn = !oneSidedOn;
+  async function toggleFlip() {
+    await setFlip(!flipOn);
+  }
+  async function setOneSided(nextVal) {
+    const value = Boolean(nextVal);
+    if (oneSidedOn === value) return;
+    oneSidedOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.oneSided, oneSidedOn, { rebuild: true, fit: true });
   }
-  async function toggleTrackpad() {
-    trackpadOn = !trackpadOn;
+  async function toggleOneSided() {
+    await setOneSided(!oneSidedOn);
+  }
+  async function setTrackpad(nextVal) {
+    const value = Boolean(nextVal);
+    if (trackpadOn === value) return;
+    trackpadOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.trackpad, trackpadOn);
+  }
+  async function toggleTrackpad() {
+    await setTrackpad(!trackpadOn);
+  }
+  async function setDensity(nextVal) {
+    const value = DENSITY_OPTIONS.includes(nextVal) ? nextVal : LAYOUT_DEFAULTS.density;
+    if (density === value) return;
+    density = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutDensity, density, { fit: true });
+  }
+  async function setNorthColumns(nextVal) {
+    const value = normalizeLayoutOptions({ northColumns: nextVal }).northColumns;
+    if (northColumns === value) return;
+    northColumns = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutNorthColumns, String(northColumns), { fit: true });
+  }
+  async function setSouthColumns(nextVal) {
+    const value = normalizeLayoutOptions({ southColumns: nextVal }).southColumns;
+    if (southColumns === value) return;
+    southColumns = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutSouthColumns, String(southColumns), { fit: true });
+  }
+  async function setNodeWidth(nextVal) {
+    const value = normalizeLayoutOptions({ nodeWidth: nextVal }).nodeWidth;
+    if (nodeWidth === value) return;
+    nodeWidth = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutNodeWidth, String(nodeWidth), { fit: true });
+  }
+  async function setWrapLabels(nextVal) {
+    const value = Boolean(nextVal);
+    if (wrapLabelsOn === value) return;
+    wrapLabelsOn = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutWrap, wrapLabelsOn, { fit: true });
+  }
+  async function toggleWrapLabels() {
+    await setWrapLabels(!wrapLabelsOn);
+  }
+  async function setEdgesStyle(nextVal) {
+    const value = EDGE_STYLES.includes(nextVal) ? nextVal : LAYOUT_DEFAULTS.edges;
+    if (edgesStyle === value) return;
+    edgesStyle = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutEdges, edgesStyle);
+  }
+  async function resetAllOptions() {
+    if (!hasNonDefaultLayoutOption()) return;
+    const needRebuild = oneSidedOn;
+    density = LAYOUT_DEFAULTS.density;
+    northColumns = LAYOUT_DEFAULTS.northColumns;
+    southColumns = LAYOUT_DEFAULTS.southColumns;
+    nodeWidth = LAYOUT_DEFAULTS.nodeWidth;
+    wrapLabelsOn = LAYOUT_DEFAULTS.wrapLabels;
+    edgesStyle = LAYOUT_DEFAULTS.edges;
+    flipOn = false;
+    oneSidedOn = false;
+    trackpadOn = false;
+    syncButtons();
+    saving += 1;
+    try {
+      await ctx?.saveSetting?.(SETTING_IDS.layoutDensity, density);
+      await ctx?.saveSetting?.(SETTING_IDS.layoutNorthColumns, String(northColumns));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutSouthColumns, String(southColumns));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutNodeWidth, String(nodeWidth));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutWrap, wrapLabelsOn);
+      await ctx?.saveSetting?.(SETTING_IDS.layoutEdges, edgesStyle);
+      await ctx?.saveSetting?.(SETTING_IDS.flip, false);
+      await ctx?.saveSetting?.(SETTING_IDS.oneSided, false);
+      await ctx?.saveSetting?.(SETTING_IDS.trackpad, false);
+      if (needRebuild) ctx?.rebuild?.();
+      ctx?.render?.();
+      if (isCompassView()) ctx?.fit?.(true);
+    } catch (error) {
+      console.error("[compass] layout reset", error);
+    } finally {
+      saving -= 1;
+    }
   }
   function transformHood(hood) {
     originalNodes = /* @__PURE__ */ new Map();
@@ -15553,6 +17452,12 @@ function createLayoutOptions(ctx) {
     const next = { ...options };
     if (flipOn) next.flip = true;
     if (oneSidedOn) next.oneSided = true;
+    if (density !== LAYOUT_DEFAULTS.density) next.density = density;
+    if (northColumns !== LAYOUT_DEFAULTS.northColumns) next.northColumns = northColumns;
+    if (southColumns !== LAYOUT_DEFAULTS.southColumns) next.southColumns = southColumns;
+    if (nodeWidth !== LAYOUT_DEFAULTS.nodeWidth) next.nodeWidth = nodeWidth;
+    if (wrapLabelsOn) next.wrapLabels = true;
+    if (edgesStyle !== LAYOUT_DEFAULTS.edges) next.edges = edgesStyle;
     if (expandedOn) {
       const hood = ctx?.state?.hood;
       const centerUid = hood?.center?.uid || ctx?.state?.current || "";
@@ -21051,6 +22956,8 @@ function createWords(ctx) {
       },
       isOpen: () => false,
       describe: () => null,
+      knownWords: () => [],
+      knownTypes: () => [],
       commands: () => []
     };
   }
@@ -21061,6 +22968,11 @@ function createWords(ctx) {
   let scannedAt = null;
   let scanning = false;
   let scanController = null;
+  let cachedTypeUsage = null;
+  let typeUsageAttr = "";
+  let typeScannedAt = null;
+  let typeScanning = false;
+  let typeScanController = null;
   let savingCount = 0;
   let highlightedWord = null;
   let expandedWordKey = null;
@@ -21070,6 +22982,16 @@ function createWords(ctx) {
   let assignOpen = false;
   let assignUid = null;
   let assignWords = [];
+  let iconPopOpen = false;
+  let iconPopType = "";
+  let iconPopOpener = null;
+  let setTypeOpen = false;
+  let setTypeUid = null;
+  let setTypeQuery = "";
+  let setTypeActive = 0;
+  let setTypeBusy = false;
+  let toastTimer = null;
+  let pendingUndo = null;
   const panel = ctx.el("div", "compass-words-panel compass-panel");
   panel.hidden = true;
   panel.setAttribute("role", "dialog");
@@ -21077,9 +22999,21 @@ function createWords(ctx) {
   const head = ctx.el("div", "compass-words-head");
   const titleWrap = ctx.el("div", "compass-words-head-left");
   const titleEl = ctx.el("h2", "compass-words-title compass-panel-title", "Relation words");
+  const tabBar = ctx.el("div", "compass-words-tabs");
+  tabBar.setAttribute("role", "tablist");
+  tabBar.setAttribute("aria-label", "Relation words sections");
+  const wordsTabBtn = ctx.button("compass-words-tab", "Words");
+  wordsTabBtn.dataset.tab = "words";
+  wordsTabBtn.setAttribute("role", "tab");
+  wordsTabBtn.setAttribute("aria-selected", "true");
+  const typesTabBtn = ctx.button("compass-words-tab", "Types");
+  typesTabBtn.dataset.tab = "types";
+  typesTabBtn.setAttribute("role", "tab");
+  typesTabBtn.setAttribute("aria-selected", "false");
+  tabBar.append(wordsTabBtn, typesTabBtn);
   const scanStatusEl = ctx.el("span", "compass-words-scan-status", "Not scanned");
   scanStatusEl.setAttribute("aria-live", "polite");
-  titleWrap.append(titleEl, scanStatusEl);
+  titleWrap.append(titleEl, tabBar, scanStatusEl);
   const headActions = ctx.el("div", "compass-words-head-actions compass-panel-actions");
   const scanBtn = ctx.button("compass-words-scan compass-btn-primary", "Scan graph", "Scan graph for attribute usage");
   const cancelScanBtn = ctx.button("compass-words-scan-cancel", "Cancel", "Cancel scan");
@@ -21146,8 +23080,68 @@ function createWords(ctx) {
   const emptyEl = ctx.el("p", "compass-words-empty", "No matching words.");
   emptyEl.hidden = true;
   tableWrap.append(table, emptyEl);
-  panel.append(head, controls, addRow, tableWrap);
+  const typesTableWrap = ctx.el("div", "compass-words-table-wrap compass-types-table-wrap");
+  typesTableWrap.hidden = true;
+  const typesTable = ctx.el("table", "compass-words-table compass-types-table");
+  typesTable.setAttribute("aria-label", "Page types table");
+  const typesThead = ctx.el("thead");
+  const typesHeadRow = ctx.el("tr");
+  for (const [cls, label] of [
+    ["compass-types-col-name", "Type"],
+    ["compass-types-col-uses", "Uses"],
+    ["compass-types-col-icon", "Icon"],
+    ["compass-types-col-color", "Color"]
+  ]) {
+    const th = ctx.el("th", cls, label);
+    th.scope = "col";
+    typesHeadRow.append(th);
+  }
+  typesThead.append(typesHeadRow);
+  const typesTbody = ctx.el("tbody", "compass-types-tbody");
+  typesTable.append(typesThead, typesTbody);
+  const typesEmptyEl = ctx.el("p", "compass-words-empty", "No matching types.");
+  typesEmptyEl.hidden = true;
+  typesTableWrap.append(typesTable, typesEmptyEl);
+  panel.append(head, controls, addRow, tableWrap, typesTableWrap);
   ctx.lifecycle.node(panel, ctx.dom.root);
+  const iconPop = ctx.el("div", "compass-types-icon-pop compass-panel");
+  iconPop.hidden = true;
+  iconPop.setAttribute("role", "dialog");
+  iconPop.setAttribute("aria-label", "Choose type icon");
+  const iconPopHead = ctx.el("div", "compass-types-icon-pop-head");
+  const iconPopTitle = ctx.el("span", "compass-types-icon-pop-title compass-panel-title", "Icon");
+  const iconPopDefaultBtn = ctx.button("compass-types-icon-default", "Default", "Reset icon to default");
+  iconPopHead.append(iconPopTitle, iconPopDefaultBtn);
+  const iconGrid = ctx.el("div", "compass-types-icon-grid");
+  iconPop.append(iconPopHead, iconGrid);
+  ctx.lifecycle.node(iconPop, ctx.dom.root);
+  const setTypePop = ctx.el("div", "compass-set-type-pop compass-panel");
+  setTypePop.hidden = true;
+  setTypePop.setAttribute("role", "dialog");
+  setTypePop.setAttribute("aria-label", "Set type");
+  const setTypeHead = ctx.el("div", "compass-words-assign-head");
+  const setTypeTitle = ctx.el("span", "compass-words-assign-title compass-panel-title", "Set type");
+  const setTypeCloseBtn = ctx.button("compass-words-assign-close", "×", "Close set type");
+  setTypeHead.append(setTypeTitle, setTypeCloseBtn);
+  const setTypeInput = ctx.el("input", "compass-set-type-input");
+  setTypeInput.type = "search";
+  setTypeInput.autocomplete = "off";
+  setTypeInput.placeholder = "Filter or enter a new type";
+  setTypeInput.setAttribute("aria-label", "Filter or enter a new type");
+  const setTypeError = ctx.el("div", "compass-set-type-error");
+  setTypeError.hidden = true;
+  const setTypeList = ctx.el("div", "compass-set-type-list");
+  setTypeList.setAttribute("role", "listbox");
+  setTypePop.append(setTypeHead, setTypeInput, setTypeError, setTypeList);
+  ctx.lifecycle.node(setTypePop, ctx.dom.root);
+  const toastEl = ctx.el("div", "compass-toast compass-panel");
+  toastEl.hidden = true;
+  toastEl.setAttribute("role", "status");
+  const toastTextEl = ctx.el("span", "compass-toast-text");
+  const toastUndoBtn = ctx.button("compass-toast-undo", "Undo", "Undo last type change");
+  const toastCloseBtn = ctx.button("compass-toast-close", "×", "Dismiss");
+  toastEl.append(toastTextEl, toastUndoBtn, toastCloseBtn);
+  ctx.lifecycle.node(toastEl, ctx.dom.root);
   const assignPop = ctx.el("div", "compass-words-assign-pop compass-panel");
   assignPop.hidden = true;
   assignPop.setAttribute("role", "dialog");
@@ -21193,10 +23187,53 @@ function createWords(ctx) {
       return word.name.toLowerCase().includes(q) || word.partner.toLowerCase().includes(q) || word.label.toLowerCase().includes(q) || word.description.toLowerCase().includes(q) || (SIDE_LABELS[word.side] ?? "").toLowerCase().includes(q);
     });
   }
+  function currentTypeAttr() {
+    return ctx?.state?.settings?.typeAttribute || "Type";
+  }
+  function currentTypeStyles() {
+    const api = ctx?.extensionAPI?.settings;
+    if (typeof api?.get === "function") {
+      const raw = api.get(SETTING_IDS.typeStyles);
+      if (raw != null) return parseTypeStyles(raw);
+    }
+    return parseTypeStyles(ctx?.state?.settings?.typeStyles);
+  }
+  function sessionTypeSummary() {
+    return summarizeSessionTypes(ctx?.sessionAttrs?.(), currentTypeAttr());
+  }
+  function allTypeRecords() {
+    const attr = currentTypeAttr();
+    const scanned = cachedTypeUsage && typeUsageAttr === attr.toLowerCase() ? cachedTypeUsage : null;
+    return mergeTypeRows({
+      sessionTypes: sessionTypeSummary().types,
+      scannedTypes: scanned,
+      savedStyles: currentTypeStyles()
+    });
+  }
   function updateScanControls() {
+    if (activeTab === "types") {
+      const attrLower = currentTypeAttr().toLowerCase();
+      const validCache = cachedTypeUsage && typeUsageAttr === attrLower;
+      scanBtn.disabled = typeScanning;
+      scanBtn.hidden = typeScanning;
+      cancelScanBtn.hidden = !typeScanning;
+      scanBtn.title = "Scan graph for type usage";
+      scanBtn.setAttribute("aria-label", "Scan graph for type usage");
+      if (typeScanning) {
+        scanStatusEl.textContent = "Scanning…";
+      } else if (validCache && typeScannedAt) {
+        const n = cachedTypeUsage.length;
+        scanStatusEl.textContent = `Scanned ${formatTime24(typeScannedAt)}, ${n} ${n === 1 ? "type" : "types"}`;
+      } else {
+        scanStatusEl.textContent = "Not scanned";
+      }
+      return;
+    }
     scanBtn.disabled = scanning;
     scanBtn.hidden = scanning;
     cancelScanBtn.hidden = !scanning;
+    scanBtn.title = "Scan graph for attribute usage";
+    scanBtn.setAttribute("aria-label", "Scan graph for attribute usage");
     if (scanning) {
       scanStatusEl.textContent = "Scanning…";
     } else if (cachedUsage && scannedAt) {
@@ -21490,19 +23527,9 @@ function createWords(ctx) {
     highlightedWord = name;
     await assignWord(name, side, { announce: true, restoreFocusRowKey: keyOf3(name), restoreChipSide: side });
   }
-  function cancelScan() {
-    if (scanController) {
-      scanController.abort();
-      scanController = null;
-    }
-    scanning = false;
-    updateScanControls();
-  }
-  async function startScan() {
-    if (scanning) return;
-    if (typeof ctx.host?.attributeUsage !== "function") return;
-    scanning = true;
-    const controller = typeof globalThis.AbortController === "function" ? new globalThis.AbortController() : {
+  function makeAbortController() {
+    if (typeof globalThis.AbortController === "function") return new globalThis.AbortController();
+    return {
       aborted: false,
       signal: {
         aborted: false,
@@ -21520,6 +23547,58 @@ function createWords(ctx) {
         for (const fn of this.signal._listeners.splice(0)) fn();
       }
     };
+  }
+  function cancelTypeScan() {
+    if (typeScanController) {
+      typeScanController.abort();
+      typeScanController = null;
+    }
+    typeScanning = false;
+    updateScanControls();
+  }
+  async function startTypeScan() {
+    if (typeScanning) return;
+    if (typeof ctx.host?.typeUsage !== "function") return;
+    const attr = currentTypeAttr();
+    typeScanning = true;
+    const controller = makeAbortController();
+    typeScanController = controller;
+    updateScanControls();
+    try {
+      const rows = await ctx.host.typeUsage(attr, { signal: controller.signal });
+      if (typeScanController !== controller || controller.signal.aborted) return;
+      cachedTypeUsage = Array.isArray(rows) ? rows : [];
+      typeUsageAttr = attr.toLowerCase();
+      typeScannedAt = /* @__PURE__ */ new Date();
+    } catch (error) {
+      if (error?.name === "AbortError" || controller.signal.aborted) return;
+      console.error("[compass] scan types", error);
+    } finally {
+      if (typeScanController === controller) {
+        typeScanController = null;
+        typeScanning = false;
+        updateScanControls();
+        if (panelOpen && activeTab === "types") renderTypesTable();
+      }
+    }
+  }
+  function cancelScan() {
+    if (scanController) {
+      scanController.abort();
+      scanController = null;
+    }
+    scanning = false;
+    updateScanControls();
+  }
+  async function startScan() {
+    if (activeTab === "types") {
+      await startTypeScan();
+      return;
+    }
+    if (scanning) return;
+    if (typeof ctx.host?.attributeUsage !== "function") return;
+    scanning = true;
+    const controller = makeAbortController();
     scanController = controller;
     updateScanControls();
     try {
@@ -21539,15 +23618,175 @@ function createWords(ctx) {
       }
     }
   }
+  function closeIconPopover({ restoreFocus = false } = {}) {
+    if (!iconPopOpen && iconPop.hidden) return;
+    iconPopOpen = false;
+    iconPopType = "";
+    const opener = iconPopOpener;
+    iconPopOpener = null;
+    iconPop.hidden = true;
+    iconGrid.replaceChildren();
+    if (restoreFocus) opener?.focus?.({ preventScroll: true });
+  }
+  async function saveTypeStylePatch(typeName, patch) {
+    const nextStyles = setTypeStyle(currentTypeStyles(), typeName, patch);
+    const json = serializeTypeStyles(nextStyles);
+    savingCount += 1;
+    try {
+      await ctx.saveSetting(SETTING_IDS.typeStyles, json);
+    } finally {
+      savingCount -= 1;
+    }
+    ctx.load?.();
+    if (panelOpen && activeTab === "types") renderTypesTable();
+  }
+  function openIconPopover(row, anchorBtn) {
+    if (iconPopOpen && iconPopType === row.name) {
+      closeIconPopover({ restoreFocus: true });
+      return;
+    }
+    iconPopOpen = true;
+    iconPopType = row.name;
+    iconPopOpener = anchorBtn;
+    iconPopTitle.textContent = `Icon · ${row.name}`;
+    iconPopDefaultBtn.setAttribute("aria-pressed", !row.icon ? "true" : "false");
+    iconPopDefaultBtn.classList.toggle("compass-words-color-active", !row.icon);
+    iconGrid.replaceChildren();
+    for (const iconName of TYPE_ICONS) {
+      const active = row.icon === iconName;
+      const btn = typeof ctx.iconButton === "function" ? ctx.iconButton(`compass-types-icon-choice${active ? " compass-types-icon-choice-active" : ""}`, iconName, iconName) : ctx.button(`compass-types-icon-choice${active ? " compass-types-icon-choice-active" : ""}`, "", iconName);
+      btn.dataset.icon = iconName;
+      btn.setAttribute("aria-pressed", active ? "true" : "false");
+      btn.addEventListener("click", ctx.guard(async () => {
+        const targetName = iconPopType;
+        closeIconPopover();
+        await saveTypeStylePatch(targetName, { icon: iconName });
+      }));
+      iconGrid.append(btn);
+    }
+    const rect = anchorBtn.getBoundingClientRect();
+    ctx.placeFloating(iconPop, rect.left || 80, rect.bottom || 120);
+    const activeChoice = iconGrid.querySelector(".compass-types-icon-choice-active") ?? iconGrid.querySelector(".compass-types-icon-choice");
+    activeChoice?.focus?.({ preventScroll: true });
+  }
+  function renderTypesTable() {
+    if (!panelOpen) return;
+    updateScanControls();
+    const q = searchQuery.trim().toLowerCase();
+    const builtins = BUILTIN_TYPES.filter((item) => !q || item.label.toLowerCase().includes(q) || item.id.includes(q));
+    const userRows = allTypeRecords().filter((row) => !q || row.name.toLowerCase().includes(q));
+    typesTbody.replaceChildren();
+    const totalShown = builtins.length + userRows.length;
+    typesEmptyEl.hidden = totalShown > 0;
+    typesTable.hidden = totalShown === 0;
+    for (const item of builtins) {
+      const tr = ctx.el("tr", "compass-types-row compass-types-row-builtin");
+      tr.dataset.builtinType = item.id;
+      const tdName = ctx.el("td", "compass-types-col-name");
+      const nameWrap = ctx.el("span", "compass-types-name-wrap");
+      const previewIcon = typeof ctx.iconSpan === "function" ? ctx.iconSpan(item.icon, "compass-type-icon") : ctx.el("span", `bp3-icon bp3-icon-${item.icon} compass-type-icon`);
+      const labelSpan = ctx.el("span", "compass-types-name", item.label);
+      const badge = ctx.el("span", "compass-types-builtin-badge", "Built-in");
+      nameWrap.append(previewIcon, labelSpan, badge);
+      tdName.append(nameWrap);
+      const tdUses = ctx.el("td", "compass-types-col-uses", "—");
+      const tdIcon = ctx.el("td", "compass-types-col-icon");
+      const roIcon = ctx.el("span", "compass-types-readonly-val");
+      const iconPreview = typeof ctx.iconSpan === "function" ? ctx.iconSpan(item.icon, "compass-type-icon") : ctx.el("span", `bp3-icon bp3-icon-${item.icon} compass-type-icon`);
+      roIcon.append(iconPreview, ctx.el("span", "", item.icon));
+      tdIcon.append(roIcon);
+      const tdColor = ctx.el("td", "compass-types-col-color");
+      tdColor.append(ctx.el("span", "compass-types-readonly-val", "Default"));
+      tr.append(tdName, tdUses, tdIcon, tdColor);
+      typesTbody.append(tr);
+    }
+    for (const row of userRows) {
+      const tr = ctx.el("tr", "compass-types-row");
+      tr.dataset.type = row.name;
+      tr.dataset.typeKey = row.key;
+      const tdName = ctx.el("td", "compass-types-col-name");
+      const nameWrap = ctx.el("span", "compass-types-name-wrap");
+      const previewIcon = typeof ctx.iconSpan === "function" ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon") : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(previewIcon, row.effectiveHue);
+      const labelSpan = ctx.el("span", "compass-types-name", row.name);
+      labelSpan.title = row.name;
+      nameWrap.append(previewIcon, labelSpan);
+      tdName.append(nameWrap);
+      const tdUses = ctx.el("td", "compass-types-col-uses", row.uses == null ? "—" : String(row.uses));
+      const tdIcon = ctx.el("td", "compass-types-col-icon");
+      const iconBtn = ctx.button("compass-types-icon-btn", "", `Choose icon for ${row.name}`);
+      iconBtn.dataset.type = row.name;
+      const btnIcon = typeof ctx.iconSpan === "function" ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon") : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(btnIcon, row.effectiveHue);
+      iconBtn.append(btnIcon, ctx.el("span", "compass-types-icon-label", row.icon || "Default"));
+      iconBtn.addEventListener("click", (event) => {
+        event.stopPropagation();
+        openIconPopover(row, iconBtn);
+      });
+      tdIcon.append(iconBtn);
+      const tdColor = ctx.el("td", "compass-types-col-color");
+      const swatches = ctx.el("div", "compass-words-color-swatches compass-types-swatches");
+      swatches.setAttribute("role", "group");
+      swatches.setAttribute("aria-label", `Color for ${row.name}`);
+      const defaultBtn = ctx.button(
+        `compass-words-color-default${!row.hue ? " compass-words-color-active" : ""}`,
+        "Default",
+        `Default color for ${row.name}`
+      );
+      defaultBtn.dataset.hue = "";
+      defaultBtn.setAttribute("aria-pressed", !row.hue ? "true" : "false");
+      defaultBtn.addEventListener("click", ctx.guard(() => saveTypeStylePatch(row.name, { hue: "" })));
+      swatches.append(defaultBtn);
+      for (const hue of TYPE_HUES) {
+        const active = row.hue === hue;
+        const swatch = ctx.button(
+          `compass-words-swatch${active ? " compass-words-swatch-active" : ""}`,
+          "",
+          `Set ${row.name} color to ${hue}`
+        );
+        swatch.dataset.color = hue;
+        swatch.dataset.hue = hue;
+        swatch.title = hue;
+        swatch.setAttribute("aria-pressed", active ? "true" : "false");
+        swatch.addEventListener("click", ctx.guard(() => saveTypeStylePatch(row.name, { hue })));
+        swatches.append(swatch);
+      }
+      tdColor.append(swatches);
+      tr.append(tdName, tdUses, tdIcon, tdColor);
+      typesTbody.append(tr);
+    }
+  }
+  function syncActiveTab() {
+    const isTypes = activeTab === "types";
+    panel.dataset.tab = activeTab;
+    wordsTabBtn.setAttribute("aria-selected", isTypes ? "false" : "true");
+    typesTabBtn.setAttribute("aria-selected", isTypes ? "true" : "false");
+    wordsTabBtn.classList.toggle("compass-words-tab-active", !isTypes);
+    typesTabBtn.classList.toggle("compass-words-tab-active", isTypes);
+    filtersWrap.hidden = isTypes;
+    addToggleBtn.hidden = isTypes;
+    if (isTypes) closeAddRow();
+    tableWrap.hidden = isTypes;
+    typesTableWrap.hidden = !isTypes;
+    searchInput.placeholder = isTypes ? "Filter types (/)" : "Filter words (/)";
+    searchInput.setAttribute("aria-label", isTypes ? "Search page types" : "Search relation words");
+    closeIconPopover();
+    updateScanControls();
+    if (isTypes) renderTypesTable();
+    else renderTable();
+  }
   function open({ word, tab } = {}) {
     closeAssignPopover();
+    closeSetTypePopover();
+    closeIconPopover();
     ctx.hideFloating?.();
-    activeTab = typeof tab === "string" && tab ? tab : "words";
+    activeTab = tab === "types" ? "types" : "words";
     panel.dataset.tab = activeTab;
     panelOpen = true;
     panel.hidden = false;
     expandedWordKey = null;
     if (typeof word === "string" && word.trim()) {
+      activeTab = "words";
       const target = word.trim();
       highlightedWord = target;
       filterMode = "all";
@@ -21560,19 +23799,21 @@ function createWords(ctx) {
     } else {
       highlightedWord = null;
     }
-    renderTable();
-    if (highlightedWord) {
+    syncActiveTab();
+    if (activeTab === "words" && highlightedWord) {
       const targetRow = [...tbody.querySelectorAll("tr.compass-words-row")].find((tr) => tr.dataset.wordKey === keyOf3(highlightedWord));
       targetRow?.scrollIntoView?.({ block: "nearest" });
       const chip = targetRow?.querySelector(".compass-words-chip-active") ?? targetRow?.querySelector(".compass-words-chip");
       if (chip) chip.focus?.({ preventScroll: true });
       else searchInput.focus?.({ preventScroll: true });
     } else {
-      tableWrap.scrollTop = 0;
+      if (activeTab === "types") typesTableWrap.scrollTop = 0;
+      else tableWrap.scrollTop = 0;
       searchInput.focus?.({ preventScroll: true });
     }
   }
   function close() {
+    closeIconPopover();
     if (!panelOpen && panel.hidden) return;
     panelOpen = false;
     panel.hidden = true;
@@ -21689,6 +23930,216 @@ function createWords(ctx) {
     ctx.placeFloating(assignPop, x, y);
     assignPop.querySelector(".compass-words-chip")?.focus?.({ preventScroll: true });
   }
+  function hideToast() {
+    if (toastTimer != null && typeof ctx.cancel === "function") {
+      toastTimer = ctx.cancel(toastTimer);
+    } else {
+      toastTimer = null;
+    }
+    pendingUndo = null;
+    toastEl.hidden = true;
+    toastTextEl.textContent = "";
+    toastUndoBtn.hidden = true;
+    toastUndoBtn.disabled = false;
+  }
+  function showToast(message, undo = null) {
+    hideToast();
+    toastTextEl.textContent = message;
+    pendingUndo = undo;
+    toastUndoBtn.hidden = !undo;
+    toastEl.hidden = false;
+    if (typeof ctx.later === "function") {
+      toastTimer = ctx.later(() => hideToast(), 8e3);
+    }
+  }
+  async function runUndo() {
+    const undo = pendingUndo;
+    if (!undo || typeof ctx.host?.undoAttributeWrite !== "function") return;
+    toastUndoBtn.disabled = true;
+    let res;
+    try {
+      res = await ctx.host.undoAttributeWrite(undo);
+    } catch (error) {
+      console.error("[compass] undo type", error);
+      res = { ok: false, reason: "failed" };
+    }
+    if (res?.ok) {
+      hideToast();
+      ctx.setStatus?.("Undid type change.");
+      ctx.load?.();
+      return;
+    }
+    pendingUndo = null;
+    toastUndoBtn.hidden = true;
+    const msg = res?.reason === "changed" ? "That block changed in Roam. Could not undo." : "Could not undo the type change.";
+    toastTextEl.textContent = msg;
+    ctx.setStatus?.(msg);
+  }
+  function isPageTarget(uid, node) {
+    if (!uid) return false;
+    if (node) {
+      return node.kind === "page" && node.style !== "board" && node.style !== "card";
+    }
+    const center = ctx.state?.hood?.center;
+    return Boolean(center && center.uid === uid && center.kind === "page");
+  }
+  function closeSetTypePopover() {
+    setTypeOpen = false;
+    setTypeUid = null;
+    setTypeQuery = "";
+    setTypeActive = 0;
+    setTypeBusy = false;
+    setTypePop.hidden = true;
+    setTypeInput.value = "";
+    setTypeError.hidden = true;
+    setTypeError.textContent = "";
+    setTypeList.replaceChildren();
+  }
+  function setTypeCandidates() {
+    const q = setTypeQuery.trim().toLowerCase();
+    const rows = allTypeRecords();
+    const filtered = q ? rows.filter((row) => row.name.toLowerCase().includes(q)) : rows;
+    const exactMatch = q ? rows.some((row) => row.key === q) : false;
+    return { filtered, exactMatch, typed: setTypeQuery.trim() };
+  }
+  function markSetTypeActive() {
+    const items = [...setTypeList.querySelectorAll(".compass-set-type-item")];
+    if (!items.length) return;
+    setTypeActive = Math.max(0, Math.min(items.length - 1, setTypeActive));
+    items.forEach((btn, idx) => btn.classList.toggle("compass-set-type-item-active", idx === setTypeActive));
+    items[setTypeActive]?.scrollIntoView?.({ block: "nearest" });
+  }
+  async function applySetType(typeName) {
+    if (setTypeBusy || !setTypeUid) return;
+    const clean = cleanTypeName(typeName);
+    if (!clean) {
+      setTypeError.textContent = "Enter a type name without :: or brackets.";
+      setTypeError.hidden = false;
+      setTypeInput.focus?.({ preventScroll: true });
+      return;
+    }
+    const attr = currentTypeAttr();
+    const form = sessionTypeSummary().preferredForm;
+    setTypeBusy = true;
+    setTypeError.hidden = true;
+    let res;
+    try {
+      res = await ctx.host.writeAttribute({
+        centerUid: setTypeUid,
+        attribute: attr,
+        title: clean,
+        form,
+        replaceSingle: true
+      });
+    } catch (error) {
+      console.error("[compass] set type", error);
+      res = { ok: false, reason: "failed" };
+    } finally {
+      setTypeBusy = false;
+    }
+    if (res?.ok) {
+      closeSetTypePopover();
+      const message = res.action === "added" ? `Added. This page now has ${res.count} types.` : `Set type to ${clean}.`;
+      ctx.setStatus?.(message);
+      showToast(message, res.undo ?? null);
+      ctx.load?.();
+      return;
+    }
+    const reasonMessages = {
+      have: `This page already has type ${clean}.`,
+      changed: "That block changed in Roam. Compass reloaded it; try again.",
+      "read-only": "That type attribute is read-only and cannot be edited.",
+      unverified: "The block was saved, but the type did not read back as expected.",
+      missing: "Could not find that page in Roam.",
+      locked: "Another Roam tab is writing this block."
+    };
+    const errMsg = reasonMessages[res?.reason] ?? "Could not set the type.";
+    setTypeError.textContent = errMsg;
+    setTypeError.hidden = false;
+    ctx.setStatus?.(errMsg);
+    if (res?.reason === "changed" || res?.reason === "missing") ctx.load?.();
+  }
+  function renderSetTypeList() {
+    setTypeList.replaceChildren();
+    const { filtered, exactMatch, typed } = setTypeCandidates();
+    for (const row of filtered) {
+      const btn = ctx.button("compass-set-type-item");
+      btn.dataset.type = row.name;
+      btn.setAttribute("role", "option");
+      const ic = typeof ctx.iconSpan === "function" ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon") : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
+      ctx.applyHue?.(ic, row.effectiveHue);
+      const nameSpan = ctx.el("span", "compass-set-type-name", row.name);
+      btn.append(ic, nameSpan);
+      if (row.uses != null && row.uses > 0) {
+        btn.append(ctx.el("span", "compass-set-type-uses", String(row.uses)));
+      }
+      btn.addEventListener("click", ctx.guard(() => applySetType(row.name)));
+      setTypeList.append(btn);
+    }
+    if (!exactMatch) {
+      const newLabel = typed ? `New type: ${typed}` : "New type";
+      const newBtn = ctx.button("compass-set-type-item compass-set-type-new", "");
+      newBtn.dataset.newType = typed;
+      newBtn.setAttribute("role", "option");
+      const plusIcon = typeof ctx.iconSpan === "function" ? ctx.iconSpan("plus", "compass-type-icon") : ctx.el("span", "bp3-icon bp3-icon-plus compass-type-icon");
+      newBtn.append(plusIcon, ctx.el("span", "compass-set-type-name", newLabel));
+      newBtn.addEventListener("click", ctx.guard(() => {
+        const candidate = setTypeInput.value.trim();
+        if (!candidate) {
+          setTypeError.textContent = "Type a name above, then press Enter.";
+          setTypeError.hidden = false;
+          setTypeInput.focus?.({ preventScroll: true });
+          return;
+        }
+        return applySetType(candidate);
+      }));
+      setTypeList.append(newBtn);
+    }
+    setTypeActive = 0;
+    markSetTypeActive();
+  }
+  function openSetTypePopover(uid) {
+    if (!uid) return;
+    close();
+    closeAssignPopover();
+    ctx.hideFloating?.();
+    setTypeOpen = true;
+    setTypeUid = uid;
+    setTypeQuery = "";
+    setTypeActive = 0;
+    setTypeInput.value = "";
+    setTypeError.hidden = true;
+    setTypeError.textContent = "";
+    const pageTitle = ctx.titleOf?.(uid) || "";
+    setTypeTitle.textContent = pageTitle ? `Set type · ${pageTitle}` : "Set type";
+    renderSetTypeList();
+    const nodeEl = ctx.state?.nodeEls?.get?.(uid);
+    const stageRect = ctx.dom.stage.getBoundingClientRect();
+    let x = stageRect.left + stageRect.width / 2;
+    let y = stageRect.top + 80;
+    if (nodeEl && typeof nodeEl.getBoundingClientRect === "function") {
+      const r = nodeEl.getBoundingClientRect();
+      if (r.width > 0 || r.height > 0) {
+        x = r.left;
+        y = r.bottom;
+      }
+    }
+    ctx.placeFloating(setTypePop, x, y);
+    setTypeInput.focus?.({ preventScroll: true });
+  }
+  function knownWords() {
+    return allWordRecords().map((item) => ({
+      name: item.name,
+      side: item.side,
+      partner: item.partner
+    }));
+  }
+  function knownTypes() {
+    return allTypeRecords().map((item) => ({
+      name: item.name,
+      uses: item.uses
+    }));
+  }
   function focusToggleAt(rowIndex) {
     const rows = [...tbody.querySelectorAll("tr.compass-words-row")];
     if (!rows.length) return;
@@ -21715,7 +24166,9 @@ function createWords(ctx) {
     if (event.key === "Escape") {
       event.preventDefault();
       event.stopPropagation();
-      if (addOpen) {
+      if (iconPopOpen) {
+        closeIconPopover({ restoreFocus: true });
+      } else if (addOpen) {
         closeAddRow({ restoreFocus: true });
       } else {
         close();
@@ -21729,6 +24182,7 @@ function createWords(ctx) {
       searchInput.select?.();
       return;
     }
+    if (activeTab === "types") return;
     if (target === searchInput && event.key === "ArrowDown") {
       event.preventDefault();
       event.stopPropagation();
@@ -21832,8 +24286,71 @@ function createWords(ctx) {
     }
   });
   ctx.lifecycle.event(closeBtn, "click", () => close());
+  ctx.lifecycle.event(wordsTabBtn, "click", () => {
+    if (activeTab === "words") return;
+    activeTab = "words";
+    syncActiveTab();
+  });
+  ctx.lifecycle.event(typesTabBtn, "click", () => {
+    if (activeTab === "types") return;
+    activeTab = "types";
+    syncActiveTab();
+  });
   ctx.lifecycle.event(scanBtn, "click", ctx.guard(() => startScan()));
-  ctx.lifecycle.event(cancelScanBtn, "click", () => cancelScan());
+  ctx.lifecycle.event(cancelScanBtn, "click", () => {
+    if (activeTab === "types") cancelTypeScan();
+    else cancelScan();
+  });
+  ctx.lifecycle.event(iconPopDefaultBtn, "click", ctx.guard(async () => {
+    const targetName = iconPopType;
+    closeIconPopover();
+    if (targetName) await saveTypeStylePatch(targetName, { icon: "" });
+  }));
+  ctx.lifecycle.event(iconPop, "keydown", (event) => {
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeIconPopover({ restoreFocus: true });
+    }
+  });
+  ctx.lifecycle.event(setTypeCloseBtn, "click", () => closeSetTypePopover());
+  ctx.lifecycle.event(setTypeInput, "input", () => {
+    setTypeQuery = setTypeInput.value;
+    setTypeError.hidden = true;
+    renderSetTypeList();
+  });
+  ctx.lifecycle.event(setTypePop, "keydown", (event) => {
+    if (!setTypeOpen || setTypePop.hidden) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      closeSetTypePopover();
+      return;
+    }
+    const items = [...setTypeList.querySelectorAll(".compass-set-type-item")];
+    if (event.key === "ArrowDown") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (items.length) {
+        setTypeActive = Math.min(items.length - 1, setTypeActive + 1);
+        markSetTypeActive();
+      }
+    } else if (event.key === "ArrowUp") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (items.length) {
+        setTypeActive = Math.max(0, setTypeActive - 1);
+        markSetTypeActive();
+      }
+    } else if (event.key === "Enter") {
+      event.preventDefault();
+      event.stopPropagation();
+      const chosen = items[setTypeActive];
+      if (chosen) chosen.click();
+    }
+  });
+  ctx.lifecycle.event(toastUndoBtn, "click", ctx.guard(() => runUndo()));
+  ctx.lifecycle.event(toastCloseBtn, "click", () => hideToast());
   ctx.lifecycle.event(addToggleBtn, "click", () => {
     if (addOpen) closeAddRow({ restoreFocus: true });
     else openAddRow();
@@ -21853,7 +24370,8 @@ function createWords(ctx) {
   });
   ctx.lifecycle.event(searchInput, "input", () => {
     searchQuery = searchInput.value;
-    renderTable();
+    if (activeTab === "types") renderTypesTable();
+    else renderTable();
   });
   for (const [mode, btn] of filterBtns.entries()) {
     ctx.lifecycle.event(btn, "click", () => {
@@ -21866,6 +24384,12 @@ function createWords(ctx) {
     if (assignOpen && !assignPop.contains(event.target)) {
       closeAssignPopover();
     }
+    if (setTypeOpen && !setTypePop.contains(event.target)) {
+      closeSetTypePopover();
+    }
+    if (iconPopOpen && !iconPop.contains(event.target) && !event.target?.closest?.(".compass-types-icon-btn")) {
+      closeIconPopover();
+    }
   });
   function commands() {
     return [
@@ -21873,14 +24397,21 @@ function createWords(ctx) {
     ];
   }
   function nodeMenu(uid, node) {
+    const out = [];
     const unassigned = unassignedWordsOfNode(node);
-    if (!unassigned.length) return [];
-    return [
-      {
+    if (unassigned.length) {
+      out.push({
         title: "Assign side…",
         run: () => openAssignPopover(uid, unassigned)
-      }
-    ];
+      });
+    }
+    if (isPageTarget(uid, node)) {
+      out.push({
+        title: "Set type…",
+        run: () => openSetTypePopover(uid)
+      });
+    }
+    return out;
   }
   function evidenceActions({ node, item } = {}) {
     if (!node || !item || item.kind !== "typed" || item.explicit !== false || !item.attribute) return [];
@@ -21894,9 +24425,20 @@ function createWords(ctx) {
     ];
   }
   function onSettings() {
-    if (panelOpen && savingCount === 0) renderTable();
+    if (panelOpen && savingCount === 0) {
+      if (activeTab === "types") renderTypesTable();
+      else renderTable();
+    }
   }
   function onEscape() {
+    if (iconPopOpen) {
+      closeIconPopover({ restoreFocus: true });
+      return true;
+    }
+    if (setTypeOpen) {
+      closeSetTypePopover();
+      return true;
+    }
     if (assignOpen) {
       closeAssignPopover();
       return true;
@@ -21910,15 +24452,22 @@ function createWords(ctx) {
     return true;
   }
   function onKey() {
-    return panelOpen || assignOpen;
+    return panelOpen || assignOpen || setTypeOpen || iconPopOpen;
   }
   function onClose() {
     cancelScan();
+    cancelTypeScan();
     closeAssignPopover();
+    closeSetTypePopover();
+    closeIconPopover();
+    hideToast();
     close();
   }
   function onNavigate(info) {
-    if (info?.changed) closeAssignPopover();
+    if (info?.changed) {
+      closeAssignPopover();
+      closeSetTypePopover();
+    }
   }
   return {
     name: "words",
@@ -21927,6 +24476,8 @@ function createWords(ctx) {
     isOpen: () => panelOpen,
     describe: describe2,
     addWord,
+    knownWords,
+    knownTypes,
     commands,
     nodeMenu,
     evidenceActions,
@@ -22727,6 +25278,12 @@ function curve(sx, sy, ex, ey, vertical) {
     mid: [(sx + 3 * c1[0] + 3 * c2[0] + ex) / 8, (sy + 3 * c1[1] + 3 * c2[1] + ey) / 8]
   };
 }
+function straightLine(sx, sy, ex, ey) {
+  return {
+    d: `M${sx},${sy} L${ex},${ey}`,
+    mid: [(sx + ex) / 2, (sy + ey) / 2]
+  };
+}
 function luminance2(color) {
   const match = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(color ?? "");
   if (!match) return null;
@@ -22977,6 +25534,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let customView = "";
   let emptyCounts = {};
   const pageAttrCache = /* @__PURE__ */ new Map();
+  const sessionPageAttrs = /* @__PURE__ */ new Map();
   let linksMode = false;
   let forceSidecar = false;
   const partUrls = /* @__PURE__ */ new Set();
@@ -23273,7 +25831,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const batch = missing.slice(index, index + 200);
         try {
           const fetched = host.pageAttributes(batch);
-          for (const uid of batch) pageAttrCache.set(uid, fetched?.[uid] ?? {});
+          for (const uid of batch) {
+            const attrs = fetched?.[uid] ?? {};
+            pageAttrCache.set(uid, attrs);
+            sessionPageAttrs.set(uid, attrs);
+          }
         } catch (error) {
           console.error("[compass] page attributes", error);
           break;
@@ -23334,6 +25896,22 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const finalPages = hood.nodes.filter((node) => node.kind === "page").map((node) => node.uid).join("\0");
     if (finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
   }
+  function recordCenterAttrs(snap) {
+    if (snap?.center?.kind !== "page" || !snap.center.uid) return;
+    const attrs = {};
+    for (const harc of snap.out ?? []) {
+      const name = typeof harc?.attribute === "string" ? harc.attribute.trim() : "";
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (!attrs[key]) attrs[key] = { name, values: [] };
+      for (const val of harc.values ?? []) {
+        if (!val || typeof val !== "object") continue;
+        if (typeof val.title === "string" && val.title) attrs[key].values.push({ uid: val.uid, title: val.title });
+        else if (typeof val.text === "string" && val.text) attrs[key].values.push({ text: val.text });
+      }
+    }
+    sessionPageAttrs.set(snap.center.uid, attrs);
+  }
   function load({ navigate = false } = {}) {
     pageAttrCache.clear();
     if (!current || root.hidden || lifecycle.disposed) return;
@@ -23348,6 +25926,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       setStatus("Could not read this neighborhood.", true);
       return;
     }
+    recordCenterAttrs(snapshot);
     rebuild();
     renderPins();
     render({ navigate });
@@ -23481,6 +26060,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       setStatus("Could not read this neighborhood.", true);
       return;
     }
+    recordCenterAttrs(snapshot);
     rebuild();
     renderPins();
     render({ navigate: true });
@@ -24349,16 +26929,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function edgeFromCenter(box) {
     const c = geometry.center;
+    const straight = geometry?.edges === "straight";
+    const draw = (sx, sy, ex, ey, vertical) => straight ? straightLine(sx, sy, ex, ey) : curve(sx, sy, ex, ey, vertical);
     if (box.zone === "north") {
-      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
+      return draw(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
     }
     if (box.zone === "south") {
-      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
+      return draw(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
     }
     if (box.x < 0) {
-      return curve(-c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
+      return draw(-c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
     }
-    return curve(c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
+    return draw(c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
   }
   function edgeFromRow(row, box) {
     const c = geometry.center;
@@ -24366,8 +26948,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const sx = sign * (c.w / 2);
     if (box.zone === "north" || box.zone === "south") {
       const dir = box.zone === "north" ? -1 : 1;
-      const side = sx + sign * 18;
       const end2 = [box.x, box.y - dir * (box.h / 2)];
+      if (geometry?.edges === "straight") return straightLine(sx, row.y, end2[0], end2[1]);
+      const side = sx + sign * 18;
       const c12 = [side, dir * (c.h / 2 + 20)];
       const c22 = [end2[0], end2[1] - dir * 30];
       return {
@@ -24376,6 +26959,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       };
     }
     const end = [box.x - sign * (box.w / 2), box.y];
+    if (geometry?.edges === "straight") return straightLine(sx, row.y, end[0], end[1]);
     const c1 = [sx + sign * 48, row.y];
     const c2 = [end[0] - sign * 48, end[1]];
     return {
@@ -24388,6 +26972,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const sx = via.x;
     const sy = via.y - via.h / 2;
     const ex = box.x - sign * (box.w / 2);
+    if (geometry?.edges === "straight") return straightLine(sx, sy, ex, box.y);
     const lift = Math.min(sy, box.y) - 36;
     return {
       d: `M${sx},${sy} C${sx},${lift} ${ex - sign * 36},${lift} ${ex},${box.y}`,
@@ -25467,7 +28052,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     saveSetting,
     addBarButton,
     commands,
-    facts
+    facts,
+    sessionAttrs: () => sessionPageAttrs
   });
   for (const create of FEATURES) features.add(create(ctx));
   lifecycle.node(root, document.body);

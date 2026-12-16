@@ -358,14 +358,16 @@
 }
 
 .compass-root .compass-gl-editor,
-.compass-root .compass-gl-import {
+.compass-root .compass-gl-import,
+.compass-root .compass-gl-paste {
   display: flex;
   flex-direction: column;
   gap: 7px;
 }
 
 .compass-root .compass-gl-editor[hidden],
-.compass-root .compass-gl-import[hidden] {
+.compass-root .compass-gl-import[hidden],
+.compass-root .compass-gl-paste[hidden] {
   display: none;
 }
 
@@ -528,10 +530,55 @@
   font-weight: 600;
 }
 
-.compass-root .compass-gl-import textarea {
+.compass-root .compass-gl-import textarea,
+.compass-root .compass-gl-paste textarea {
   width: 100%;
   min-height: 84px;
   resize: vertical;
   font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
   font-size: 11px;
+}
+
+.compass-root .compass-gl-paste-note,
+.compass-root .compass-gl-paste-hint {
+  margin: 0;
+  font-size: 11.5px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-gl-paste-preview {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compass-root .compass-gl-preview-card {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  padding: 7px 8px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+}
+
+.compass-root .compass-gl-preview-card.is-invalid {
+  border-color: var(--compass-error-accent);
+}
+
+.compass-root .compass-gl-preview-name {
+  font-size: 12.5px;
+  font-weight: 600;
+}
+
+.compass-root .compass-gl-preview-line {
+  font-size: 11.5px;
+  color: var(--compass-muted);
+  line-height: 1.35;
+}
+
+.compass-root .compass-gl-preview-clash {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--compass-hue-amber);
 }

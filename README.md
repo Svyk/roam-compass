@@ -63,6 +63,7 @@ Open **Relation words** from **More** or the Compass command palette (`Alt+.`) t
 - **Assign from the map.** Any neighbor reached through an unassigned attribute gets **Assign side…** in its node menu and in "Why is this here?", opening an inline chip row per unassigned word.
 - **From Roam's editor.** Right-click any block and choose **Compass: Relation word…** to open the panel at that block's attribute. Run **Compass: Insert relation word** from Roam's command palette to insert `Word:: ` into an empty block, as a child block under a non-empty block (`Enter`), or onto the page inside `roam/meta::` when present (`Shift+Enter`).
 - Read-only attributes (`BT_attr*`, `Aliases`, `roam/*`) appear with a lock mark so you can set their side and display label, and are never offered for writing.
+- **Types tab & `Set type…`.** Switch to the **Types** tab in Relation words to inspect built-in read-only types (`daily`, `week`, `month`, `year`, `block`, `drawing`, `board`) and customize the Blueprint icon and hue of every user type (from the node type attribute, `Type::` by default). Click **Scan graph** to count every type in the graph; picking an icon or color saves to `compass-type-styles` and redraws the map immediately. Right-click any page node and choose **Set type…** to pick an existing type (most used first, filterable) or enter a new type; single-value type blocks are replaced in place, multi-value pages get an added value with a count notice, writes follow the graph's dominant form (`Type:: [[Page]]` vs `Type:: Text`, defaulting to page ref), and a toast offers **Undo** to restore the exact previous block text.
 
 ### Paired fields
 
@@ -106,7 +107,7 @@ Three presets are built in:
 
 Neighbors that match no category go to **Unassigned**. Neighbors that match more than one go to **Conflicting**.
 
-The gear on the canvas opens the preset editor. A preset is JSON: a source (`attribute`, `type`, `role`, `kind` or `rule`), two to seven categories with the values they match, and a layout (`circular`, `concentric`, `horizontal`, `vertical` or `quadrants`). Duplicate a built-in to start. Copy JSON and Import move presets between graphs.
+The gear on the canvas opens the preset editor. A preset is JSON: a source (`attribute`, `type`, `role`, `kind` or `rule`), two to seven categories with the values they match, and a layout (`circular`, `concentric`, `horizontal`, `vertical` or `quadrants`). Duplicate a built-in to start. **Copy prompt** puts a schema-driven prompt (with your session's relation words, sides, and types) on the clipboard; **Paste** extracts JSON from the clipboard (or a fallback text box if clipboard read is blocked), previews name, match rules, and validation errors, and offers **Replace** or **Keep both** on a name clash before saving. Copy JSON and Import also move presets between graphs.
 
 ## Views and lenses
 
@@ -114,7 +115,7 @@ The **Views and lenses** panel holds the view switch and the filters. Filters an
 
 - **Quick Filter.** A keyword, the kind toggles (Pages, Blocks, Drawings, Regions), and one toggle per type found on the map. It resets when Compass closes.
 - **After filtering.** Keep layout leaves the surviving nodes where they were. Reflow closes the gaps.
-- **Lenses.** A saved rule that shows, hides or colors matching nodes. Conditions test the title, kind, type, any attribute, or the relationship (role, side, typed or plain, label). Enable several at once. Copy JSON and Import share them.
+- **Lenses.** A saved rule that shows, hides or colors matching nodes. Conditions test the title, kind, type, any attribute, or the relationship (role, side, typed or plain, label). Enable several at once. **Copy prompt** copies a schema-driven AI prompt (with your session's relation words, sides, and types); **Paste** previews the pasted JSON and any validation errors before saving (with **Replace** or **Keep both** on name clashes). Copy JSON and Import share lenses between graphs.
 
 ## Colors and icons
 
@@ -126,7 +127,7 @@ Compass separates directions from page types so busy maps stay readable in both 
 
 ## Reading a busy map
 
-- **Toolbar.** The bar groups navigation, search, the segmented view switch (`Compass | Mind Map | Facets`), view filters and **Layout** (Flip East–West, One-sided layout, Trackpad navigation), display toggles (**Labels** to switch between `Name::` aliases and page titles, and **Sidecar**), and canvas tools (**Pin**, **Outline**, **Group**, **Expanded**, **Footprints**). When Compass is narrower than 720 px, middle controls fold into **More**.
+- **Toolbar.** The bar groups navigation, search, the segmented view switch (`Compass | Mind Map | Facets`), view filters and **Layout** (density: Compact / Regular / Roomy, parent columns 1–6, child columns 1–8, node width 120–300 px, wrap labels to two lines, curved or straight edges, Flip East–West, One-sided layout, Trackpad navigation, per-control reset, and **Reset all**), display toggles (**Labels** to switch between `Name::` aliases and page titles, and **Sidecar**), and canvas tools (**Pin**, **Outline**, **Group**, **Expanded**, **Footprints**). When Compass is narrower than 720 px, middle controls fold into **More**.
 - **Center card.** The center card shows its type chip and reveals **Outline** (and **Peek**, when installed) in its top-right corner on hover or keyboard focus.
 - **Group** folds neighbors of the same type into one named group on each side, with a count. Click a group to unfold it. Each newly centered page starts folded.
 - **Expanded** shows each neighbor's own children under it, one level further out.
@@ -140,7 +141,7 @@ Compass separates directions from page types so busy maps stay readable in both 
 ## Finding your way back
 
 - **Back** and **Forward** step through this session's centers.
-- **Footprints** lists every stop since the extension loaded, newest first, repeats included. Choose one to go there. Copy as Markdown puts the trail on the clipboard. Start here clears it down to the current page.
+- **Footprints and trail strip.** **Footprints** lists every stop since the extension loaded, newest first, repeats included; choose one to go there, copy as Markdown, or **Start here** to trim it to the current page. Along the bottom edge of the overlay, the **Trail strip** (`compass-trail-strip`, on by default) shows the same session trail de-duplicated (newest first, revisiting moves a page to the front) with type icons, current-center highlight, and a quiet `+N` button that opens Footprints; click any item to center it, or drag an item onto a side or node to open the Add Relation popover.
 - **Pins** keep pages in a row under the bar. Today is pinned by default; This week and This month are settings. A periodic page that does not exist yet is created only after you confirm. Drag a pin, or use Move left and Move right in its context menu, to reorder.
 - The search box (Cmd/Ctrl+F) finds any page. With the box empty it lists pins, today and recently edited pages.
 
@@ -224,8 +225,8 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 - **Relations.** Manage sides, paired words, labels, descriptions and Not a relation in the **Relation words** panel (More → Relation words). The comma-separated role lists and Hidden in Depot settings still work and stay in sync.
 - **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses, Facets, and node hue bars use it. **Type styles** (`compass-type-styles`) stores optional JSON icon and hue overrides per type name.
 - **View.** Canvas view, Mind Map direction and generations.
-- **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.
-- **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace, Hover dimming (Always, Hold Alt, Never), Skip empty days, On this day.
+- **Layout.** Density (`compass-layout-density`), Parent columns (`compass-layout-north-columns`), Child columns (`compass-layout-south-columns`), Node width (`compass-layout-node-width`), Wrap node labels (`compass-layout-wrap`), Edge style (`compass-layout-edges`), Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.
+- **Navigation.** Trail strip (`compass-trail-strip`), Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace, Hover dimming (Always, Hold Alt, Never), Skip empty days, On this day.
 - **Pins.** Calendar button, Pin Today, Pin This week, Pin This month, the week and month page title patterns, and the first day of the week.
 - **Switches** for Name:: labels, plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings, cross links and done tasks.
 

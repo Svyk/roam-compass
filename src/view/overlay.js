@@ -237,6 +237,13 @@ function curve(sx, sy, ex, ey, vertical) {
   };
 }
 
+function straightLine(sx, sy, ex, ey) {
+  return {
+    d: `M${sx},${sy} L${ex},${ey}`,
+    mid: [(sx + ex) / 2, (sy + ey) / 2],
+  };
+}
+
 function luminance(color) {
   const match = /rgba?\(([\d.]+),\s*([\d.]+),\s*([\d.]+)/.exec(color ?? "");
   if (!match) return null;
@@ -481,6 +488,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   let customView = "";
   let emptyCounts = {};
   const pageAttrCache = new Map();
+  const sessionPageAttrs = new Map();
   let linksMode = false;
   // One open can force the sidecar flag the next load already syncs. Not a new loop.
   let forceSidecar = false;
@@ -810,7 +818,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const batch = missing.slice(index, index + 200);
         try {
           const fetched = host.pageAttributes(batch);
-          for (const uid of batch) pageAttrCache.set(uid, fetched?.[uid] ?? {});
+          for (const uid of batch) {
+            const attrs = fetched?.[uid] ?? {};
+            pageAttrCache.set(uid, attrs);
+            sessionPageAttrs.set(uid, attrs);
+          }
         } catch (error) {
           console.error("[compass] page attributes", error);
           break;
@@ -879,6 +891,23 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (finalPages !== initialPages) refreshEmptyCounts(hood.nodes);
   }
 
+  function recordCenterAttrs(snap) {
+    if (snap?.center?.kind !== "page" || !snap.center.uid) return;
+    const attrs = {};
+    for (const harc of snap.out ?? []) {
+      const name = typeof harc?.attribute === "string" ? harc.attribute.trim() : "";
+      if (!name) continue;
+      const key = name.toLowerCase();
+      if (!attrs[key]) attrs[key] = { name, values: [] };
+      for (const val of harc.values ?? []) {
+        if (!val || typeof val !== "object") continue;
+        if (typeof val.title === "string" && val.title) attrs[key].values.push({ uid: val.uid, title: val.title });
+        else if (typeof val.text === "string" && val.text) attrs[key].values.push({ text: val.text });
+      }
+    }
+    sessionPageAttrs.set(snap.center.uid, attrs);
+  }
+
   function load({ navigate = false } = {}) {
     pageAttrCache.clear();
     if (!current || root.hidden || lifecycle.disposed) return;
@@ -893,6 +922,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       setStatus("Could not read this neighborhood.", true);
       return;
     }
+    recordCenterAttrs(snapshot);
     rebuild();
     renderPins();
     render({ navigate });
@@ -1040,6 +1070,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       setStatus("Could not read this neighborhood.", true);
       return;
     }
+    recordCenterAttrs(snapshot);
     rebuild();
     renderPins();
     render({ navigate: true });
@@ -1962,16 +1993,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   function edgeFromCenter(box) {
     const c = geometry.center;
+    const straight = geometry?.edges === "straight";
+    const draw = (sx, sy, ex, ey, vertical) => (straight ? straightLine(sx, sy, ex, ey) : curve(sx, sy, ex, ey, vertical));
     if (box.zone === "north") {
-      return curve(clamp(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
+      return draw(clamp(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
     }
     if (box.zone === "south") {
-      return curve(clamp(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
+      return draw(clamp(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
     }
     if (box.x < 0) {
-      return curve(-c.w / 2, clamp(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
+      return draw(-c.w / 2, clamp(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
     }
-    return curve(c.w / 2, clamp(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
+    return draw(c.w / 2, clamp(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
   }
 
   // Leaves the card at the row's height, on the side facing the node.
@@ -1980,10 +2013,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const sign = box.x < 0 ? -1 : 1;
     const sx = sign * (c.w / 2);
     if (box.zone === "north" || box.zone === "south") {
-      // Run down (or up) the card's side, then swing into the gap before the node.
       const dir = box.zone === "north" ? -1 : 1;
-      const side = sx + sign * 18;
       const end = [box.x, box.y - dir * (box.h / 2)];
+      if (geometry?.edges === "straight") return straightLine(sx, row.y, end[0], end[1]);
+      // Run down (or up) the card's side, then swing into the gap before the node.
+      const side = sx + sign * 18;
       const c1 = [side, dir * (c.h / 2 + 20)];
       const c2 = [end[0], end[1] - dir * 30];
       return {
@@ -1992,6 +2026,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       };
     }
     const end = [box.x - sign * (box.w / 2), box.y];
+    if (geometry?.edges === "straight") return straightLine(sx, row.y, end[0], end[1]);
     const c1 = [sx + sign * 48, row.y];
     const c2 = [end[0] - sign * 48, end[1]];
     return {
@@ -2006,6 +2041,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const sx = via.x;
     const sy = via.y - via.h / 2;
     const ex = box.x - sign * (box.w / 2);
+    if (geometry?.edges === "straight") return straightLine(sx, sy, ex, box.y);
     const lift = Math.min(sy, box.y) - 36;
     return {
       d: `M${sx},${sy} C${sx},${lift} ${ex - sign * 36},${lift} ${ex},${box.y}`,
@@ -3136,6 +3172,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     addBarButton,
     commands,
     facts,
+    sessionAttrs: () => sessionPageAttrs,
   });
   for (const create of FEATURES) features.add(create(ctx));
 
