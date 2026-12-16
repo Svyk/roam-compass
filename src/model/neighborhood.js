@@ -483,10 +483,11 @@ function shapedExtra(raw, zone, role, style) {
 }
 
 function appendExtras(kept, raws, zone, role, style, cap, centerUid) {
-  if (!Array.isArray(raws)) return;
+  if (!Array.isArray(raws)) return [];
   const seen = new Set(kept.map((node) => node.uid));
   if (centerUid) seen.add(centerUid);
   const limit = Number.isFinite(cap) ? cap : raws.length;
+  const moved = [];
   let added = 0;
   for (const raw of raws) {
     if (added >= limit) break;
@@ -494,6 +495,7 @@ function appendExtras(kept, raws, zone, role, style, cap, centerUid) {
     if (!node || node.uid === centerUid) continue;
     const existing = kept.find((item) => item.uid === node.uid);
     if (existing) {
+      if (existing.zone !== zone) moved.push({ node: existing, from: existing.zone });
       existing.style = style;
       existing.zone = zone;
       existing.role = role;
@@ -507,6 +509,7 @@ function appendExtras(kept, raws, zone, role, style, cap, centerUid) {
     kept.push(node);
     added += 1;
   }
+  return moved;
 }
 
 export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
@@ -883,8 +886,17 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
   }
   if (settings.boards) {
     const beforeKept = new Set(kept.map((node) => node.uid));
-    appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
-    appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+    const moved = [
+      ...appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid),
+      ...appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid),
+    ];
+    for (const { node, from } of moved) {
+      const old = allByZone[from];
+      const at = old ? old.indexOf(node) : -1;
+      if (at >= 0) old.splice(at, 1);
+      const bucket = allByZone[node.zone];
+      if (bucket && !bucket.includes(node)) bucket.push(node);
+    }
     if (hiddenHere.size) {
       for (let index = kept.length - 1; index >= 0; index -= 1) {
         if (hiddenHere.has(kept[index].uid)) kept.splice(index, 1);

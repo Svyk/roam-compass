@@ -197,3 +197,15 @@ test("a capped center marks every side that can take incoming links, and says so
   assert.equal(backlinkCapInfo({ backlinkCount: 1000, backlinkTotal: 1000 }, hood, 1000), null);
   assert.equal(backlinkCapInfo({ backlinkCount: 999, backlinkTotal: null }, hood, 1000), null);
 });
+
+test("a neighbor moved to the board side leaves its old side's list", () => {
+  const snap = {
+    center: { uid: "c-center", kind: "page", title: "Center Page" },
+    outline: [{ uid: "b1", string: "see [[Board Page]]", refs: [{ uid: "p-board", title: "Board Page" }] }],
+    out: [], in: [], mentions: [],
+  };
+  const hood = buildNeighborhood(snap, {}, { boards: [{ uid: "p-board", title: "Board Page", kind: "page" }] });
+  assert.deepEqual(hood.allByZone.south.map((node) => node.uid), []);
+  assert.deepEqual(hood.allByZone.west.map((node) => node.uid), ["p-board"]);
+  assert.equal(hood.nodes.find((node) => node.uid === "p-board").zone, "west");
+});
