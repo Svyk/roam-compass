@@ -1,4 +1,5 @@
 export function createZen(ctx) {
+  const canSidebar = ctx?.host?.can?.sidebar !== false;
   let zen = false;
   let full = false;
   let zenBtn = null;
@@ -27,6 +28,7 @@ export function createZen(ctx) {
     zenBtn.setAttribute("aria-pressed", "false");
     fullBtn = ctx.button("compass-corner-btn compass-corner-full", "Full", "Toggle fullscreen");
     fullBtn.setAttribute("aria-pressed", "false");
+    if (!canSidebar) fullBtn.hidden = true;
 
     cluster.append(zoomOutBtn, zoomInBtn, fitBtn, sep, zenBtn, fullBtn);
     ctx.lifecycle.node(cluster, ctx.dom.stage);
@@ -107,14 +109,14 @@ export function createZen(ctx) {
   function commands() {
     return [
       { id: "zen", title: "Toggle Zen mode", hint: "", run: () => toggleZen() },
-      { id: "fullscreen", title: "Toggle fullscreen", hint: "", run: () => toggleFull() },
+      ...(canSidebar ? [{ id: "fullscreen", title: "Toggle fullscreen", hint: "", run: () => toggleFull() }] : []),
     ];
   }
 
   function stageMenu() {
     return [
       { title: "Toggle Zen mode", run: () => toggleZen() },
-      { title: "Toggle fullscreen", run: () => toggleFull() },
+      ...(canSidebar ? [{ title: "Toggle fullscreen", run: () => toggleFull() }] : []),
     ];
   }
 

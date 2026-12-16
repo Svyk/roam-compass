@@ -25,15 +25,23 @@ async function fixture(files) {
 
 test("build emits deterministic, matching browser ESM artifacts with a default export", async () => {
   await run(process.execPath, ["build.mjs"], { cwd: rootPath });
-  const [rootJs, pagesJs, rootCss, pagesCss] = await Promise.all([
+  const [rootJs, pagesJs, rootCss, pagesCss, rootViewerJs, pagesViewerJs, rootViewerCss, pagesViewerCss] = await Promise.all([
     readFile(new URL("../extension.js", import.meta.url), "utf8"),
     readFile(new URL("../deploy/extension.js", import.meta.url), "utf8"),
     readFile(new URL("../extension.css", import.meta.url), "utf8"),
     readFile(new URL("../deploy/extension.css", import.meta.url), "utf8"),
+    readFile(new URL("../viewer.js", import.meta.url), "utf8"),
+    readFile(new URL("../deploy/viewer.js", import.meta.url), "utf8"),
+    readFile(new URL("../viewer.css", import.meta.url), "utf8"),
+    readFile(new URL("../deploy/viewer.css", import.meta.url), "utf8"),
   ]);
 
   assert.equal(pagesJs, rootJs);
   assert.equal(pagesCss, rootCss);
+  assert.equal(pagesViewerJs, rootViewerJs);
+  assert.equal(pagesViewerCss, rootViewerCss);
+  assert.doesNotMatch(rootViewerJs, /EMBEDDED_VIEWER_JS/, "viewer.js must not embed itself");
+  await run(process.execPath, ["--check", resolve(rootPath, "viewer.js")]);
   assert.doesNotMatch(rootJs, /sourceMappingURL/);
   assert.doesNotMatch(rootJs, /^import\s/m);
   assert.match(rootJs, /export\s*\{[\s\S]*default/);
@@ -130,6 +138,9 @@ test("generated artifact verification detects drift", async () => {
     });
     await writeFile(resolve(copyPath, "extension.js"), "// stale\n", "utf8");
     await assert.rejects(verifyGeneratedArtifacts(copyPath), /artifact drift/i);
+    await writeFile(resolve(copyPath, "extension.js"), await readFile(resolve(rootPath, "extension.js"), "utf8"), "utf8");
+    await writeFile(resolve(copyPath, "viewer.js"), "// stale\n", "utf8");
+    await assert.rejects(verifyGeneratedArtifacts(copyPath), /viewer\.js is stale/i);
   } finally {
     await rm(temporaryParent, { recursive: true, force: true });
   }

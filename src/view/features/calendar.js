@@ -42,7 +42,11 @@ export function createCalendar(ctx) {
   }
 
   function isCalendarEnabled() {
-    return ctx?.state?.settings?.calendar !== false;
+    if (ctx?.state?.settings?.calendar === false) return false;
+    if (ctx?.host?.can?.write === false && typeof ctx?.host?.hasDailyPages === "function") {
+      return ctx.host.hasDailyPages() === true;
+    }
+    return true;
   }
 
   function isOpen() {
@@ -77,6 +81,10 @@ export function createCalendar(ctx) {
       ctx?.focusUid?.(entity.uid || uid);
       return;
     }
+    if (ctx?.host?.can?.write === false) {
+      ctx?.setStatus?.("That day is not included in this export.");
+      return;
+    }
     const daily = ctx?.host?.dailyPage?.(date) ?? null;
     const title = (typeof daily?.title === "string" && daily.title && daily.title !== uid)
       ? daily.title
@@ -100,6 +108,10 @@ export function createCalendar(ctx) {
     const found = ctx?.host?.pageByTitle?.(title);
     if (found?.uid) {
       ctx?.focusUid?.(found.uid);
+      return;
+    }
+    if (ctx?.host?.can?.write === false) {
+      ctx?.setStatus?.("That period is not included in this export.");
       return;
     }
     const pins = ctx?.features?.get?.("pins");

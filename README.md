@@ -193,6 +193,15 @@ Right-click empty canvas, or open **More**.
 | Outline as Markdown | The map as nested bullets with real `[[page]]` and `((block))` links. Paste it into Roam. |
 | Breadcrumbs as Markdown | The Footprints trail, newest first |
 | Image | A PNG of the whole canvas or the visible part, at 1×, 2× or 3×, with an optional transparent background |
+| Interactive map (HTML) | One self-contained offline HTML file with Compass, Mind Map, and Facets read-only |
+
+### Interactive export
+
+**Export interactive map (HTML)** saves one local HTML file that anyone can open in a browser to explore the chosen pages read-only in Compass, Mind Map, and Facets. Compass uploads nothing; the saved file enforces a strict Content Security Policy (`default-src 'none'`) and makes no network requests.
+
+- **What the file contains:** the titles and types of the pages you approve in Review, the relations between those exported pages, the side lists, word settings, type styles, and pins you chose, plus optional page text (off by default) and values for attributes you explicitly add to the allow-list (empty by default). The reader includes search, back and forward, the calendar when daily pages were exported, light/dark/automatic theme, and a URL hash (`#page=...&view=...`) so a link reopens at the same page and view.
+- **What the file never contains:** any title, uid, or content of a page you did not include. Relations to excluded pages are dropped (leaving only a quiet count such as "3 links to pages not included"), and references to excluded pages inside exported text or labels are replaced with `(not included)`. Daily pages are off by default, Better Tasks (`BT_attr*`) values are never exported unless you explicitly list them, and exports are bounded to 5,000 pages and 20 MB.
+- **Review before saving:** the five-step panel (Scope, What goes in, Review, Reader, Save) keeps **Export** disabled until you have inspected the Review list, and re-disables it whenever you change Scope or What goes in.
 
 ## With Plexus
 

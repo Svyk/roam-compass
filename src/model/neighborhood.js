@@ -713,6 +713,10 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         add(ref, { kind: "link", role: "child", sourceUid: block.uid });
       }
     });
+    for (const link of source.links ?? []) {
+      const target = link?.target ?? link;
+      if (target) add(target, { kind: "link", role: "child", sourceUid: link?.sourceUid ?? null });
+    }
     for (const mention of source.mentions ?? []) {
       if (!mention?.uid || inboundSources.has(mention.uid) || outline.index.has(mention.uid)) continue;
       if (mention.uid === centerUid || !mention.page?.uid || mention.page.uid === centerUid) continue;

@@ -89,6 +89,7 @@ function createGearIcon(svgHelper) {
 }
 
 export function createFacets(ctx) {
+  const canWrite = ctx?.host?.can?.write !== false;
   let lastClassified = null;
   let helpOpen = false;
   let currentGearBtn = null;
@@ -563,16 +564,20 @@ export function createFacets(ctx) {
       ctx?.render?.();
     });
 
-    const gearBtn = ctx.button("compass-facets-gear", "", "Edit presets");
-    gearBtn.append(createGearIcon(ctx.svg));
-    gearBtn.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openPresetEditor();
-    });
-    currentGearBtn = gearBtn;
-
-    row.append(title, helpBtn, gearBtn);
+    if (canWrite) {
+      const gearBtn = ctx.button("compass-facets-gear", "", "Edit presets");
+      gearBtn.append(createGearIcon(ctx.svg));
+      gearBtn.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openPresetEditor();
+      });
+      currentGearBtn = gearBtn;
+      row.append(title, helpBtn, gearBtn);
+    } else {
+      currentGearBtn = null;
+      row.append(title, helpBtn);
+    }
     header.append(row);
 
     const helpText = preset.help || "Custom facets preset.";
@@ -794,12 +799,12 @@ export function createFacets(ctx) {
   function commands() {
     const list = allPresets(readCustomList());
     return [
-      {
+      ...(canWrite ? [{
         id: "facets-edit",
         title: "Facets: edit presets",
         hint: "",
         run: () => openPresetEditor(),
-      },
+      }] : []),
       ...list.map((preset) => ({
         id: `facets-preset-${preset.id}`,
         title: `Facets: ${preset.name}`,
@@ -822,10 +827,10 @@ export function createFacets(ctx) {
           run: () => selectPreset(preset.id),
         };
       }),
-      {
+      ...(canWrite ? [{
         title: "Edit presets…",
         run: () => openPresetEditor(),
-      },
+      }] : []),
     ];
   }
 
@@ -853,7 +858,7 @@ export function createFacets(ctx) {
     name: "facets",
     presets,
     classified,
-    openPresetEditor,
+    ...(canWrite ? { openPresetEditor } : {}),
     renderView,
     clearView,
     commands,

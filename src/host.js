@@ -2601,7 +2601,18 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
   lifecycle.add(() => unwatch());
   lifecycle.add(() => { alive = false; });
 
+  const can = Object.freeze({
+    write: true,
+    sidebar: true,
+    mount: true,
+    boards: true,
+    drawings: true,
+    scan: true,
+    export: true,
+  });
+
   return {
+    can,
     snapshot,
     watch,
     unwatch,

@@ -644,11 +644,16 @@ test("createExport dispatches outline across Compass, Mind Map, and Facets, inte
     assert.equal(env.barButtons[0].textContent, "Export image");
     assert.deepEqual(
       exp.stageMenu().map((item) => item.title),
-      ["Export outline as Markdown…", "Export image…", "Copy breadcrumbs as Markdown"],
+      [
+        "Export outline as Markdown…",
+        "Export image…",
+        "Export interactive map (HTML)…",
+        "Copy breadcrumbs as Markdown",
+      ],
     );
     assert.deepEqual(
       exp.commands().map((item) => item.id),
-      ["export-outline", "export-image", "export-breadcrumbs"],
+      ["export-outline", "export-image", "export-interactive", "export-breadcrumbs"],
     );
 
     // Empty trail status.

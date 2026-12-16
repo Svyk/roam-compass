@@ -249,11 +249,13 @@ export function createLenses(ctx) {
   lensesHead.append(ctx.el("h3", "compass-vl-heading", "Lenses"));
   const lensEmpty = ctx.el("p", "compass-gl-empty", "No saved lenses yet.");
   const lensList = ctx.el("div", "compass-gl-list");
+  const canWrite = ctx?.host?.can?.write !== false;
   const lensFooter = ctx.el("div", "compass-gl-footer");
   const newLensBtn = ctx.button("compass-gl-new", "New lens");
   const importBtn = ctx.button("compass-gl-import-open", "Import");
   const examplesBtn = ctx.button("compass-gl-examples", "Add examples");
   lensFooter.append(newLensBtn, importBtn, examplesBtn);
+  if (!canWrite) lensFooter.hidden = true;
   const editorWrap = ctx.el("div", "compass-gl-editor");
   editorWrap.hidden = true;
   const importWrap = ctx.el("div", "compass-gl-import");
@@ -519,7 +521,8 @@ export function createLenses(ctx) {
         const next = lenses.filter((item) => item.id !== lens.id).map(cloneLens);
         await persistLenses(next);
       }));
-      actions.append(editBtn, copyBtn, deleteBtn);
+      if (canWrite) actions.append(editBtn, copyBtn, deleteBtn);
+      else actions.append(copyBtn);
 
       row.append(top, actions);
       lensList.append(row);

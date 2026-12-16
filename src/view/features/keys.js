@@ -412,6 +412,7 @@ export function createKeys(ctx) {
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
       if (!event.shiftKey && event.key === "Enter") {
+        if (ctx?.host?.can?.sidebar === false) return false;
         const nodeEl = focusedNodeElement();
         if (!nodeEl?.dataset?.uid) return false;
         clearPhrase();
@@ -420,6 +421,7 @@ export function createKeys(ctx) {
         return true;
       }
       if (!event.shiftKey && ARROW_DIR[event.key]) {
+        if (ctx?.host?.can?.write === false) return false;
         if (!ctx?.state?.current) return false;
         clearPhrase();
         notifyWander(event);
@@ -454,6 +456,7 @@ export function createKeys(ctx) {
         return true;
       }
       if (!event.shiftKey && (event.code === "KeyP" || event.key?.toLowerCase?.() === "p")) {
+        if (ctx?.host?.can?.write === false) return false;
         clearPhrase();
         notifyWander(event);
         const uid = focusedNodeElement()?.dataset?.uid || ctx?.state?.current;

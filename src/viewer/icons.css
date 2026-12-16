@@ -1,0 +1,183 @@
+/* Original geometric inline SVG icon masks for the standalone Compass reader (no Blueprint font). */
+.compass-root .bp3-icon {
+  display: inline-block;
+  flex: none;
+  width: 1em;
+  height: 1em;
+  vertical-align: middle;
+  background-color: currentColor;
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
+  /* Default fallback shape: simple document outline */
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M3.5 2h6l3 3v9h-9zM9.5 2v3h3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M3.5 2h6l3 3v9h-9zM9.5 2v3h3'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-arrow-left {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M13 8H3.5M7 4L3 8l4 4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M13 8H3.5M7 4L3 8l4 4'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-arrow-right {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M3 8h9.5M9 4l4 4-4 4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round' d='M3 8h9.5M9 4l4 4-4 4'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-label,
+.compass-root .bp3-icon-tag {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M2.5 3.5h5.2l5.8 5.8-4.2 4.2-5.8-5.8V3.5z'/%3E%3Ccircle cx='5.5' cy='6.5' r='1.1' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M2.5 3.5h5.2l5.8 5.8-4.2 4.2-5.8-5.8V3.5z'/%3E%3Ccircle cx='5.5' cy='6.5' r='1.1' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-list {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M6 4h7.5M6 8h7.5M6 12h7.5'/%3E%3Ccircle cx='3.2' cy='4' r='1' fill='%23000'/%3E%3Ccircle cx='3.2' cy='8' r='1' fill='%23000'/%3E%3Ccircle cx='3.2' cy='12' r='1' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M6 4h7.5M6 8h7.5M6 12h7.5'/%3E%3Ccircle cx='3.2' cy='4' r='1' fill='%23000'/%3E%3Ccircle cx='3.2' cy='8' r='1' fill='%23000'/%3E%3Ccircle cx='3.2' cy='12' r='1' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-filter {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M2.5 3h11L9.5 8v5l-3-1.5V8z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M2.5 3h11L9.5 8v5l-3-1.5V8z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-layout,
+.compass-root .bp3-icon-grid-view {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='2.5' y='2.5' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='9' y='2.5' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='2.5' y='9' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='9' y='9' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='2.5' y='2.5' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='9' y='2.5' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='2.5' y='9' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Crect x='9' y='9' width='4.5' height='4.5' rx='0.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-layers {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.5L2.5 5.5 8 8.5l5.5-3zM2.5 8.5L8 11.5l5.5-3M2.5 11.2L8 14l5.5-2.8'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.5L2.5 5.5 8 8.5l5.5-3zM2.5 8.5L8 11.5l5.5-3M2.5 11.2L8 14l5.5-2.8'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-expand-all {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3M6.5 6.5L3.3 3.3M9.5 6.5l3.2-3.2M6.5 9.5l-3.2 3.2M9.5 9.5l3.2 3.2'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M3 6V3h3M13 6V3h-3M3 10v3h3M13 10v3h-3M6.5 6.5L3.3 3.3M9.5 6.5l3.2-3.2M6.5 9.5l-3.2 3.2M9.5 9.5l3.2 3.2'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-history,
+.compass-root .bp3-icon-time {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.5' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M8 4.8V8l2.5 1.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.5' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M8 4.8V8l2.5 1.5'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-help {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M6.3 6.2a1.8 1.8 0 1 1 2.7 1.5c-.6.4-1 .8-1 1.6'/%3E%3Ccircle cx='8' cy='11.4' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M6.3 6.2a1.8 1.8 0 1 1 2.7 1.5c-.6.4-1 .8-1 1.6'/%3E%3Ccircle cx='8' cy='11.4' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-more {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='3.5' cy='8' r='1.3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%23000'/%3E%3Ccircle cx='12.5' cy='8' r='1.3' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='3.5' cy='8' r='1.3' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='1.3' fill='%23000'/%3E%3Ccircle cx='12.5' cy='8' r='1.3' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-calendar {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='2.5' y='3.5' width='11' height='10' rx='1.5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M2.5 6.8h11M5.5 2v2.4M10.5 2v2.4'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='2.5' y='3.5' width='11' height='10' rx='1.5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M2.5 6.8h11M5.5 2v2.4M10.5 2v2.4'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-timeline-events {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M2.5 8h11'/%3E%3Ccircle cx='4.5' cy='8' r='1.6' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='1.6' fill='%23000'/%3E%3Ccircle cx='11.5' cy='8' r='1.6' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M2.5 8h11'/%3E%3Ccircle cx='4.5' cy='8' r='1.6' fill='%23000'/%3E%3Ccircle cx='8' cy='8' r='1.6' fill='%23000'/%3E%3Ccircle cx='11.5' cy='8' r='1.6' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-cross {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' d='M4 4l8 8M12 4l-8 8'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.6' stroke-linecap='round' d='M4 4l8 8M12 4l-8 8'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-document {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M3.5 2h6l3 3v9h-9zM9.5 2v3h3'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linejoin='round' d='M3.5 2h6l3 3v9h-9zM9.5 2v3h3'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-paragraph {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M3 4h10M3 8h10M3 12h6.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' d='M3 4h10M3 8h10M3 12h6.5'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-square {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' rx='1.5' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Crect x='3' y='3' width='10' height='10' rx='1.5' fill='none' stroke='%23000' stroke-width='1.5'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-tick {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M3 8.5l3.3 3.3L13 4.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.8' stroke-linecap='round' stroke-linejoin='round' d='M3 8.5l3.3 3.3L13 4.5'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-tick-circle {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M5.3 8.2l1.8 1.8 3.6-3.6'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M5.3 8.2l1.8 1.8 3.6-3.6'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-person,
+.compass-root .bp3-icon-people {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='5.2' r='2.5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M3 13.5c.6-2.5 2.4-3.7 5-3.7s4.4 1.2 5 3.7'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='5.2' r='2.5' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M3 13.5c.6-2.5 2.4-3.7 5-3.7s4.4 1.2 5 3.7'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-projects,
+.compass-root .bp3-icon-briefcase,
+.compass-root .bp3-icon-folder-close,
+.compass-root .bp3-icon-inbox {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M2.5 4h4l1.5 1.8h5.5V13h-11z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M2.5 4h4l1.5 1.8h5.5V13h-11z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-book,
+.compass-root .bp3-icon-manual,
+.compass-root .bp3-icon-learning {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M3 2.5h8.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12V2.5zM5.5 2.5v11'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M3 2.5h8.5a1.5 1.5 0 0 1 1.5 1.5v9.5H4.5A1.5 1.5 0 0 1 3 12V2.5zM5.5 2.5v11'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-star,
+.compass-root .bp3-icon-lightbulb {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.2l.7-4-2.9-2.8 4-.6z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.2l1.8 3.6 4 .6-2.9 2.8.7 4L8 11.3 4.4 13.2l.7-4-2.9-2.8 4-.6z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-bookmark,
+.compass-root .bp3-icon-flag {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M4 2.5h8v11L8 10.7 4 13.5z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M4 2.5h8v11L8 10.7 4 13.5z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-compass,
+.compass-root .bp3-icon-globe {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='%23000' d='M10.5 5.5L9 9l-3.5 1.5L7 7z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='%23000' d='M10.5 5.5L9 9l-3.5 1.5L7 7z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-code,
+.compass-root .bp3-icon-console {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round' d='M5.5 4.5L2 8l3.5 3.5M10.5 4.5L14 8l-3.5 3.5'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-graph,
+.compass-root .bp3-icon-diagram-tree,
+.compass-root .bp3-icon-chart {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' d='M4.5 11.5L8 4.5l3.5 7M4.5 11.5h7'/%3E%3Ccircle cx='8' cy='4' r='1.6' fill='%23000'/%3E%3Ccircle cx='4' cy='11.8' r='1.6' fill='%23000'/%3E%3Ccircle cx='12' cy='11.8' r='1.6' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' d='M4.5 11.5L8 4.5l3.5 7M4.5 11.5h7'/%3E%3Ccircle cx='8' cy='4' r='1.6' fill='%23000'/%3E%3Ccircle cx='4' cy='11.8' r='1.6' fill='%23000'/%3E%3Ccircle cx='12' cy='11.8' r='1.6' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-draw {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M3 13l1-3.5L10.8 2.7l2.5 2.5L6.5 12z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M3 13l1-3.5L10.8 2.7l2.5 2.5L6.5 12z'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-warning-sign {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.5L14 13H2z'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M8 6.5v3'/%3E%3Ccircle cx='8' cy='11.2' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linejoin='round' d='M8 2.5L14 13H2z'/%3E%3Cpath fill='none' stroke='%23000' stroke-width='1.4' stroke-linecap='round' d='M8 6.5v3'/%3E%3Ccircle cx='8' cy='11.2' r='0.8' fill='%23000'/%3E%3C/svg%3E");
+}
+
+.compass-root .bp3-icon-contrast {
+  -webkit-mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='%23000' d='M8 2.2a5.8 5.8 0 0 1 0 11.6z'/%3E%3C/svg%3E");
+  mask-image: url("data:image/svg+xml,%3Csvg xmlns='http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg' viewBox='0 0 16 16'%3E%3Ccircle cx='8' cy='8' r='5.8' fill='none' stroke='%23000' stroke-width='1.4'/%3E%3Cpath fill='%23000' d='M8 2.2a5.8 5.8 0 0 1 0 11.6z'/%3E%3C/svg%3E");
+}

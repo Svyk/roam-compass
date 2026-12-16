@@ -59,6 +59,7 @@ function unlinkValueFor(endpoint) {
 }
 
 export function createEdit(ctx) {
+  if (ctx?.host?.can?.write === false) return { name: "edit" };
   let pending = null;
   let busy = false;
   let backdrop = null;

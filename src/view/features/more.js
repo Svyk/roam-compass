@@ -23,6 +23,7 @@ export const MORE_COMMAND_IDS = Object.freeze([
   "draw-map",
   "export-image",
   "export-outline",
+  "export-interactive",
   "export-breadcrumbs",
   "wander",
   "zen",

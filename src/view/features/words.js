@@ -81,13 +81,28 @@ function readRawWordSettings(ctx) {
 }
 
 export function createWords(ctx) {
-  if (!ctx?.dom?.root) {
+  if (!ctx?.dom?.root || ctx?.host?.can?.write === false) {
+    const describeReadOnly = (name) => {
+      const key = keyOf(name);
+      if (!key || !ctx) return null;
+      const found = readWords(readRawWordSettings(ctx)).find((item) => keyOf(item.name) === key);
+      if (!found) return null;
+      return {
+        name: found.name,
+        side: found.side,
+        partner: found.partner,
+        label: found.label,
+        description: found.description,
+        color: found.color,
+        relation: found.relation,
+      };
+    };
     return {
       name: "words",
       open() {},
       close() {},
       isOpen: () => false,
-      describe: () => null,
+      describe: describeReadOnly,
       commands: () => [],
     };
   }
