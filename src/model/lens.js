@@ -1,4 +1,5 @@
 import { matchConditions } from "./facts.js";
+import { isHue } from "./hues.js";
 
 export const FIELDS = Object.freeze({
   node: Object.freeze([
@@ -95,6 +96,7 @@ export function slugLensId(name, existingIds = []) {
 
 function isValidColor(value) {
   if (!value || value.length > 40) return false;
+  if (isHue(value)) return true;
   if (!COLOR_CHARS.test(value)) return false;
   return HEX_COLOR.test(value) || FUNC_COLOR.test(value);
 }
@@ -244,8 +246,9 @@ function factEntries(facts) {
 export function evaluateLenses(lenses, facts) {
   const hidden = new Set();
   const styles = new Map();
+  const edgeStyles = new Map();
   const entries = factEntries(facts);
-  if (!entries.length) return { hidden, styles };
+  if (!entries.length) return { hidden, styles, edgeStyles };
 
   const active = Array.isArray(lenses) ? lenses.filter((lens) => lens?.enabled === true) : [];
   const showLenses = active.filter((lens) => lens.effect === "show");
@@ -266,17 +269,29 @@ export function evaluateLenses(lenses, facts) {
     let fill = "";
     let border = "";
     let text = "";
+    let edgeFill = "";
+    let edgeBorder = "";
+    let edgeText = "";
     for (const lens of styleLenses) {
       if (!matchConditions(lens.match, fact)) continue;
       if (lens.style?.fill) fill = lens.style.fill;
       if (lens.style?.border) border = lens.style.border;
       if (lens.style?.text) text = lens.style.text;
+      if (lens.scope === "relationship") {
+        if (lens.style?.fill) edgeFill = lens.style.fill;
+        if (lens.style?.border) edgeBorder = lens.style.border;
+        if (lens.style?.text) edgeText = lens.style.text;
+      }
     }
     if (fill || border || text) {
       styles.set(uid, { fill, border, text });
     }
+    const edgeColor = edgeBorder || edgeText || edgeFill;
+    if (edgeColor) {
+      edgeStyles.set(uid, { color: edgeColor, fill: edgeFill, border: edgeBorder, text: edgeText });
+    }
   }
-  return { hidden, styles };
+  return { hidden, styles, edgeStyles };
 }
 
 export function typeFilter(facts, selectedTypes) {

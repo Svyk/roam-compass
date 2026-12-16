@@ -1,4 +1,6 @@
 import { hiddenUids as quickFilterHiddenUids } from "../../model/batch7.js";
+import { VISIBILITY_SWITCHES, edgeColorPrecedence } from "../../model/busy.js";
+import { isHue } from "../../model/hues.js";
 import {
   EXAMPLE_LENSES,
   FIELDS,
@@ -51,6 +53,13 @@ function pickerHex(raw, fallback) {
   const short = SHORT_HEX.exec(trimmed);
   if (short) return `#${short[1]}${short[1]}${short[2]}${short[2]}${short[3]}${short[3]}`.toLowerCase();
   return fallback;
+}
+
+function cssColorValue(raw) {
+  if (typeof raw !== "string") return "";
+  const trimmed = raw.trim();
+  if (!trimmed) return "";
+  return isHue(trimmed) ? `var(--compass-hue-${trimmed.toLowerCase()})` : trimmed;
 }
 
 function setCssVar(element, name, value) {
@@ -199,6 +208,49 @@ export function createLenses(ctx) {
   facetsRow.append(presetSelect, editPresetsBtn);
   viewSec.append(viewHead, viewSeg, facetsRow);
 
+  const showSec = ctx.el("section", "compass-vl-section");
+  showSec.dataset.section = "show";
+  const showHead = ctx.el("div", "compass-vl-section-head");
+  showHead.append(ctx.el("h3", "compass-vl-heading", "Show"));
+  const showBulk = ctx.el("div", "compass-show-bulk");
+  const showAllBtn = ctx.button("compass-show-all", "All");
+  const showNoneBtn = ctx.button("compass-show-none", "None");
+  showBulk.append(showAllBtn, showNoneBtn);
+  showHead.append(showBulk);
+  const showGrid = ctx.el("div", "compass-show-grid");
+  const showBtnMap = new Map();
+  for (const item of VISIBILITY_SWITCHES) {
+    const btn = ctx.button("compass-qf-chip compass-show-chip", item.label);
+    btn.dataset.show = item.key;
+    btn.dataset.settingId = item.settingId;
+    btn.setAttribute("aria-pressed", "true");
+    showBtnMap.set(item.key, btn);
+    showGrid.append(btn);
+  }
+  const linksSideRow = ctx.el("div", "compass-show-links-side");
+  linksSideRow.append(ctx.el("span", "compass-show-side-label", "Plain links side"));
+  const linksSideSeg = ctx.el("div", "compass-show-side-seg");
+  const linksSideBtnMap = new Map();
+  for (const [val, label] of [["children", "Children"], ["friends", "Friends"]]) {
+    const btn = ctx.button("compass-show-side-btn", label);
+    btn.dataset.linksSide = val;
+    btn.setAttribute("aria-pressed", val === "children" ? "true" : "false");
+    linksSideBtnMap.set(val, btn);
+    linksSideSeg.append(btn);
+  }
+  linksSideRow.append(linksSideSeg);
+  showSec.append(showHead, showGrid, linksSideRow);
+
+  const hiddenHereSec = ctx.el("section", "compass-vl-section");
+  hiddenHereSec.dataset.section = "hidden-here";
+  hiddenHereSec.hidden = true;
+  const hiddenHereHead = ctx.el("div", "compass-vl-section-head");
+  const hiddenHereHeading = ctx.el("h3", "compass-vl-heading", "Hidden here (0)");
+  const hiddenHereShowAllBtn = ctx.button("compass-hh-show-all", "Show all");
+  hiddenHereHead.append(hiddenHereHeading, hiddenHereShowAllBtn);
+  const hiddenHereList = ctx.el("div", "compass-hh-list");
+  hiddenHereSec.append(hiddenHereHead, hiddenHereList);
+
   const qfSec = ctx.el("section", "compass-vl-section");
   qfSec.dataset.section = "quick-filter";
   const qfHead = ctx.el("div", "compass-vl-section-head");
@@ -260,7 +312,7 @@ export function createLenses(ctx) {
   importWrap.hidden = true;
   lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap);
 
-  panel.append(head, viewSec, qfSec, reflowSec, lensesSec);
+  panel.append(head, viewSec, showSec, hiddenHereSec, qfSec, reflowSec, lensesSec);
   ctx.lifecycle.node(panel, ctx.dom.root);
 
   function mapNeighborNodes() {
@@ -286,10 +338,20 @@ export function createLenses(ctx) {
     return typeFilter(facts, selected);
   }
 
+  function hiddenHereSet() {
+    const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current ?? "";
+    const list = ctx.features?.get?.("busy")?.hiddenForCenter?.(centerUid) ?? [];
+    return new Set(list);
+  }
+
   function hiddenFor(nodes) {
     const list = Array.isArray(nodes) ? nodes : [];
     if (!list.length) return new Set();
     const out = new Set(quickFilterHiddenUids(list, ctx.state.lens));
+    const hh = hiddenHereSet();
+    for (const node of list) {
+      if (node?.uid && hh.has(node.uid)) out.add(node.uid);
+    }
     const facts = ctx.facts(list);
     for (const uid of activeTypeHidden(facts)) out.add(uid);
     const { hidden } = evaluateLenses(lenses, facts);
@@ -415,6 +477,42 @@ export function createLenses(ctx) {
       if (preset) presetSelect.value = preset;
     }
     editPresetsBtn.hidden = typeof facetsFeature?.openPresetEditor !== "function";
+  }
+
+  function syncShowSection() {
+    const s = ctx.state.settings ?? {};
+    for (const item of VISIBILITY_SWITCHES) {
+      const btn = showBtnMap.get(item.key);
+      if (!btn) continue;
+      const val = s[item.key] !== undefined ? Boolean(s[item.key]) : Boolean(s.model?.[item.key]);
+      btn.setAttribute("aria-pressed", val ? "true" : "false");
+    }
+    const side = s.linksSide === "friends" || s.model?.linksSide === "friends" ? "friends" : "children";
+    for (const [val, btn] of linksSideBtnMap.entries()) {
+      btn.setAttribute("aria-pressed", val === side ? "true" : "false");
+    }
+  }
+
+  function syncHiddenHereSection() {
+    const busy = ctx.features?.get?.("busy");
+    const entries = typeof busy?.hiddenEntriesForCenter === "function" ? busy.hiddenEntriesForCenter() : [];
+    hiddenHereSec.hidden = entries.length === 0;
+    hiddenHereHeading.textContent = `Hidden here (${entries.length})`;
+    hiddenHereList.replaceChildren();
+    for (const entry of entries) {
+      const row = ctx.el("div", "compass-hh-item");
+      row.dataset.uid = entry.uid;
+      const name = ctx.el("span", "compass-hh-title", entry.title);
+      name.title = entry.title;
+      const showBtn = ctx.button("compass-hh-show", "Show");
+      showBtn.dataset.uid = entry.uid;
+      showBtn.addEventListener("click", ctx.guard(async () => {
+        await busy.unhideHere(entry.uid);
+        syncPanel();
+      }));
+      row.append(name, showBtn);
+      hiddenHereList.append(row);
+    }
   }
 
   function syncQuickFilterSection() {
@@ -892,6 +990,8 @@ export function createLenses(ctx) {
     updateBadge();
     if (!panelOpen) return;
     syncViewsSection();
+    syncShowSection();
+    syncHiddenHereSection();
     syncQuickFilterSection();
     syncReflowSection();
     if (!editorState && !importState) renderLensesMode();
@@ -903,6 +1003,8 @@ export function createLenses(ctx) {
     panel.hidden = false;
     barBtn.setAttribute("aria-expanded", "true");
     syncViewsSection();
+    syncShowSection();
+    syncHiddenHereSection();
     syncQuickFilterSection();
     syncReflowSection();
     renderLensesMode();
@@ -949,8 +1051,48 @@ export function createLenses(ctx) {
     await persistLenses(next);
   }
 
+  async function toggleShowSwitch(item) {
+    const s = ctx.state.settings ?? {};
+    const cur = s[item.key] !== undefined ? Boolean(s[item.key]) : Boolean(s.model?.[item.key]);
+    await ctx.saveSetting(item.settingId, !cur);
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
+
+  async function setAllShowSwitches(nextVal) {
+    for (const item of VISIBILITY_SWITCHES) {
+      await ctx.saveSetting(item.settingId, Boolean(nextVal));
+    }
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
+
+  async function setLinksSide(nextSide) {
+    if (nextSide !== "children" && nextSide !== "friends") return;
+    await ctx.saveSetting(SETTING_IDS.linksSide, nextSide);
+    ctx.rebuild();
+    ctx.render();
+    syncPanel();
+  }
+
   ctx.lifecycle.event(barBtn, "click", () => toggle());
   ctx.lifecycle.event(closeBtn, "click", () => close());
+
+  for (const item of VISIBILITY_SWITCHES) {
+    const btn = showBtnMap.get(item.key);
+    if (btn) ctx.lifecycle.event(btn, "click", ctx.guard(() => toggleShowSwitch(item)));
+  }
+  ctx.lifecycle.event(showAllBtn, "click", ctx.guard(() => setAllShowSwitches(true)));
+  ctx.lifecycle.event(showNoneBtn, "click", ctx.guard(() => setAllShowSwitches(false)));
+  for (const [val, btn] of linksSideBtnMap.entries()) {
+    ctx.lifecycle.event(btn, "click", ctx.guard(() => setLinksSide(val)));
+  }
+  ctx.lifecycle.event(hiddenHereShowAllBtn, "click", ctx.guard(async () => {
+    await ctx.features?.get?.("busy")?.unhideAllHere?.();
+    syncPanel();
+  }));
 
   for (const [viewId, btn] of viewBtnMap.entries()) {
     ctx.lifecycle.event(btn, "click", ctx.guard(async () => {
@@ -1049,13 +1191,26 @@ export function createLenses(ctx) {
     unfilteredNodes = [...hood.nodes];
     if (!ctx.state.settings?.filterReflow) return hood;
     const hidden = hiddenFor(hood.nodes);
-    if (hidden.size === 0) return hood;
-    const remaining = hood.nodes.filter((node) => !hidden.has(node.uid));
+    const hh = hiddenHereSet();
+    const allZones = hood.allByZone;
+    const extraHidden = new Set([...hidden, ...hh]);
+    if (allZones) {
+      for (const list of Object.values(allZones)) {
+        for (const uid of quickFilterHiddenUids(list ?? [], ctx.state.lens)) extraHidden.add(uid);
+      }
+    }
+    if (extraHidden.size === 0) return hood;
+    const remaining = hood.nodes.filter((node) => !extraHidden.has(node.uid));
     const remainingUids = new Set(remaining.map((node) => node.uid));
     const nextNodes = remaining.map((node) => (
       node.via && !remainingUids.has(node.via) ? { ...node, via: null } : node
     ));
-    return { ...hood, nodes: nextNodes };
+    if (!allZones) return { ...hood, nodes: nextNodes };
+    const nextAllByZone = {};
+    for (const [zone, list] of Object.entries(allZones)) {
+      nextAllByZone[zone] = (list ?? []).filter((node) => !extraHidden.has(node.uid));
+    }
+    return { ...hood, nodes: nextNodes, allByZone: nextAllByZone };
   }
 
   function hiddenUids(uids, hood) {
@@ -1069,18 +1224,16 @@ export function createLenses(ctx) {
     return [...out];
   }
 
-  function afterRender({ hood, geometry }) {
-    const centerUid = hood?.center?.uid ?? ctx.state.current;
-    const drawn = Array.isArray(geometry?.nodes) ? geometry.nodes : (hood?.nodes ?? []);
-    const neighbors = drawn.filter((node) => node && node.uid !== centerUid);
-    const facts = neighbors.length ? ctx.facts(neighbors) : new Map();
-
+  function applyNodeAndEdgeStyles(neighbors, nodeElements, edgeContainer, facts, extraHidden = new Set()) {
+    const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current;
     const hidden = new Set(quickFilterHiddenUids(neighbors, ctx.state.lens));
+    for (const uid of extraHidden) hidden.add(uid);
+    for (const uid of hiddenHereSet()) hidden.add(uid);
     for (const uid of activeTypeHidden(facts)) hidden.add(uid);
     const evaluated = evaluateLenses(lenses, facts);
     for (const uid of evaluated.hidden) hidden.add(uid);
 
-    for (const element of ctx.dom.world.querySelectorAll(".compass-node[data-uid]")) {
+    for (const element of nodeElements) {
       const uid = element.dataset?.uid;
       const isCenter = uid === centerUid || element.classList.contains("compass-node-center");
       if (isCenter) {
@@ -1095,11 +1248,11 @@ export function createLenses(ctx) {
       const style = !isHidden && uid ? evaluated.styles.get(uid) : null;
       if (style) {
         element.classList.toggle("compass-lensed", true);
-        if (style.fill) setCssVar(element, "--compass-lens-fill", style.fill);
+        if (style.fill) setCssVar(element, "--compass-lens-fill", cssColorValue(style.fill));
         else removeCssVar(element, "--compass-lens-fill");
-        if (style.border) setCssVar(element, "--compass-lens-border", style.border);
+        if (style.border) setCssVar(element, "--compass-lens-border", cssColorValue(style.border));
         else removeCssVar(element, "--compass-lens-border");
-        if (style.text) setCssVar(element, "--compass-lens-text", style.text);
+        if (style.text) setCssVar(element, "--compass-lens-text", cssColorValue(style.text));
         else removeCssVar(element, "--compass-lens-text");
       } else {
         element.classList.toggle("compass-lensed", false);
@@ -1108,6 +1261,55 @@ export function createLenses(ctx) {
         removeCssVar(element, "--compass-lens-text");
       }
     }
+
+    if (edgeContainer) {
+      for (const edgeEl of edgeContainer.querySelectorAll(".compass-edge[data-uid]")) {
+        const uid = edgeEl.dataset?.uid;
+        const isHidden = Boolean(uid && hidden.has(uid));
+        const edgeStyle = !isHidden && uid ? evaluated.edgeStyles?.get(uid) : null;
+        if (edgeStyle?.color) {
+          const resolved = edgeColorPrecedence({
+            side: edgeEl.dataset?.side || "south",
+            wordHue: edgeEl.dataset?.wordHue || "",
+            lensEdge: edgeStyle.color,
+          });
+          edgeEl.classList.toggle("compass-edge-lensed", true);
+          setCssVar(edgeEl, "--compass-lens-edge", resolved.value);
+        } else {
+          edgeEl.classList.toggle("compass-edge-lensed", false);
+          removeCssVar(edgeEl, "--compass-lens-edge");
+        }
+      }
+    }
+  }
+
+  function styleElements(nodes, nodeElMap, edgeContainer) {
+    const list = Array.isArray(nodes) ? nodes : [];
+    if (!list.length) return;
+    const facts = typeof ctx.cachedFacts === "function" ? ctx.cachedFacts(list) : new Map();
+    const elements = nodeElMap instanceof Map ? [...nodeElMap.values()] : [];
+    applyNodeAndEdgeStyles(list, elements, edgeContainer, facts);
+  }
+
+  function afterRender({ hood, geometry, hidden: pipedHidden }) {
+    const centerUid = hood?.center?.uid ?? ctx.state.current;
+    const drawn = Array.isArray(geometry?.nodes) ? geometry.nodes : (hood?.nodes ?? []);
+    const nodeEls = [...ctx.dom.world.querySelectorAll(".compass-node[data-uid]")];
+    const neighborMap = new Map();
+    for (const node of drawn) {
+      if (node && node.uid !== centerUid) neighborMap.set(node.uid, node);
+    }
+    const busyFeature = ctx.features?.get?.("busy");
+    for (const el of nodeEls) {
+      const uid = el.dataset?.uid;
+      if (!uid || uid === centerUid || neighborMap.has(uid)) continue;
+      const stacked = busyFeature?.nodeByUid?.(uid);
+      if (stacked) neighborMap.set(uid, stacked);
+    }
+    const neighbors = [...neighborMap.values()];
+    const facts = neighbors.length ? ctx.facts(neighbors) : new Map();
+    const extraHidden = pipedHidden instanceof Set ? pipedHidden : new Set(pipedHidden ?? []);
+    applyNodeAndEdgeStyles(neighbors, nodeEls, ctx.dom.edgeLayer, facts, extraHidden);
 
     syncPanel();
   }
@@ -1137,6 +1339,7 @@ export function createLenses(ctx) {
     close,
     toggle,
     hiddenFor,
+    styleElements,
     onSettings,
     onClose,
     onEscape,

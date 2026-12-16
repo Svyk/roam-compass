@@ -23,6 +23,13 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 - Daily page context menus offer **Link to previous day with notes…** and **Link to next day with notes…**, opening the Add Relation popover with owner, target, and side prefilled.
 - Unified Add Relation popover (`add` feature) with a live `Owner · word · Target` sentence, paired-word swap, side word chips, inline **All words** search and **New word** creation, already-linked and empty-owner handling, **On the page** vs **In today's note** write destination, session-remembered **Stay / Go there / Open in sidebar** after-saving actions, and a **Show** status button when a filter hides the newly added node.
 - New entry points into the Add Relation popover: hover edge handles on the center card, dragging a node onto another node or the center, dropping a Roam block bullet or same-graph page/block link onto a side (with `Center` and side drop hints), dragging a pin onto a side, **Add relation…** in any page or block node's menu, and **Add another relation…** in "Why is this here?".
+- **Show** visibility switches in **Views and lenses** (Plain links, Mentions `compass-mentions`, Siblings, Cross-links, Empty pages `compass-empty-pages`, Blocks `compass-blocks`, Drawings, Boards, Done tasks) with **All** / **None** shortcuts, plus **Plain links side** (`compass-links-side`: `children` or `friends`).
+- Windowed scrolling stacks for crowded sides: wheel/trackpad scrolling inside a stack without zooming the map, Arrow and PageUp/PageDown keyboard navigation, per-side inline filter via the quiet count header (`12 of 87` → `4 of 87 match`), outer-edge drag resize persisted in `compass-side-sizes` (double-click to reset), clipped SVG edges, and zero Roam API calls while scrolling.
+- **Hide here** in node and edge menus (`compass-hidden-here`, capped at 200 centers and 500 uids per center, graph untouched) with a **Hidden here (N)** restore list in **Views and lenses**.
+- Edge context menu (right-click, `ContextMenu`, or `Shift+F10` on a focused edge) with **Why is this here?**, **Unlink** (writable typed relations), and **Hide here**.
+- Relation word colors applied to edge labels as well as lines, and relationship-scoped Style lenses coloring matching edge lines and labels with precedence Lens > Word > Side.
+- Neighbor counts on the four sides of a neighbor card after a 400 ms hover or on selection (single lightweight pull, session-cached, zero layout shift).
+- Honest hub backlink total line under the center card (`Showing 1,000 of N links to this page`) when the center hits Roam's 1,000-backlink pull cap, queried once per center with a scalar count query and cached for the session.
 
 ### Changed
 

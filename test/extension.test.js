@@ -14,7 +14,11 @@ const SETTING_IDS = [
   "compass-next",
   "compass-hidden",
   "compass-links",
+  "compass-mentions",
+  "compass-links-side",
   "compass-siblings",
+  "compass-empty-pages",
+  "compass-blocks",
   "compass-badges",
   "compass-sidecar",
   "compass-outline",
@@ -53,7 +57,10 @@ const SETTING_IDS = [
 
 const SWITCH_IDS = [
   "compass-links",
+  "compass-mentions",
   "compass-siblings",
+  "compass-empty-pages",
+  "compass-blocks",
   "compass-badges",
   "compass-sidecar",
   "compass-outline",
@@ -84,6 +91,7 @@ const SELECT_ITEMS = {
   "compass-week-start": ["monday", "sunday"],
   "compass-mindmap-direction": ["right", "left", "balanced"],
   "compass-hover-dim": ["always", "alt", "never"],
+  "compass-links-side": ["children", "friends"],
 };
 
 function versionHost() {
@@ -253,7 +261,13 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
     assert.equal(api.settings.get("compass-labels"), true);
     assert.equal(api.settings.get("compass-hover-dim"), "always");
     assert.equal(api.settings.get("compass-type-styles"), '{"version":1,"types":{}}');
-    assert.equal(api.panel.settings.length, 43);
+    assert.equal(api.settings.get("compass-mentions"), true);
+    assert.equal(api.settings.get("compass-empty-pages"), true);
+    assert.equal(api.settings.get("compass-blocks"), true);
+    assert.equal(api.settings.get("compass-links-side"), "children");
+    assert.equal(api.settings.get("compass-side-sizes"), '{"version":1,"sides":{}}');
+    assert.equal(api.settings.get("compass-hidden-here"), '{"version":1,"centers":{}}');
+    assert.equal(api.panel.settings.length, 47);
     assert.deepEqual(api.panel.settings.map((row) => row.id), SETTING_IDS);
     const pairSentence = "Write `Name|Partner` to pair two fields so each end gets its own word.";
     for (const id of ["compass-north", "compass-south", "compass-previous", "compass-next"]) {

@@ -139,7 +139,9 @@ export function layout(neighborhood, options = {}) {
   const flip = options.flip === true;
   const oneSided = options.oneSided === true;
   const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
-  const zone = (name) => nodes.filter((node) => node.zone === name);
+  const stackSpecs = options.stacks && typeof options.stacks === "object" ? options.stacks : null;
+  const hasStack = (name) => Boolean(stackSpecs && stackSpecs[name]);
+  const zone = (name) => (hasStack(name) ? [] : nodes.filter((node) => node.zone === name));
   const north = zone("north");
   const south = zone("south");
   const west = zone("west");
@@ -148,53 +150,117 @@ export function layout(neighborhood, options = {}) {
   const northColumns = 3;
   const southColumns = 4;
 
-  const items = [
-    ...grid(north, northColumns, -1, ch / 2 + V_GAP, sub),
-    ...grid(south, southColumns, 1, ch / 2 + V_GAP, sub),
-  ];
-  const wideHalf = Math.max(
-    cw / 2,
-    gridWidth(north.length, northColumns, NODE.w) / 2,
-    gridWidth(south.length, southColumns, NODE.w) / 2,
-  );
+  const stacks = {};
+  const makeStackFrame = (name, x, y, spec) => {
+    const w = spec.frameW;
+    const h = spec.frameH;
+    const left = x - w / 2;
+    const top = y - h / 2;
+    const vpLeft = left + spec.padX;
+    const vpTop = top + spec.headerH + spec.padY;
+    stacks[name] = {
+      zone: name,
+      x,
+      y,
+      w,
+      h,
+      left,
+      top,
+      right: left + w,
+      bottom: top + h,
+      viewport: {
+        left: vpLeft,
+        top: vpTop,
+        right: vpLeft + spec.viewportW,
+        bottom: vpTop + spec.viewportH,
+        w: spec.viewportW,
+        h: spec.viewportH,
+      },
+      ...spec,
+    };
+  };
+
+  const items = [];
+  if (hasStack("north")) {
+    const spec = stackSpecs.north;
+    const y = -(ch / 2 + V_GAP + spec.frameH / 2);
+    makeStackFrame("north", 0, y, spec);
+  } else {
+    items.push(...grid(north, northColumns, -1, ch / 2 + V_GAP, sub));
+  }
+  if (hasStack("south")) {
+    const spec = stackSpecs.south;
+    const y = ch / 2 + V_GAP + spec.frameH / 2;
+    makeStackFrame("south", 0, y, spec);
+  } else {
+    items.push(...grid(south, southColumns, 1, ch / 2 + V_GAP, sub));
+  }
+
+  const northHalfW = hasStack("north") ? stackSpecs.north.frameW / 2 : gridWidth(north.length, northColumns, NODE.w) / 2;
+  const southHalfW = hasStack("south") ? stackSpecs.south.frameW / 2 : gridWidth(south.length, southColumns, NODE.w) / 2;
+  const wideHalf = Math.max(cw / 2, northHalfW, southHalfW);
   // A short lateral column fits between the north and south bands; a tall one moves outside them.
-  const lateralX = (height) => {
+  const lateralX = (height, colW = NODE.w) => {
     const half = height / 2;
     const clear = half <= ch / 2 + V_GAP - ROW_GAP;
-    return (clear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2;
+    return (clear ? cw / 2 : wideHalf) + H_GAP + colW / 2;
   };
 
   let eastOuter = 0;
   if (oneSided) {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const gapBetween = west.length && east.length ? ROW_GAP * 2 : 0;
+    const westH = hasStack("west") ? stackSpecs.west.frameH : columnHeight(west, NODE, ROW_GAP, sub);
+    const eastH = hasStack("east") ? stackSpecs.east.frameH : columnHeight(east, NODE, ROW_GAP, sub);
+    const hasW = hasStack("west") || west.length > 0;
+    const hasE = hasStack("east") || east.length > 0;
+    const gapBetween = hasW && hasE ? ROW_GAP * 2 : 0;
     const sharedH = westH + gapBetween + eastH;
     const sharedClear = sharedH / 2 <= ch / 2;
-    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + NODE.w / 2);
+    const colW = Math.max(
+      NODE.w,
+      hasStack("west") ? stackSpecs.west.frameW : 0,
+      hasStack("east") ? stackSpecs.east.frameW : 0,
+    );
+    const sharedX = -((sharedClear ? cw / 2 : wideHalf) + H_GAP + colW / 2);
     const sharedTop = -sharedH / 2;
-    items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
-    const eastTop = west.length ? sharedTop + westH + gapBetween : sharedTop;
-    items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
+    if (hasStack("west")) makeStackFrame("west", sharedX, sharedTop + westH / 2, stackSpecs.west);
+    else items.push(...column(west, sharedX, sharedTop, NODE, ROW_GAP, sub));
+    const eastTop = hasW ? sharedTop + westH + gapBetween : sharedTop;
+    if (hasStack("east")) makeStackFrame("east", sharedX, eastTop + eastH / 2, stackSpecs.east);
+    else items.push(...column(east, sharedX, eastTop, NODE, ROW_GAP, sub));
   } else {
-    const westH = columnHeight(west, NODE, ROW_GAP, sub);
-    const eastH = columnHeight(east, NODE, ROW_GAP, sub);
-    const westX = -lateralX(westH);
-    const eastX = lateralX(eastH);
-    items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
-    items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
-    eastOuter = east.length ? eastX + NODE.w / 2 : 0;
+    const westH = hasStack("west") ? stackSpecs.west.frameH : columnHeight(west, NODE, ROW_GAP, sub);
+    const eastH = hasStack("east") ? stackSpecs.east.frameH : columnHeight(east, NODE, ROW_GAP, sub);
+    const westW = hasStack("west") ? stackSpecs.west.frameW : NODE.w;
+    const eastW = hasStack("east") ? stackSpecs.east.frameW : NODE.w;
+    const westX = -lateralX(westH, westW);
+    const eastX = lateralX(eastH, eastW);
+    if (hasStack("west")) makeStackFrame("west", westX, 0, stackSpecs.west);
+    else items.push(...column(west, westX, -westH / 2, NODE, ROW_GAP, sub));
+    if (hasStack("east")) makeStackFrame("east", eastX, 0, stackSpecs.east);
+    else items.push(...column(east, eastX, -eastH / 2, NODE, ROW_GAP, sub));
+    eastOuter = (hasStack("east") || east.length) ? eastX + eastW / 2 : 0;
   }
 
-  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + SIBLING.w / 2;
+  const sibW = hasStack("siblings") ? stackSpecs.siblings.frameW : SIBLING.w;
+  const siblingX = Math.max(eastOuter, wideHalf) + H_GAP * 0.75 + sibW / 2;
   const siblingTop = -(ch / 2 + V_GAP + NODE.h);
-  items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
+  if (hasStack("siblings")) {
+    makeStackFrame("siblings", siblingX, siblingTop + stackSpecs.siblings.frameH / 2, stackSpecs.siblings);
+  } else {
+    items.push(...column(siblings, siblingX, siblingTop, SIBLING, 8, sub));
+  }
 
   if (flip) {
     for (const item of items) {
       if (item.zone === "west" || item.zone === "east" || item.zone === "siblings") {
         item.x = item.x === 0 ? 0 : -item.x;
       }
+    }
+    for (const name of ["west", "east", "siblings"]) {
+      const st = stacks[name];
+      if (!st) continue;
+      const nx = st.x === 0 ? 0 : -st.x;
+      makeStackFrame(name, nx, st.y, stackSpecs[name]);
     }
   }
 
@@ -211,6 +277,12 @@ export function layout(neighborhood, options = {}) {
   const chips = [];
   const byZone = (name) => items.filter((item) => item.zone === name);
   for (const name of Object.keys(neighborhood?.overflow ?? {})) {
+    const st = stacks[name];
+    if (st) {
+      const x = name === "north" || name === "south" ? 0 : st.x;
+      chips.push({ zone: name, x, y: name === "north" ? st.top - CHIP_GAP : st.bottom + CHIP_GAP });
+      continue;
+    }
     const members = byZone(name);
     if (!members.length) continue;
     const top = Math.min(...members.map((item) => item.y - item.h / 2));
@@ -229,6 +301,12 @@ export function layout(neighborhood, options = {}) {
     minY = Math.min(minY, item.y - item.h / 2);
     maxY = Math.max(maxY, item.y + item.h / 2);
   }
+  for (const st of Object.values(stacks)) {
+    minX = Math.min(minX, st.left);
+    maxX = Math.max(maxX, st.right);
+    minY = Math.min(minY, st.top);
+    maxY = Math.max(maxY, st.bottom);
+  }
   for (const chip of chips) {
     minY = Math.min(minY, chip.y - 12);
     maxY = Math.max(maxY, chip.y + 12);
@@ -242,6 +320,7 @@ export function layout(neighborhood, options = {}) {
     chips,
     bounds: { minX, minY, maxX, maxY },
   };
+  if (Object.keys(stacks).length > 0) out.stacks = stacks;
   if (flip) out.flip = true;
   if (oneSided) out.oneSided = true;
   return out;

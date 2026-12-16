@@ -382,10 +382,14 @@ export function createDrawings(ctx) {
     },
 
     transformHood(hood) {
+      if (ctx?.state?.settings?.drawings === false) return hood;
       const added = drawingNodes(hood);
       if (!added?.length) return hood;
       const nodes = Array.isArray(hood.nodes) ? hood.nodes : [];
-      return { ...hood, nodes: nodes.concat(added) };
+      const allByZone = hood.allByZone
+        ? { ...hood.allByZone, south: [...(hood.allByZone.south ?? []), ...added] }
+        : undefined;
+      return allByZone ? { ...hood, nodes: nodes.concat(added), allByZone } : { ...hood, nodes: nodes.concat(added) };
     },
 
     commands() {

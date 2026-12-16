@@ -1,0 +1,219 @@
+/* Crowded scrolling stacks, node neighbor counts, and hub backlink totals */
+.compass-root .compass-stack {
+  position: absolute;
+  top: 0;
+  left: 0;
+  box-sizing: border-box;
+  border: 1px solid var(--compass-faint);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--compass-ink) 2.5%, var(--compass-paper));
+}
+
+.compass-root .compass-stack-head {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  height: 26px;
+}
+
+.compass-root .compass-stack-count {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--compass-muted);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compass-root .compass-stack-count:hover {
+  border-color: var(--compass-faint);
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+}
+
+.compass-root .compass-stack-count.compass-stack-filtered {
+  border-color: color-mix(in srgb, var(--compass-accent) 40%, transparent);
+  color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 10%, var(--compass-paper));
+}
+
+.compass-root .compass-stack-count[hidden],
+.compass-root .compass-stack-filter[hidden] {
+  display: none;
+}
+
+.compass-root .compass-stack-filter {
+  width: 100%;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--compass-accent);
+  border-radius: 5px;
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+  font: inherit;
+  font-size: 11.5px;
+}
+
+.compass-root .compass-stack-viewport {
+  position: absolute;
+  overflow: hidden;
+}
+
+.compass-root .compass-stack-node {
+  transition: opacity 150ms ease;
+}
+
+.compass-root .compass-stack-scrollbar {
+  position: absolute;
+  right: 3px;
+  width: 4px;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--compass-ink) 8%, transparent);
+  pointer-events: none;
+}
+
+.compass-root .compass-stack-scrollbar[hidden] {
+  display: none;
+}
+
+.compass-root .compass-stack-thumb {
+  width: 100%;
+  border-radius: 2px;
+  background: color-mix(in srgb, var(--compass-ink) 32%, transparent);
+}
+
+.compass-root .compass-stack-resize {
+  position: absolute;
+  z-index: 3;
+  touch-action: none;
+}
+
+.compass-root .compass-stack-resize-row {
+  right: 16px;
+  bottom: -4px;
+  left: 16px;
+  height: 9px;
+  cursor: ns-resize;
+}
+
+.compass-root .compass-stack-resize-col {
+  top: 28px;
+  right: -4px;
+  bottom: 12px;
+  width: 9px;
+  cursor: ew-resize;
+}
+
+.compass-root .compass-stack-resize::after {
+  content: "";
+  position: absolute;
+  border-radius: 999px;
+  background: var(--compass-line);
+  opacity: 0.45;
+  transition: opacity 120ms ease, background-color 120ms ease;
+}
+
+.compass-root .compass-stack-resize-row::after {
+  top: 3px;
+  left: 50%;
+  width: 32px;
+  height: 3px;
+  transform: translateX(-50%);
+}
+
+.compass-root .compass-stack-resize-col::after {
+  top: 50%;
+  left: 3px;
+  width: 3px;
+  height: 32px;
+  transform: translateY(-50%);
+}
+
+.compass-root .compass-stack-resize:hover::after,
+.compass-root.compass-resizing .compass-stack-resize::after {
+  opacity: 1;
+  background: var(--compass-accent);
+}
+
+/* Neighbor counts around a hovered or selected card (outside box, zero layout shift) */
+.compass-root .compass-node-counts {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+
+.compass-root .compass-nc {
+  position: absolute;
+  padding: 0 3px;
+  border-radius: 4px;
+  background: var(--compass-paper);
+  box-shadow: 0 0 0 1px var(--compass-paper);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 1.25;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+  white-space: nowrap;
+}
+
+.compass-root .compass-nc-north {
+  bottom: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--compass-side-north);
+}
+
+.compass-root .compass-nc-south {
+  top: calc(100% + 5px);
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--compass-side-south);
+}
+
+.compass-root .compass-nc-west {
+  top: 50%;
+  right: calc(100% + 6px);
+  transform: translateY(-50%);
+  color: var(--compass-side-west);
+}
+
+.compass-root .compass-nc-east {
+  top: 50%;
+  left: calc(100% + 6px);
+  transform: translateY(-50%);
+  color: var(--compass-side-east);
+}
+
+/* Quiet hub backlink total line under the center card */
+.compass-root .compass-hub-total {
+  position: absolute;
+  top: 0;
+  left: 0;
+  z-index: 2;
+  padding: 1px 8px;
+  border-radius: 6px;
+  background: var(--compass-paper);
+  color: var(--compass-muted);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .compass-root .compass-stack-node,
+  .compass-root .compass-stack-resize::after {
+    transition: none;
+  }
+}

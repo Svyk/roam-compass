@@ -1116,6 +1116,11 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       return rows;
     }
 
+    if (text.includes("(count ?b) .") && text.includes(":block/refs") && typeof args[0] === "string") {
+      const back = index.backlinksByTargetUid.get(args[0]);
+      return back ? back.length : 0;
+    }
+
     if (text.includes("(count ?b)") && text.includes(":block/refs") && Array.isArray(args[0])) {
       const rows = [];
       for (const uid of args[0]) {

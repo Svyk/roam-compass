@@ -17,6 +17,99 @@
   background-color: color-mix(in srgb, var(--compass-ink) 7%, var(--compass-lens-fill, var(--compass-paper)));
 }
 
+/* Relationship-scoped Style lens overrides word color and side hue on edges. */
+.compass-root .compass-edge[data-style].compass-edge-lensed .compass-edge-line,
+.compass-root .compass-edge.compass-edge-lensed .compass-edge-line {
+  stroke: var(--compass-lens-edge);
+}
+
+.compass-root .compass-edge[data-style].compass-edge-lensed .compass-edge-label,
+.compass-root .compass-edge.compass-edge-lensed .compass-edge-label {
+  fill: var(--compass-lens-edge);
+}
+
+/* Show visibility switches and Hidden here list */
+.compass-root .compass-show-bulk {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.compass-root .compass-show-all,
+.compass-root .compass-show-none,
+.compass-root .compass-hh-show-all,
+.compass-root .compass-hh-show {
+  padding: 1px 6px;
+  font-size: 11px;
+}
+
+.compass-root .compass-show-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.compass-root .compass-show-links-side {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-top: 7px;
+  padding-top: 6px;
+  border-top: 1px solid var(--compass-faint);
+}
+
+.compass-root .compass-show-side-label {
+  font-size: 11.5px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-show-side-seg {
+  display: inline-flex;
+  gap: 3px;
+}
+
+.compass-root .compass-show-side-btn {
+  padding: 2px 7px;
+  font-size: 11.5px;
+  line-height: 1.25;
+}
+
+.compass-root .compass-show-side-btn[aria-pressed="true"] {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 13%, var(--compass-paper));
+  font-weight: 600;
+}
+
+.compass-root .compass-vl-section[hidden] {
+  display: none;
+}
+
+.compass-root .compass-hh-list {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  max-height: 140px;
+  overflow-y: auto;
+}
+
+.compass-root .compass-hh-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 0;
+  font-size: 12px;
+}
+
+.compass-root .compass-hh-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
 .compass-root .compass-vl-btn {
   display: inline-flex;
   align-items: center;

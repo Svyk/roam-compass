@@ -145,6 +145,13 @@ const QUERY_REGISTER = [
   },
   {
     file: "src/host.js",
+    name: "BACKLINK_COUNT_QUERY",
+    kind: "single",
+    hostFn: "snapshot",
+    query: "[:find (count ?b) . :in $ ?uid :where [?p :block/uid ?uid] [?b :block/refs ?p]]",
+  },
+  {
+    file: "src/host.js",
     name: "PREFIX_QUERY",
     kind: "ends-at-filter",
     hostFn: "prefixPages",

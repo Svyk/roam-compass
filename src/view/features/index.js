@@ -5,6 +5,7 @@ import { createCalendar } from "./calendar.js";
 import { createViews } from "./views.js";
 import { createMindMap } from "./mindmap.js";
 import { createFacets } from "./facets.js";
+import { createBusy } from "./busy.js";
 import { createLenses } from "./lenses.js";
 import { createLayoutOptions } from "./layout-options.js";
 import { createKeys } from "./keys.js";
@@ -27,6 +28,7 @@ export const FEATURES = Object.freeze([
   createViews,
   createMindMap,
   createFacets,
+  createBusy,
   createLenses,
   createLayoutOptions,
   createKeys,

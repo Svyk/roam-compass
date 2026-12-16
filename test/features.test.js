@@ -97,8 +97,8 @@ test("createFeatures hook runners isolate errors and follow each, any, first, pi
   }
 });
 
-test("FEATURES lists all 20 feature factories in exact specification order", () => {
-  assert.equal(FEATURES.length, 20);
+test("FEATURES lists all 21 feature factories in exact specification order", () => {
+  assert.equal(FEATURES.length, 21);
   const names = FEATURES.map((create) => create(null).name);
   assert.deepEqual(names, [
     "add",
@@ -108,6 +108,7 @@ test("FEATURES lists all 20 feature factories in exact specification order", () 
     "views",
     "mindmap",
     "facets",
+    "busy",
     "lenses",
     "layout",
     "keys",
@@ -414,7 +415,7 @@ test("overlay seam exposes frozen ctx, removes bar lens widgets, and fires all 1
     const { ctx, features } = overlay;
     assert.equal(Object.isFrozen(ctx), true);
     assert.equal(Object.isFrozen(ctx.dom), true);
-    assert.equal(features.list().length, 20);
+    assert.equal(features.list().length, 21);
     assert.equal(doc.querySelector(".compass-lens"), null);
     assert.equal(doc.querySelector(".compass-lens-keyword"), null);
     assert.equal(doc.querySelector(".compass-fit"), null);

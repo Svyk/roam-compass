@@ -126,12 +126,16 @@ Compass separates directions from page types so busy maps stay readable in both 
 
 ## Reading a busy map
 
+- **Show switches.** In **Views and lenses**, the **Show** group toggles **Plain links**, **Mentions**, **Siblings**, **Cross-links**, **Empty pages**, **Blocks**, **Drawings**, **Boards**, and **Done tasks**, with **All** and **None** shortcuts and a **Plain links side** switch (`Children` or `Friends`). Each switch reads and writes the same setting as Depot Settings.
+- **Scrolling stacks.** When a side has more neighbors than **Nodes per side**, it becomes a windowed scrolling stack instead of pushing the map off screen. Scroll inside a stack with the wheel or trackpad without zooming the map, or move through the whole side with Arrow keys, PageUp, and PageDown. Click the quiet count header (`12 of 87`) to filter that side only by title, alias, or label (`4 of 87 match`; Esc clears and closes). Drag the outer edge of a stack to show more or fewer rows (west, east, siblings) or columns (north, south); double-click the handle to reset. **Show all** stays underneath when you want every card laid out at once.
+- **Hide here.** Choose **Hide here** in any neighbor's node menu or edge menu to hide that page on the current center only — nothing is written to your graph. **Views and lenses** lists **Hidden here (N)** with **Show** on each title and **Show all**.
+- **Edge menu and colors.** Left-click an edge to open "Why is this here?". Right-click an edge (or press `ContextMenu` / `Shift+F10` on a focused edge) for **Why is this here?**, **Unlink** (for writable typed relations), and **Hide here**. Relation word colors tint both the edge line and its label; relationship-scoped Style lenses color matching edge lines and labels and take precedence over word color and side hue.
+- **Neighbor counts and hub totals.** Hovering a neighbor for 400 ms or selecting it shows its non-zero neighbor counts on its four sides outside the card box with no layout shift. When a center page hits Roam's 1,000-backlink pull cap, a quiet line under the center card shows the true total (`Showing 1,000 of 34,772 links to this page`).
 - **Toolbar.** The bar groups navigation, search, the segmented view switch (`Compass | Mind Map | Facets`), view filters and **Layout** (Flip East–West, One-sided layout, Trackpad navigation), display toggles (**Labels** to switch between `Name::` aliases and page titles, and **Sidecar**), and canvas tools (**Pin**, **Outline**, **Group**, **Expanded**, **Footprints**). When Compass is narrower than 720 px, middle controls fold into **More**.
 - **Center card.** The center card shows its type chip and reveals **Outline** (and **Peek**, when installed) in its top-right corner on hover or keyboard focus.
 - **Group** folds neighbors of the same type into one named group on each side, with a count. Click a group to unfold it. Each newly centered page starts folded.
 - **Expanded** shows each neighbor's own children under it, one level further out.
 - **Outline** expands the center into its blocks. Edges leave the card at the block that holds the link. Click a block to center it.
-- **Show all** under a crowded side lifts its limit.
 - **Side labels and zoom.** Each side shows a small-caps name and count (or `X of Y` while a filter is active) with a paper backing so it stays readable when panned over cards or edges. Click `?` in the bar or press `Alt+?` to open **How Compass works**, which also opens once on first run in a graph. Corner `−`, `+`, and **Fit** buttons sit beside **Zen** and **Full** at the bottom right.
 - **Edges and hover.** Overlapping or card-covered edge labels hide automatically and reveal on hover; hovering any edge shows a floating tooltip (`Relation · declared on Page · N blocks` or `Plain link from Page`). Hovering a neighbor highlights its edges and keeps the center, cross-link peers, and expanded parents or children lit while dimming the rest (configurable under **Hover dimming**: Always, Hold Alt, or Never). Hovering the center dims nothing. Hold Ctrl or Cmd for a drawing thumbnail.
 - **Inline markup.** Block references (`((uid))`) in labels show the referenced block's text with a dotted underline, resolved up to two levels. SmartBlock buttons render as inline chips.
@@ -224,10 +228,10 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 - **Relations.** Manage sides, paired words, labels, descriptions and Not a relation in the **Relation words** panel (More → Relation words). The comma-separated role lists and Hidden in Depot settings still work and stay in sync.
 - **Types.** Node type attribute names the attribute that gives a page its type (`Type` by default). Grouping, lenses, Facets, and node hue bars use it. **Type styles** (`compass-type-styles`) stores optional JSON icon and hue overrides per type name.
 - **View.** Canvas view, Mind Map direction and generations.
-- **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes.
+- **Layout.** Group, Expanded, Flip East–West, One-sided layout, Reflow when filtering, Nodes per side, Sort nodes, Plain links side (`Children` or `Friends`), plus saved stack sizes (`compass-side-sizes`) and per-center hidden neighbors (`compass-hidden-here`).
 - **Navigation.** Trackpad navigation (scroll pans, pinch zooms), Follow main window, Wander pace, Hover dimming (Always, Hold Alt, Never), Skip empty days, On this day.
 - **Pins.** Calendar button, Pin Today, Pin This week, Pin This month, the week and month page title patterns, and the first day of the week.
-- **Switches** for Name:: labels, plain links, siblings, text badges, the sidecar, the outline, drawings, boards, related drawings, cross links and done tasks.
+- **Switches** for Name:: labels, plain links, mentions, siblings, empty pages, blocks, text badges, the sidecar, the outline, drawings, boards, related drawings, cross links and done tasks.
 
 The **Sidecar** setting keeps the center open in the right sidebar. Compass only closes sidebar windows it opened.
 
