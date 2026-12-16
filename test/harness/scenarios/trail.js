@@ -150,6 +150,7 @@ export const SCENARIOS = {
     // Drag a trail strip item onto the north side -> opens Add popover with side=north and item as target.
     const taskOneStrip = h.q('.compass-trail-strip-item[data-uid="p-task-1"]');
     h.equal(taskOneStrip?.dataset?.draggable, "true", "strip item is draggable when add feature is present");
+    const writesBeforeDrag = h.calls("writeAttribute").length + h.calls("createPage").length;
     const fromRect = h.rect(taskOneStrip);
     const northX = stageRect.left + stageRect.width / 2;
     const northY = stageRect.top + 40;
@@ -166,6 +167,9 @@ export const SCENARIOS = {
     await h.wait(100);
     h.assert(Boolean(h.q(".compass-add-pop:not([hidden])")), "dropping trail item on north side opens Add popover");
     h.assert(h.text(".compass-add-sentence").includes("Task One"), "Add popover targets dropped trail item");
+    h.assert(h.text(".compass-add-sentence").includes("Project Alpha"), "Add popover owner is the center on a side drop");
+    h.assert(h.text(".compass-add-pop").includes("Parents") || h.text(".compass-add-pop").includes("parent"), "Add popover has the dropped side filled in");
+    h.equal(h.calls("writeAttribute").length + h.calls("createPage").length, writesBeforeDrag, "the drop writes nothing before the popover is confirmed");
     h.key("Escape");
     await h.wait(60);
 
@@ -193,8 +197,33 @@ export const SCENARIOS = {
       h.text(".compass-add-sentence").includes("Project Beta") && h.text(".compass-add-sentence").includes("Task Two"),
       "dropping on Project Beta uses it as owner and Task Two as target",
     );
+    h.equal(h.calls("writeAttribute").length + h.calls("createPage").length, writesBeforeDrag, "dropping on a node writes nothing before the popover is confirmed");
     h.key("Escape");
     await h.wait(60);
+
+    // Without write access the strip offers no drag and a drop opens nothing.
+    const liveHost = h.harness.host;
+    const realCan = liveHost.can;
+    liveHost.can = Object.freeze({ ...realCan, write: false });
+    try {
+      h.features("trail").onSettings();
+      await h.wait(40);
+      const readOnlyItem = h.q('.compass-trail-strip-item[data-uid="p-task-1"]');
+      h.equal(readOnlyItem?.dataset?.draggable, "false", "strip items are not draggable when host.can.write is false");
+      const roRect = h.rect(readOnlyItem);
+      readOnlyItem.dispatchEvent(new PointerEvent("pointerdown", {
+        bubbles: true, cancelable: true, button: 0, buttons: 1,
+        clientX: roRect.left + roRect.width / 2, clientY: roRect.top + roRect.height / 2,
+      }));
+      document.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, cancelable: true, buttons: 1, clientX: northX, clientY: northY }));
+      document.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, cancelable: true, button: 0, buttons: 0, clientX: northX, clientY: northY }));
+      await h.wait(60);
+      h.assert(!h.q(".compass-add-pop:not([hidden])"), "a drag without write access opens no Add popover");
+    } finally {
+      liveHost.can = realCan;
+      h.features("trail").onSettings();
+      await h.wait(40);
+    }
 
     // When add feature is absent, items are not draggable.
     const featuresReg = h.harness.overlay.features;

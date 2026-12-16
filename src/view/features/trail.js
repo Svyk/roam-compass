@@ -513,13 +513,19 @@ export function createTrail(ctx) {
       const anchor = Number.isFinite(event.clientX) && Number.isFinite(event.clientY)
         ? { x: event.clientX, y: event.clientY }
         : undefined;
+      if (!hasAddFeature()) return;
+      // The popover opens filled in and writes nothing until the user confirms there.
       if (hoveredUid) {
         const owner = ctx?.host?.entity?.(hoveredUid);
         if (owner) {
           ctx?.features?.get?.("add")?.open?.({ owner, target, anchor });
         }
       } else if (hoveredSide) {
-        ctx?.features?.get?.("add")?.open?.({ side: hoveredSide, target, anchor });
+        const center = ctx?.state?.hood?.center;
+        const owner = center?.uid
+          ? { uid: center.uid, kind: center.kind === "block" ? "block" : "page", title: center.title }
+          : undefined;
+        ctx?.features?.get?.("add")?.open?.({ owner, target, side: hoveredSide, anchor });
       }
     };
     ctx.lifecycle.event(docForDrag, "pointerup", finishStripDrag);
