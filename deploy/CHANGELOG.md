@@ -4,6 +4,8 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-15
+
 ### Added
 
 #### Toolbar and layout
@@ -61,7 +63,7 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 #### Menus, keys and settings
 
 - One node menu and one edge menu in every view, in one order: open, relations, type, visibility, copy, more. Each item has an icon, a rule separates the groups, and no label repeats.
-- One `Esc` closes one layer, innermost first: a drag or resize, the peek card, a menu or popover, a panel, then Zen, full screen or Wander, then Compass. Compass listens to the keyboard only while it is open.
+- One `Esc` closes one layer, innermost first: a drag or resize, the peek card while focus is inside it, a menu, popover or dialog, the peek card if focus is elsewhere, a panel, then Zen, full screen or Wander, an applied filter, then Compass. Compass listens to the keyboard only while it is open.
 - The settings panel is in six groups: Relation words, Show on the map, Layout and views, Navigation, Calendar and pins, and Mind Map and Wander. Eight settings that the interface edits itself (Facets presets, lenses, relation words, type styles, side sizes, hidden-here lists and the first-run flag) are not listed there.
 
 #### Trail
