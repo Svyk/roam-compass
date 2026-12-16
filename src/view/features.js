@@ -1,3 +1,5 @@
+import { layerOfFeature, runEscape } from "../model/escape.js";
+
 const SKIPPED = Symbol("skipped");
 
 export function createFeatures() {
@@ -46,6 +48,21 @@ export function createFeatures() {
         if (call(feature, hook, args) === true) return true;
       }
       return false;
+    },
+
+    // One Escape press closes one layer, innermost first (src/model/escape.js). `extra` holds the
+    // overlay's own layers (menus, details, results) as `{ id, layer, close }`.
+    escape(event, extra = []) {
+      const entries = [...extra];
+      for (const feature of items) {
+        if (typeof feature.onEscape !== "function") continue;
+        entries.push({
+          id: feature.name,
+          layer: layerOfFeature(feature),
+          close: () => call(feature, "onEscape", [event]) === true,
+        });
+      }
+      return runEscape(entries) != null;
     },
 
     first(hook, ...args) {

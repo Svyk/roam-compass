@@ -251,7 +251,38 @@ export const SCENARIOS = {
       { key: "0", code: "Digit0", altKey: true },
       { key: "ArrowUp", ctrlKey: true },
       { key: "f", ctrlKey: true },
+      // Keys the other units added: calendar, pins, Footprints, pin, node menu, history, stack paging (G), main window, Mind Map fold (H), context menu.
+      { key: "c", code: "KeyC", altKey: true },
+      { key: "b", code: "KeyB", altKey: true },
+      { key: "h", code: "KeyH", altKey: true },
+      { key: "p", code: "KeyP", altKey: true },
+      { key: "m", code: "KeyM", altKey: true },
+      { key: "ArrowLeft", altKey: true },
+      { key: "ArrowRight", altKey: true },
+      { key: "PageDown" },
+      { key: "PageUp" },
+      { key: "Enter", ctrlKey: true },
+      { key: "Enter", altKey: true },
+      { key: "Enter", shiftKey: true },
+      { key: "ContextMenu" },
+      { key: "F10", shiftKey: true },
+      { key: "ArrowLeft", ctrlKey: true },
+      { key: "ArrowRight", ctrlKey: true },
     ];
+    // Everything the other units open from the keyboard must stay shut while the card owns the keys.
+    const ownedSurfaces = [
+      [".compass-calendar-pop", "Calendar"],
+      [".compass-pins-picker", "Pins"],
+      [".compass-trail-panel", "Footprints"],
+      [".compass-layout-panel", "Layout popover"],
+      [".compass-words-panel", "Relation words and Types"],
+      [".compass-export-backdrop", "Export panel"],
+      [".compass-vl-panel", "Views and lenses"],
+      [".compass-facets-backdrop", "Facets form"],
+      [".compass-menu", "Node menu"],
+      [".compass-stack-filter", "Stack filter"],
+    ];
+    const sidebarCallsBefore = h.calls("openInSidebar").length;
 
     const editors = [
       ["textarea", h.q(".compass-peek-body .compass-fake-textarea")],
@@ -277,6 +308,12 @@ export const SCENARIOS = {
         h.assert(Boolean(h.q(".compass-palette-backdrop")?.hidden), `${label} ${spec.key}: Palette did not open`);
         h.assert(Boolean(h.q(".compass-select-pill")?.hidden), `${label} ${spec.key}: type-to-select did not trigger`);
         h.assert(h.focused() !== h.q(".compass-search"), `${label} ${spec.key}: search input not focused`);
+        for (const [selector, name] of ownedSurfaces) {
+          const open = h.qa(`${selector}:not([hidden])`);
+          h.assert(open.length === 0, `${label} ${spec.key}: ${name} stayed closed`);
+        }
+        h.equal(h.calls("openInSidebar").length, sidebarCallsBefore, `${label} ${spec.key}: no block opened in a sidebar`);
+        h.assert(h.features("peek").isOpen(), `${label} ${spec.key}: peek card stayed open`);
       }
     }
 
@@ -329,6 +366,78 @@ export const SCENARIOS = {
     h.key("Enter");
     await h.wait(20);
     h.equal(h.harness.overlay.ctx.state.current, "p-alpha", "map Enter still centers focused node");
+
+    // 11b. Controls: the same keys on the map open the surfaces the matrix kept shut.
+    await nav("p-alpha");
+    h.q(".compass-stage").focus();
+    for (const [spec, selector, name] of [
+      [{ key: "c", code: "KeyC", altKey: true }, ".compass-calendar-pop", "Calendar"],
+      [{ key: "b", code: "KeyB", altKey: true }, ".compass-pins-picker", "Pins"],
+      [{ key: "h", code: "KeyH", altKey: true }, ".compass-trail-panel", "Footprints"],
+    ]) {
+      h.key(spec.key, spec);
+      await h.wait(20);
+      h.assert(h.qa(`${selector}:not([hidden])`).length === 1, `map Alt+${spec.key.toUpperCase()} opens ${name}`);
+      h.key("Escape");
+      await h.wait(20);
+      h.assert(h.qa(`${selector}:not([hidden])`).length === 0, `Escape closes ${name}`);
+      h.assert(!h.q(".compass-root").hidden, `Escape on ${name} leaves Compass open`);
+    }
+
+    // 11c. One Escape chain, innermost first: peek card, then a menu or popover, then a panel, then the overlay.
+    await nav("p-alpha");
+    h.q(".compass-stage").focus();
+    h.features("words").open();
+    await h.wait(20);
+    h.contextmenu('.compass-node[data-uid="p-task-1"]');
+    await h.features("peek").open({ uid: "p-task-2", kind: "page", title: "Task Two" });
+    h.q(".compass-peek").focus();
+    const layersOpen = () => ({
+      peek: h.features("peek").isOpen(),
+      menu: Boolean(h.q(".compass-menu:not([hidden])")),
+      panel: h.features("words").isOpen(),
+      overlay: !h.q(".compass-root").hidden,
+    });
+    h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: true, menu: true, panel: true, overlay: true }), "chain starts with all four layers open");
+    h.key("Escape");
+    await h.wait(20);
+    h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: false, menu: true, panel: true, overlay: true }), "1st Escape closes the peek card only");
+    h.key("Escape");
+    await h.wait(20);
+    h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: false, menu: false, panel: true, overlay: true }), "2nd Escape closes the menu only");
+    h.key("Escape");
+    await h.wait(20);
+    h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: false, menu: false, panel: false, overlay: true }), "3rd Escape closes the panel only");
+    h.key("Escape");
+    await h.wait(20);
+    h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: false, menu: false, panel: false, overlay: false }), "4th Escape closes the overlay");
+    await h.open("p-alpha");
+
+    // A type picker opened from the node menu closes with one Escape and leaves Compass open.
+    h.contextmenu('.compass-node[data-uid="p-task-1"]');
+    const setTypeItem = h.qa(".compass-menu:not([hidden]) .compass-menu-item").find((el) => h.text(el) === "Set type…");
+    h.assert(Boolean(setTypeItem), "node menu offers Set type…");
+    h.click(setTypeItem);
+    await h.wait(20);
+    h.assert(Boolean(h.q(".compass-set-type-pop:not([hidden])")), "Set type… opens the type picker");
+    h.key("Escape");
+    await h.wait(20);
+    h.assert(!h.q(".compass-set-type-pop:not([hidden])"), "Escape closes the type picker");
+    h.assert(!h.q(".compass-root").hidden, "Escape on the type picker leaves Compass open");
+
+    // A wheel inside the card never moves the map, trackpad mode included.
+    await h.setting("trackpad", true);
+    await h.features("peek").open({ uid: "p-task-2", kind: "page", title: "Task Two" });
+    const trackZoom = h.harness.overlay.ctx.state.zoom;
+    const trackPanX = h.harness.overlay.ctx.state.panX;
+    const trackPanY = h.harness.overlay.ctx.state.panY;
+    h.wheel(".compass-peek-body", { deltaY: -240 });
+    h.wheel(".compass-peek-body", { deltaX: 80, deltaY: 40, ctrlKey: true });
+    h.equal(h.harness.overlay.ctx.state.zoom, trackZoom, "trackpad mode: wheel inside peek does not zoom");
+    h.equal(h.harness.overlay.ctx.state.panX, trackPanX, "trackpad mode: wheel inside peek does not pan X");
+    h.equal(h.harness.overlay.ctx.state.panY, trackPanY, "trackpad mode: wheel inside peek does not pan Y");
+    await h.features("peek").close();
+    await h.setting("trackpad", false);
 
     // 12. Header buttons: Center this, Open in sidebar, and Compass close unmounts pinned card.
     await h.features("peek").open({ uid: "p-task-2", kind: "page", title: "Task Two" });

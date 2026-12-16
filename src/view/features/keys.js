@@ -579,6 +579,10 @@ export function createKeys(ctx) {
     return false;
   }
 
+  function escapeLayer() {
+    return helpOpen ? "panel" : "popover";
+  }
+
   function onEscape() {
     if (helpOpen) {
       closeHelp();
@@ -630,6 +634,7 @@ export function createKeys(ctx) {
     onSettings,
     onKey,
     onEscape,
+    escapeLayer,
     onNavigate,
     onClose,
     commands,

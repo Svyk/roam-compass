@@ -2,6 +2,7 @@ import { topicRefUid, uidFromHash } from "../host.js";
 import { attributeForRole, buildNeighborhood, createPlexusOpener, DROP_ROLE, drawingLinkEdges, inverseRole, isDrawingLike, plexusKind, plexusRegionLabels } from "../model/neighborhood.js";
 import { boardPlan, cardPlan, connectionEdges, openArgs, showBoardPlan } from "../model/boards.js";
 import { layout, sideAt } from "../model/layout.js";
+import { arrangeMenu } from "../model/menu.js";
 import { rankDrawings } from "../model/related.js";
 import { crossEdges, hiddenUids, isEmptyPage, urlGroups } from "../model/batch7.js";
 import { factsFor } from "../model/facts.js";
@@ -1112,10 +1113,27 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     if (centerOutline) centerOutline.setAttribute("aria-pressed", outlineOn ? "true" : "false");
   }
 
+  // The document hears keys only while the overlay is open.
+  let keysAttached = false;
+  function attachKeyListeners() {
+    if (keysAttached) return;
+    keysAttached = true;
+    document.addEventListener("keydown", onKey);
+    document.addEventListener("keyup", onKeyUp);
+  }
+
+  function detachKeyListeners() {
+    if (!keysAttached) return;
+    keysAttached = false;
+    document.removeEventListener("keydown", onKey);
+    document.removeEventListener("keyup", onKeyUp);
+  }
+
   function reveal(openInfo = {}) {
     if (!root.hidden) return;
     sampleTheme();
     root.hidden = false;
+    attachKeyListeners();
     placeFrame();
     features.each("onOpen", openInfo);
   }
@@ -1161,6 +1179,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
 
   function close() {
     root.hidden = true;
+    detachKeyListeners();
     host.unwatch?.();
     host.releaseSidecar?.();
     reloadTimer = cancel(reloadTimer);
@@ -2532,10 +2551,17 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     nodeKind,
   });
 
-  function menuItem(text, action) {
+  function menuItem(text, action, { icon = "", keepOpen = false } = {}) {
     const item = button("compass-menu-item", text);
     item.setAttribute("role", "menuitem");
-    item.addEventListener("click", () => {
+    if (icon) item.prepend(iconSpan(icon, "compass-menu-icon"));
+    item.addEventListener("click", (event) => {
+      if (keepOpen) {
+        event.preventDefault();
+        event.stopPropagation();
+        guard(action)(event);
+        return;
+      }
       hideFloating();
       guard(action)();
     });
@@ -2543,14 +2569,26 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     return item;
   }
 
+  function renderMenu(entries) {
+    for (const row of arrangeMenu(entries)) {
+      if (row.separator) {
+        const rule = el("div", "compass-menu-separator");
+        rule.setAttribute("role", "separator");
+        menu.append(rule);
+        continue;
+      }
+      menuItem(row.title, row.run, { icon: row.icon, keepOpen: row.keepOpen === true });
+    }
+  }
+
   function showEdgeMenu(uid, clientX, clientY) {
     hideFloating();
     const node = nodeByUid.get(uid);
     if (!node) return;
-    menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
-    for (const extra of features.collect("edgeMenu", uid, node)) {
-      if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
-    }
+    renderMenu([
+      { title: "Why is this here?", run: () => showDetails(uid, clientX, clientY) },
+      ...features.collect("edgeMenu", uid, node),
+    ]);
     placeFloating(menu, clientX, clientY);
     menu.querySelector("button")?.focus();
   }
@@ -2559,9 +2597,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     hideFloating();
     const node = nodeByUid.get(uid);
     if (node?.kind === "group") {
-      for (const extra of features.collect("nodeMenu", uid, node)) {
-        if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
-      }
+      renderMenu(features.collect("nodeMenu", uid, node));
       if (menu.childElementCount > 0) {
         placeFloating(menu, clientX, clientY);
         menu.querySelector("button")?.focus();
@@ -2570,36 +2606,42 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     }
     const isCenter = uid === hood?.center?.uid;
     const entity = isCenter ? hood?.center : node;
-    if (!isCenter) menuItem("Focus here", () => focusUid(uid));
-    if (canBoards) addShowOnBoard(uid);
+    const entries = [];
+    if (!isCenter) entries.push({ title: "Focus here", run: () => focusUid(uid) });
+    if (canBoards) entries.push(...showOnBoardEntries(uid));
     if (canBoards && node?.style === "card" && openBoardUid && typeof diagramApi()?.open === "function") {
-      menuItem("Open on board", () => {
-        const args = openArgs(openBoardUid, uid, false);
-        openBoard(args.boardUid, { card: args.card, sidebar: args.sidebar });
+      entries.push({
+        title: "Open on board",
+        run: () => {
+          const args = openArgs(openBoardUid, uid, false);
+          openBoard(args.boardUid, { card: args.card, sidebar: args.sidebar });
+        },
       });
     }
     if (canSidebar) {
-      menuItem("Open in sidebar", () => openSidebar(uid));
-      menuItem("Open in main window", () => openMain(uid));
+      entries.push({ title: "Open in sidebar", run: () => openSidebar(uid) });
+      entries.push({ title: "Open in main window", run: () => openMain(uid) });
     }
     const linkText = linkTextForNode(entity ?? { uid, kind: nodeKind(uid), title: titleOf(uid) });
     if (linkText) {
-      menuItem("Copy link", async () => {
-        const ok = await copyText(linkText);
-        setStatus(ok ? "Copied" : "Could not copy.");
+      entries.push({
+        title: "Copy link",
+        run: async () => {
+          const ok = await copyText(linkText);
+          setStatus(ok ? "Copied" : "Could not copy.");
+        },
       });
     }
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === uid);
-    if (canWrite && (nodeKind(uid) === "page" || isCenter)) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
+    if (canWrite && (nodeKind(uid) === "page" || isCenter)) {
+      entries.push({ title: pinned ? "Unpin" : "Pin", run: () => togglePin(uid) });
+    }
     if (canWrite && canRenameNode(entity, settings)) {
-      const renameOpener = button("compass-menu-item", "Rename…");
-      renameOpener.setAttribute("role", "menuitem");
-      renameOpener.addEventListener("click", (event) => {
-        event.preventDefault();
-        event.stopPropagation();
-        openRenameMenu(uid, entity.title || titleOf(uid), clientX, clientY);
+      entries.push({
+        title: "Rename…",
+        keepOpen: true,
+        run: () => openRenameMenu(uid, entity.title || titleOf(uid), clientX, clientY),
       });
-      menu.append(renameOpener);
     }
     const wanderFeature = features.get("wander");
     if (
@@ -2607,23 +2649,25 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       && entity?.style !== "board"
       && (entity?.kind === "page" || entity?.kind === "block")
     ) {
-      menuItem("Wander from here", () => {
-        if (!isCenter) focusUid(uid);
-        wanderFeature.start();
+      entries.push({
+        title: "Wander from here",
+        run: () => {
+          if (!isCenter) focusUid(uid);
+          wanderFeature.start();
+        },
       });
     }
-    if (canSidebar && canWrite && node && emptyNode(node)) menuItem("Start writing", () => openMain(uid));
-    if (node) menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
+    if (canSidebar && canWrite && node && emptyNode(node)) entries.push({ title: "Start writing", run: () => openMain(uid) });
+    if (node) entries.push({ title: "Why is this here?", run: () => showDetails(uid, clientX, clientY) });
     if (canWrite && node?.writable) {
       for (const side of ["north", "south", "west", "east"]) {
         if (side === node.zone) continue;
         const attribute = targetAttribute(node, side);
-        if (attribute) menuItem(`Move to ${SIDE_NAME[side]} (${attribute}::)`, () => moveNode(node, side));
+        if (attribute) entries.push({ title: `Move to ${SIDE_NAME[side]} (${attribute}::)`, run: () => moveNode(node, side) });
       }
     }
-    for (const extra of features.collect("nodeMenu", uid, node)) {
-      if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
-    }
+    entries.push(...features.collect("nodeMenu", uid, node));
+    renderMenu(entries);
     if (menu.childElementCount === 0) return;
     placeFloating(menu, clientX, clientY);
     menu.querySelector("button")?.focus();
@@ -2738,25 +2782,21 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     });
   }
 
-  function addShowOnBoard(uid) {
+  function showOnBoardEntries(uid) {
     const plan = showBoardPlan(boardsHolding(uid));
-    if (plan.mode === "open") {
-      menuItem("Show on board…", () => openShownBoard(plan.board));
-      return;
-    }
-    if (plan.mode !== "picker") return;
-    const opener = button("compass-menu-item", "Show on board…");
-    opener.setAttribute("role", "menuitem");
-    opener.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      menu.replaceChildren();
-      for (const board of plan.boards) {
-        const title = typeof board?.title === "string" && board.title ? board.title : "Untitled board";
-        menuItem(title, () => openShownBoard(board));
-      }
-    });
-    menu.append(opener);
+    if (plan.mode === "open") return [{ title: "Show on board…", run: () => openShownBoard(plan.board) }];
+    if (plan.mode !== "picker") return [];
+    return [{
+      title: "Show on board…",
+      keepOpen: true,
+      run: () => {
+        menu.replaceChildren();
+        for (const board of plan.boards) {
+          const title = typeof board?.title === "string" && board.title ? board.title : "Untitled board";
+          menuItem(title, () => openShownBoard(board));
+        }
+      },
+    }];
   }
 
   function showDetails(uid, clientX, clientY) {
@@ -3152,8 +3192,10 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     event.preventDefault();
     if (element.classList.contains("compass-row")) {
       hideFloating();
-      menuItem("Focus here", () => focusUid(element.dataset.uid));
-      if (canSidebar) menuItem("Open in sidebar", () => openSidebar(element.dataset.uid, "block"));
+      renderMenu([
+        { title: "Focus here", run: () => focusUid(element.dataset.uid) },
+        ...(canSidebar ? [{ title: "Open in sidebar", run: () => openSidebar(element.dataset.uid, "block") }] : []),
+      ]);
       placeFloating(menu, event.clientX, event.clientY);
       return;
     }
@@ -3344,11 +3386,18 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       if (pointer?.dragging) {
         pointer = null;
         endDrag();
-      } else if (addOpen) {
-        addFeature.onEscape?.(event);
-      } else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
-      else if (features.any("onEscape", event)) { /* consumed */ }
-      else if (!standalone) close();
+      } else {
+        const floating = {
+          id: "menu",
+          layer: "popover",
+          close: () => {
+            if (menu.hidden && details.hidden && results.hidden) return false;
+            hideFloating();
+            return true;
+          },
+        };
+        if (!features.escape(event, [floating]) && !standalone) close();
+      }
       event.preventDefault();
       return;
     }
@@ -3637,8 +3686,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     syncFrameObservers();
     stageObserver.observe(stage);
   }
-  lifecycle.event(document, "keydown", onKey);
-  lifecycle.event(document, "keyup", onKeyUp);
+  lifecycle.add(detachKeyListeners);
   lifecycle.event(globalThis, "roam-plexus:ready", onPlexusReady);
   lifecycle.event(globalThis, "roam-plexus:unload", onPlexusUnload);
   subscribePlexus();

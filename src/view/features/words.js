@@ -1767,6 +1767,10 @@ export function createWords(ctx) {
     }
   }
 
+  function escapeLayer() {
+    return iconPopOpen || setTypeOpen || assignOpen || addOpen ? "popover" : "panel";
+  }
+
   function onEscape() {
     if (iconPopOpen) {
       closeIconPopover({ restoreFocus: true });
@@ -1824,6 +1828,7 @@ export function createWords(ctx) {
     evidenceActions,
     onSettings,
     onEscape,
+    escapeLayer,
     onKey,
     onClose,
     onNavigate,

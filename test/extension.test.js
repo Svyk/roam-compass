@@ -683,7 +683,14 @@ test("open hides Find a page and Show on board uses the shipped plan", async () 
     assert.equal(compass.apiVersion, 2);
     assert.equal(compass.version, "eco-6");
     assert.equal(compass.isOpen(), false);
+    const keyListeners = () => ["keydown", "keyup"].map((type) => (
+      (doc._listeners?.get(type)?.length ?? 0) + (globalThis._listeners?.get(type)?.length ?? 0)
+    ));
+    // Baseline: the command-palette chord detector that has been there since 0.5.0 (capture phase, Cmd/Ctrl+P only).
+    const idle = keyListeners();
+    assert.deepEqual(idle, [1, 1], "closed Compass holds only the command-palette chord detector");
     compass.focus("page-1");
+    assert.deepEqual(keyListeners(), idle.map((n) => n + 1), "the overlay adds one keydown and one keyup listener when it opens");
     const results = doc.querySelector(".compass-results");
     const searchInput = doc.querySelector(".compass-search");
     assert.equal(results.hidden, true);
@@ -759,6 +766,21 @@ test("open hides Find a page and Show on board uses the shipped plan", async () 
       preventDefault() {},
       stopPropagation() {},
     });
+    for (let press = 0; press < 8 && compass.isOpen(); press += 1) {
+      doc.dispatchEvent({
+        type: "keydown",
+        key: "Escape",
+        target: doc.body,
+        metaKey: false,
+        ctrlKey: false,
+        altKey: false,
+        shiftKey: false,
+        preventDefault() {},
+        stopPropagation() {},
+      });
+    }
+    assert.equal(compass.isOpen(), false, "Escape presses peel the layers and then close the overlay");
+    assert.deepEqual(keyListeners(), idle, "closing Compass removes the overlay's key listeners again");
     assert.deepEqual(api.commands.map((command) => command.label), [
       "Compass: Open",
       "Compass: Focus page",

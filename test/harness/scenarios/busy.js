@@ -168,6 +168,28 @@ export const SCENARIOS = {
     h.assert(Boolean(westInput), "clicking stack header opens per-side filter input");
     h.type(westInput, "beacon");
     await h.wait(40);
+    // The filter field owns the keyboard: no Compass shortcut runs and every key reaches the field.
+    westInput.focus();
+    const currentBeforeKeys = h.harness.overlay.ctx.state.current;
+    for (const spec of [
+      { key: "c", code: "KeyC", altKey: true },
+      { key: "b", code: "KeyB", altKey: true },
+      { key: "h", code: "KeyH", altKey: true },
+      { key: "p", code: "KeyP", altKey: true },
+      { key: "ArrowLeft", altKey: true },
+      { key: "ArrowDown" },
+      { key: "PageDown" },
+      { key: "Backspace" },
+      { key: " " },
+      { key: "/" },
+    ]) {
+      const ev = new KeyboardEvent("keydown", { bubbles: true, cancelable: true, composed: true, ...spec });
+      westInput.dispatchEvent(ev);
+      h.equal(ev.defaultPrevented, false, `${spec.altKey ? "Alt+" : ""}${spec.key} in the stack filter reaches the field`);
+      h.assert(h.focused() === westInput, `${spec.key} in the stack filter keeps focus in the field`);
+      h.assert(h.qa(".compass-calendar-pop:not([hidden]), .compass-pins-picker:not([hidden]), .compass-trail-panel:not([hidden])").length === 0, `${spec.key} in the stack filter opens no panel`);
+    }
+    h.equal(h.harness.overlay.ctx.state.current, currentBeforeKeys, "keys in the stack filter never navigate");
     h.equal(h.qa('.compass-stack[data-side="west"] .compass-node').length, 1, "per-side filter narrows west stack to 1 match");
     h.assert(
       h.text('.compass-stack[data-side="west"] .compass-node .compass-node-title') === "Friend Beacon 043",
