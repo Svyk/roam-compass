@@ -489,6 +489,9 @@ export function createBoards(ctx) {
     if (node?.style === "board") {
       return savedViews(diagramApi(), uid).map((view) => ({
         title: view.title,
+        group: "open",
+        icon: "grid-view",
+        order: 8,
         run: () => ctx.openBoard?.(uid, { view: view.uid }),
       }));
     }

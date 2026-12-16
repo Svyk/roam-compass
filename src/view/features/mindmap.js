@@ -260,7 +260,8 @@ export function createMindMap(ctx) {
     const typeLabel = typeof ctx.centerTypeName === "function"
       ? ctx.centerTypeName(center, info)
       : (info.type || (center.kind === "block" ? "Block" : "Page"));
-    const hasPeek = Boolean(ctx.features?.get?.("peek"));
+    const peekFeature = ctx.features?.get?.("peek");
+    const hasPeek = Boolean(peekFeature) && (typeof peekFeature.canPeek !== "function" || peekFeature.canPeek(center));
     const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${isDuplicate ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;

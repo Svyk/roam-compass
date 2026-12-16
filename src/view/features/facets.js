@@ -1905,7 +1905,8 @@ export function createFacets(ctx) {
     if (typeof ctx.iconButton === "function") {
       const actions = ctx.el("div", "compass-center-actions");
       const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
-      peekBtn.hidden = !ctx.features?.get?.("peek");
+      const peekFeature = ctx.features?.get?.("peek");
+      peekBtn.hidden = !peekFeature || (typeof peekFeature.canPeek === "function" && !peekFeature.canPeek(hood.center));
       peekBtn.addEventListener("click", (event) => {
         event.preventDefault();
         event.stopPropagation();

@@ -316,6 +316,10 @@ export function createPeek(ctx) {
     return Boolean(cardEl && !cardEl.hidden);
   }
 
+  function canPeek(node) {
+    return isPeekableNode(node);
+  }
+
   function contains(target) {
     return isInsidePeek(target, cardEl);
   }
@@ -620,6 +624,7 @@ export function createPeek(ctx) {
 
   return {
     name: "peek",
+    canPeek,
     open,
     openBlock,
     close,

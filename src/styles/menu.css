@@ -1,0 +1,27 @@
+/* Node and edge menus: icon column, one rule between groups */
+.compass-root .compass-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  white-space: nowrap;
+}
+
+.compass-root .compass-menu-item .compass-menu-icon {
+  flex: none;
+  width: 14px;
+  font-size: 14px;
+  line-height: 1;
+  text-align: center;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-menu-item:hover .compass-menu-icon,
+.compass-root .compass-menu-item:focus-visible .compass-menu-icon {
+  color: inherit;
+}
+
+.compass-root .compass-menu-separator {
+  height: 1px;
+  margin: 4px 6px 6px;
+  background: var(--compass-faint);
+}

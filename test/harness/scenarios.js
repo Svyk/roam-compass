@@ -30,6 +30,7 @@ import * as typesModule from "./scenarios/types.js";
 import * as togetherModule from "./scenarios/together.js";
 import * as busyModule from "./scenarios/busy.js";
 import * as readsModule from "./scenarios/reads.js";
+import * as menusModule from "./scenarios/menus.js";
 
 const SCENARIO_SOURCES = [
   ["test/harness/scenarios/base.js", baseModule],
@@ -62,6 +63,7 @@ const SCENARIO_SOURCES = [
   ["test/harness/scenarios/together.js", togetherModule],
   ["test/harness/scenarios/busy.js", busyModule],
   ["test/harness/scenarios/reads.js", readsModule],
+  ["test/harness/scenarios/menus.js", menusModule],
 ];
 
 function extractScenarios(mod) {
