@@ -888,7 +888,7 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
 }
 
 export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {}) {
-  const counts = { pull: 0, pull_many: 0, q: 0 };
+  const counts = { pull: 0, pull_many: 0, q: 0, renderPage: 0, renderBlock: 0, unmountNode: 0 };
   let currentMainUid = graph.defaultCenterUid ?? "p-alpha";
   let currentFocusedBlock = null;
   let currentFocusedWindowId = "main-window";
@@ -1146,6 +1146,147 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       });
       notify();
     },
+    async update({ page }) {
+      const uid = page?.uid;
+      const clean = String(page?.title ?? "").trim();
+      if (typeof uid !== "string" || !uid || !clean) return;
+      const index = getIndex();
+      const target = index.pagesByUid.get(uid);
+      if (!target) throw new Error(`Unknown page uid: ${String(uid)}`);
+      const existing = index.pagesByTitle.get(clean);
+      if (existing && existing.uid !== uid) return;
+      const oldTitle = target.title;
+      if (oldTitle === clean) return;
+      target.title = clean;
+      target.editTime = Date.now();
+      const oldRef = `[[${oldTitle}]]`;
+      const newRef = `[[${clean}]]`;
+      const rewrite = (blocks) => {
+        for (const block of blocks ?? []) {
+          if (typeof block.string === "string" && block.string.includes(oldRef)) {
+            block.string = block.string.split(oldRef).join(newRef);
+          }
+          rewrite(block.children);
+        }
+      };
+      for (const item of graph.pages ?? []) rewrite(item.children);
+      notify();
+    },
+  };
+
+  function makeEditorDom(el, { kind, uid, title, zoomPageTitle, blocks, primaryBlock, flagName, flagValue }) {
+    const doc = el?.ownerDocument ?? globalThis.document;
+    if (!doc?.createElement) return;
+    if (typeof el.replaceChildren === "function") el.replaceChildren();
+    else el.innerHTML = "";
+
+    const wrapper = doc.createElement("div");
+    wrapper.className = kind === "block" ? "rm-block-main compass-fake-editor" : "rm-article-wrapper compass-fake-editor";
+    wrapper.tabIndex = -1;
+    wrapper.dataset.uid = uid;
+    wrapper.dataset.kind = kind;
+    if (flagName) wrapper.dataset[flagName] = String(Boolean(flagValue));
+
+    if (zoomPageTitle) {
+      const crumb = doc.createElement("div");
+      crumb.className = "rm-zoom-path";
+      crumb.textContent = zoomPageTitle;
+      wrapper.append(crumb);
+    }
+
+    const heading = doc.createElement("div");
+    heading.className = "rm-title-display";
+    heading.textContent = title;
+    wrapper.append(heading);
+
+    const initialText = primaryBlock?.string ?? "";
+    const textarea = doc.createElement("textarea");
+    textarea.className = "rm-block-input compass-fake-textarea";
+    textarea.value = initialText;
+    textarea.rows = 3;
+    textarea.setAttribute("aria-label", "Roam block editor");
+    textarea.addEventListener("input", () => {
+      if (primaryBlock) {
+        primaryBlock.string = textarea.value;
+        primaryBlock.editTime = Date.now();
+        ensureReferencedPages(graph, textarea.value);
+        invalidate();
+      }
+    });
+    textarea.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        textarea.blur?.();
+        wrapper.focus?.({ preventScroll: true });
+      }
+    });
+
+    const editable = doc.createElement("div");
+    editable.className = "rm-block__input compass-fake-editable";
+    editable.setAttribute("contenteditable", "true");
+    editable.textContent = blocks[1]?.string ?? initialText;
+    editable.addEventListener("keydown", (event) => {
+      if (event.key === "Escape") {
+        editable.blur?.();
+        wrapper.focus?.({ preventScroll: true });
+      }
+    });
+
+    wrapper.append(textarea, editable);
+
+    if (blocks.length) {
+      const list = doc.createElement("ul");
+      list.className = "compass-fake-outline";
+      for (const blk of blocks.slice(0, 8)) {
+        const li = doc.createElement("li");
+        li.textContent = blk.string ?? "";
+        list.append(li);
+      }
+      wrapper.append(list);
+    }
+
+    el.append(wrapper);
+  }
+
+  const componentsApi = {
+    async renderPage({ uid, el, "hide-mentions?": hideMentions } = {}) {
+      counts.renderPage += 1;
+      const index = getIndex();
+      const page = index.pagesByUid.get(uid);
+      const blocks = [...(page?.children ?? [])].sort(byOrder);
+      makeEditorDom(el, {
+        kind: "page",
+        uid: String(uid ?? ""),
+        title: page?.title ?? String(uid ?? ""),
+        zoomPageTitle: "",
+        blocks,
+        primaryBlock: blocks[0] ?? null,
+        flagName: "hideMentions",
+        flagValue: hideMentions,
+      });
+    },
+    async renderBlock({ uid, el, "zoom-path?": zoomPath } = {}) {
+      counts.renderBlock += 1;
+      const index = getIndex();
+      const hit = index.blocksByUid.get(uid);
+      const block = hit?.block ?? null;
+      const blocks = block ? [block, ...[...(block.children ?? [])].sort(byOrder)] : [];
+      makeEditorDom(el, {
+        kind: "block",
+        uid: String(uid ?? ""),
+        title: block?.string ?? String(uid ?? ""),
+        zoomPageTitle: zoomPath ? (hit?.page?.title ?? "") : "",
+        blocks,
+        primaryBlock: block,
+        flagName: "zoomPath",
+        flagValue: zoomPath,
+      });
+    },
+    async unmountNode({ el } = {}) {
+      counts.unmountNode += 1;
+      if (!el) return;
+      if (typeof el.replaceChildren === "function") el.replaceChildren();
+      else el.innerHTML = "";
+    },
   };
 
   const menuCommands = new Map();
@@ -1166,6 +1307,9 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       counts.pull = 0;
       counts.pull_many = 0;
       counts.q = 0;
+      counts.renderPage = 0;
+      counts.renderBlock = 0;
+      counts.unmountNode = 0;
     },
     graph: { name: "fixture-graph" },
     util: {
@@ -1213,6 +1357,7 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       },
       getLastFocusCall: () => lastFocusCall,
       blockContextMenu: menuApi,
+      components: componentsApi,
     },
     data: {
       pull,

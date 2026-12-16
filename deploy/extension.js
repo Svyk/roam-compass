@@ -5669,6 +5669,105 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
       return null;
     }
   }
+  function renamePage(uid, nextTitle) {
+    if (typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "missing" });
+    if (parseDayUid(uid)) return Promise.resolve({ ok: false, reason: "daily" });
+    const clean = typeof nextTitle === "string" ? nextTitle.trim() : "";
+    if (!clean) return Promise.resolve({ ok: false, reason: "empty" });
+    if (hasForbiddenToken(clean)) return Promise.resolve({ ok: false, reason: "forbidden" });
+    const task = () => withLock(`compass:${currentGraphName2()}:${uid}`, async () => {
+      try {
+        const api = currentApi()?.data;
+        if (typeof api?.pull !== "function") return { ok: false, reason: "unavailable" };
+        const current = pull(api, PAGE_META_PULL, uid);
+        if (!current || typeof current[":node/title"] !== "string") return { ok: false, reason: "missing" };
+        if (current[":node/title"] === clean) return { ok: true, unchanged: true, title: clean };
+        const existing = pageByTitle(api, clean);
+        if (existing && existing.uid !== uid) return { ok: false, reason: "exists" };
+        const update = api?.page?.update;
+        if (typeof update !== "function") return { ok: false, reason: "unavailable" };
+        await update({ page: { uid, title: clean } });
+        const after = pull(api, PAGE_META_PULL, uid);
+        const actual = typeof after?.[":node/title"] === "string" ? after[":node/title"] : null;
+        if (actual !== clean) return { ok: false, reason: "unverified", title: actual ?? current[":node/title"] };
+        return { ok: true, title: actual };
+      } catch (error) {
+        console.error("[compass] rename page", error);
+        return { ok: false, reason: "failed" };
+      }
+    });
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] rename page", error);
+      return { ok: false, reason: "failed" };
+    });
+    queue = run.then(() => void 0, () => void 0);
+    return run;
+  }
+  function canMount() {
+    const components = currentApi()?.ui?.components;
+    return typeof components?.renderPage === "function" && typeof components?.renderBlock === "function" && typeof components?.unmountNode === "function";
+  }
+  function mountPage(el2, uid) {
+    if (!canMount()) return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el2 || typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = currentApi().ui.components.renderPage({ uid, el: el2, "hide-mentions?": true });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] mount page", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          }
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] mount page", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
+  function mountBlock(el2, uid) {
+    if (!canMount()) return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el2 || typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = currentApi().ui.components.renderBlock({ uid, el: el2, "zoom-path?": true });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] mount block", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          }
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] mount block", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
+  function unmount(el2) {
+    const components = currentApi()?.ui?.components;
+    if (typeof components?.unmountNode !== "function") return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el2) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = components.unmountNode({ el: el2 });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] unmount", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          }
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] unmount", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
   function dailyPage(date) {
     let target = date instanceof Date ? date : new Date(date ?? Date.now());
     if (Number.isNaN(target.getTime())) target = /* @__PURE__ */ new Date();
@@ -5989,6 +6088,11 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     entity,
     pageByTitle: findPageByTitle,
     createPage,
+    renamePage,
+    canMount,
+    mountPage,
+    mountBlock,
+    unmount,
     dailyPage,
     pageAttributes,
     blockStrings,
@@ -7062,6 +7166,262 @@ function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {}) {
   return node.label || "";
 }
 
+// src/model/peek.js
+var PEEK_DEFAULT_WIDTH = 420;
+var PEEK_DEFAULT_HEIGHT = 480;
+var PEEK_MIN_WIDTH = 280;
+var PEEK_MIN_HEIGHT = 200;
+var PEEK_MARGIN = 12;
+var PEEK_GAP = 12;
+function clamp(value, low, high) {
+  if (high < low) return low;
+  return Math.max(low, Math.min(high, value));
+}
+function finite(value, fallback) {
+  return Number.isFinite(value) ? value : fallback;
+}
+function normalizeBounds(bounds) {
+  const width = Math.max(0, Math.floor(finite(bounds?.width, 0)));
+  const height = Math.max(0, Math.floor(finite(bounds?.height, 0)));
+  return { width, height };
+}
+function effectiveMargins(bounds, margin = PEEK_MARGIN) {
+  const safe2 = Math.max(0, Math.floor(finite(margin, PEEK_MARGIN)));
+  const mx = bounds.width > safe2 * 2 ? safe2 : 0;
+  const my = bounds.height > safe2 * 2 ? safe2 : 0;
+  return { mx, my };
+}
+function clampSize(size, bounds, margin = PEEK_MARGIN) {
+  const b = normalizeBounds(bounds);
+  const { mx, my } = effectiveMargins(b, margin);
+  const maxW = Math.max(0, b.width - mx * 2);
+  const maxH = Math.max(0, b.height - my * 2);
+  const minW = Math.min(PEEK_MIN_WIDTH, maxW);
+  const minH = Math.min(PEEK_MIN_HEIGHT, maxH);
+  const rawW = finite(size?.w ?? size?.width, PEEK_DEFAULT_WIDTH);
+  const rawH = finite(size?.h ?? size?.height, PEEK_DEFAULT_HEIGHT);
+  return {
+    w: clamp(Math.round(rawW), minW, maxW),
+    h: clamp(Math.round(rawH), minH, maxH)
+  };
+}
+function clampBounds(rect, bounds, margin = PEEK_MARGIN) {
+  const b = normalizeBounds(bounds);
+  const { mx, my } = effectiveMargins(b, margin);
+  const { w, h } = clampSize(rect, b, margin);
+  const maxX = Math.max(mx, b.width - mx - w);
+  const maxY = Math.max(my, b.height - my - h);
+  const rawX = finite(rect?.x ?? rect?.left, mx);
+  const rawY = finite(rect?.y ?? rect?.top, my);
+  return {
+    x: clamp(Math.round(rawX), mx, maxX),
+    y: clamp(Math.round(rawY), my, maxY),
+    w,
+    h
+  };
+}
+function clampDrag(rect, dx, dy, bounds, margin = PEEK_MARGIN) {
+  const b = normalizeBounds(bounds);
+  const { mx, my } = effectiveMargins(b, margin);
+  const { w, h } = clampSize(rect, b, margin);
+  const maxX = Math.max(mx, b.width - mx - w);
+  const maxY = Math.max(my, b.height - my - h);
+  const baseX = finite(rect?.x ?? rect?.left, mx);
+  const baseY = finite(rect?.y ?? rect?.top, my);
+  return {
+    x: clamp(Math.round(baseX + finite(dx, 0)), mx, maxX),
+    y: clamp(Math.round(baseY + finite(dy, 0)), my, maxY),
+    w,
+    h
+  };
+}
+function clampResize(rect, dw, dh, bounds, margin = PEEK_MARGIN) {
+  const b = normalizeBounds(bounds);
+  const { mx, my } = effectiveMargins(b, margin);
+  const base = clampBounds(rect, b, margin);
+  const maxW = Math.max(0, Math.min(b.width - mx * 2, b.width - mx - base.x));
+  const maxH = Math.max(0, Math.min(b.height - my * 2, b.height - my - base.y));
+  const minW = Math.min(PEEK_MIN_WIDTH, maxW);
+  const minH = Math.min(PEEK_MIN_HEIGHT, maxH);
+  const w = clamp(Math.round(base.w + finite(dw, 0)), minW, maxW);
+  const h = clamp(Math.round(base.h + finite(dh, 0)), minH, maxH);
+  return {
+    x: base.x,
+    y: base.y,
+    w,
+    h
+  };
+}
+function normalizeAnchor(anchor) {
+  if (!anchor || typeof anchor !== "object") return null;
+  const left = finite(anchor.left ?? anchor.x, NaN);
+  const top = finite(anchor.top ?? anchor.y, NaN);
+  if (!Number.isFinite(left) || !Number.isFinite(top)) return null;
+  const width = Math.max(0, finite(anchor.width ?? anchor.w, Number.isFinite(anchor.right) ? anchor.right - left : 0));
+  const height = Math.max(0, finite(anchor.height ?? anchor.h, Number.isFinite(anchor.bottom) ? anchor.bottom - top : 0));
+  const right = finite(anchor.right, left + width);
+  const bottom = finite(anchor.bottom, top + height);
+  return { left, top, right, bottom, width: right - left, height: bottom - top };
+}
+function placePeek({ anchor = null, size = null, bounds, gap = PEEK_GAP, margin = PEEK_MARGIN } = {}) {
+  const b = normalizeBounds(bounds);
+  const { mx, my } = effectiveMargins(b, margin);
+  const { w, h } = clampSize(size, b, margin);
+  const a = normalizeAnchor(anchor);
+  if (!a) {
+    const x = clamp(Math.round((b.width - w) / 2), mx, Math.max(mx, b.width - mx - w));
+    const y = clamp(Math.round((b.height - h) / 2), my, Math.max(my, b.height - my - h));
+    return { x, y, w, h, side: "center" };
+  }
+  const safeGap = Math.max(0, Math.floor(finite(gap, PEEK_GAP)));
+  const roomRight = b.width - mx - (a.right + safeGap);
+  const roomLeft = a.left - safeGap - mx;
+  const roomBottom = b.height - my - (a.bottom + safeGap);
+  const roomTop = a.top - safeGap - my;
+  const centerY = clamp(
+    Math.round((a.top + a.bottom) / 2 - h / 2),
+    my,
+    Math.max(my, b.height - my - h)
+  );
+  const centerX = clamp(
+    Math.round((a.left + a.right) / 2 - w / 2),
+    mx,
+    Math.max(mx, b.width - mx - w)
+  );
+  if (Math.max(roomRight, roomLeft) >= w) {
+    if (roomRight >= roomLeft) {
+      return { x: Math.round(a.right + safeGap), y: centerY, w, h, side: "right" };
+    }
+    return { x: Math.round(a.left - safeGap - w), y: centerY, w, h, side: "left" };
+  }
+  if (Math.max(roomBottom, roomTop) >= h) {
+    if (roomBottom >= roomTop) {
+      return { x: centerX, y: Math.round(a.bottom + safeGap), w, h, side: "bottom" };
+    }
+    return { x: centerX, y: Math.round(a.top - safeGap - h), w, h, side: "top" };
+  }
+  const candidates = [];
+  if (roomRight > 0) {
+    const cw = Math.min(w, Math.floor(roomRight));
+    candidates.push({
+      side: "right",
+      x: Math.round(a.right + safeGap),
+      y: centerY,
+      w: cw,
+      h,
+      meetsMin: cw >= PEEK_MIN_WIDTH && h >= PEEK_MIN_HEIGHT,
+      area: cw * h
+    });
+  }
+  if (roomLeft > 0) {
+    const cw = Math.min(w, Math.floor(roomLeft));
+    candidates.push({
+      side: "left",
+      x: Math.round(a.left - safeGap - cw),
+      y: centerY,
+      w: cw,
+      h,
+      meetsMin: cw >= PEEK_MIN_WIDTH && h >= PEEK_MIN_HEIGHT,
+      area: cw * h
+    });
+  }
+  if (roomBottom > 0) {
+    const ch = Math.min(h, Math.floor(roomBottom));
+    candidates.push({
+      side: "bottom",
+      x: centerX,
+      y: Math.round(a.bottom + safeGap),
+      w,
+      h: ch,
+      meetsMin: w >= PEEK_MIN_WIDTH && ch >= PEEK_MIN_HEIGHT,
+      area: w * ch
+    });
+  }
+  if (roomTop > 0) {
+    const ch = Math.min(h, Math.floor(roomTop));
+    candidates.push({
+      side: "top",
+      x: centerX,
+      y: Math.round(a.top - safeGap - ch),
+      w,
+      h: ch,
+      meetsMin: w >= PEEK_MIN_WIDTH && ch >= PEEK_MIN_HEIGHT,
+      area: w * ch
+    });
+  }
+  if (candidates.length > 0) {
+    candidates.sort((c1, c2) => Number(c2.meetsMin) - Number(c1.meetsMin) || c2.area - c1.area);
+    const best = candidates[0];
+    return { x: best.x, y: best.y, w: best.w, h: best.h, side: best.side };
+  }
+  return { ...clampBounds({ x: mx, y: my, w, h }, b, margin), side: "center" };
+}
+function isEditorElement(node, stopAt = null) {
+  let cur = node ?? null;
+  while (cur && cur !== stopAt) {
+    const tag = typeof cur.tagName === "string" ? cur.tagName.toUpperCase() : typeof cur.tag === "string" ? cur.tag.toUpperCase() : "";
+    if (tag === "TEXTAREA" || tag === "INPUT" || tag === "SELECT") return true;
+    if (cur.isContentEditable === true) return true;
+    const ce = typeof cur.getAttribute === "function" ? cur.getAttribute("contenteditable") : cur.attrs?.contenteditable ?? cur.contentEditable;
+    if (ce === "" || ce === "true" || ce === "plaintext-only") return true;
+    cur = cur.parentElement ?? cur.parentNode ?? null;
+  }
+  return false;
+}
+function isInsidePeek(target, peekEl) {
+  if (!peekEl || peekEl.hidden || !target) return false;
+  if (typeof peekEl.contains === "function") {
+    if (peekEl.contains(target)) return true;
+    const parent = target.parentElement ?? target.parentNode ?? null;
+    if (parent && peekEl.contains(parent)) return true;
+  }
+  return false;
+}
+function peekKeyDisposition({ event, peekEl, activeElement = null } = {}) {
+  const target = event?.target ?? null;
+  if (!isInsidePeek(target, peekEl)) return "outside";
+  if (event?.key !== "Escape") return "pass";
+  if (event?.defaultPrevented === true) return "pass";
+  if (isEditorElement(target, peekEl)) return "pass";
+  if (activeElement && isInsidePeek(activeElement, peekEl) && isEditorElement(activeElement, peekEl)) {
+    return "pass";
+  }
+  return "close-peek";
+}
+function isPeekableNode(node) {
+  if (!node || typeof node !== "object") return false;
+  if (typeof node.uid !== "string" || !node.uid) return false;
+  if (node.kind === "group") return false;
+  if (node.kind && node.kind !== "page" && node.kind !== "block") return false;
+  if (node.style === "board") return false;
+  if (node.plexus === "drawing" || node.plexus === "region") return false;
+  if (node.group === "drawing" || node.group === "region" || node.group === "board") return false;
+  if (isDrawingLike(node)) return false;
+  return true;
+}
+function linkTextForNode(node) {
+  if (!node || typeof node !== "object") return "";
+  const uid = typeof node.uid === "string" ? node.uid.trim() : "";
+  if (!uid) return "";
+  if (node.kind === "block") return `((${uid}))`;
+  const title = typeof node.title === "string" ? node.title.trim() : "";
+  return title ? `[[${title}]]` : "";
+}
+var RENAME_MESSAGES = Object.freeze({
+  empty: "Enter a page title.",
+  exists: "A page with that name exists",
+  daily: "Daily pages cannot be renamed.",
+  unverified: "The page title did not change.",
+  missing: "That page could not be found.",
+  unavailable: "Roam page rename is not available.",
+  locked: "Another Roam tab is editing this page.",
+  forbidden: "That title is not allowed.",
+  failed: "Could not rename the page."
+});
+function renameReasonMessage(reason) {
+  return RENAME_MESSAGES[reason] ?? RENAME_MESSAGES.failed;
+}
+
 // src/settings.js
 var SETTING_IDS = Object.freeze({
   north: "compass-north",
@@ -7419,6 +7779,120 @@ function createSettingsPanel({ extensionAPI, onChange } = {}) {
   };
 }
 
+// src/view/clipboard.js
+function copyWithTextarea(value) {
+  const doc = globalThis.document;
+  if (!doc?.body || typeof doc.createElement !== "function" || typeof doc.execCommand !== "function") {
+    return false;
+  }
+  let area = null;
+  try {
+    area = doc.createElement("textarea");
+    area.value = value;
+    area.setAttribute?.("readonly", "");
+    if (area.style) {
+      area.style.position = "fixed";
+      area.style.top = "-9999px";
+      area.style.left = "-9999px";
+      area.style.opacity = "0";
+    }
+    doc.body.append(area);
+    area.focus?.();
+    area.select?.();
+    return doc.execCommand("copy") === true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      area?.remove?.();
+    } catch {
+    }
+  }
+}
+var CLIPBOARD_TIMEOUT_MS = 1500;
+function withTimeLimit(promise, timeoutMs = CLIPBOARD_TIMEOUT_MS) {
+  return new Promise((resolve) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      resolve(false);
+    }, timeoutMs);
+    timer?.unref?.();
+    Promise.resolve(promise).then(
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(true);
+      },
+      () => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(false);
+      }
+    );
+  });
+}
+async function copyText(text) {
+  const value = String(text ?? "");
+  const clipboard = globalThis.navigator?.clipboard;
+  if (typeof clipboard?.writeText === "function") {
+    try {
+      if (await withTimeLimit(clipboard.writeText(value))) {
+        return true;
+      }
+    } catch {
+    }
+  }
+  return copyWithTextarea(value);
+}
+async function copyBlob(blob) {
+  if (!blob) return false;
+  const clipboard = globalThis.navigator?.clipboard;
+  const Item = globalThis.ClipboardItem;
+  if (typeof clipboard?.write !== "function" || typeof Item !== "function") return false;
+  try {
+    return await withTimeLimit(clipboard.write([new Item({ [blob.type]: blob })]));
+  } catch {
+    return false;
+  }
+}
+function saveBlob(blob, filename) {
+  if (!blob) return false;
+  const doc = globalThis.document;
+  const urlApi = globalThis.URL;
+  if (!doc?.body || typeof doc.createElement !== "function" || typeof urlApi?.createObjectURL !== "function") {
+    return false;
+  }
+  let url = null;
+  let link = null;
+  try {
+    url = urlApi.createObjectURL(blob);
+    link = doc.createElement("a");
+    link.href = url;
+    link.download = String(filename ?? "download");
+    if (link.style) link.style.display = "none";
+    doc.body.append(link);
+    link.click();
+    return true;
+  } catch {
+    return false;
+  } finally {
+    try {
+      link?.remove?.();
+    } catch {
+    }
+    if (url != null) {
+      try {
+        urlApi.revokeObjectURL?.(url);
+      } catch {
+      }
+    }
+  }
+}
+
 // src/view/features.js
 var SKIPPED = /* @__PURE__ */ Symbol("skipped");
 function createFeatures() {
@@ -7452,6 +7926,11 @@ function createFeatures() {
       for (const feature of items) call(feature, hook, args);
     },
     any(hook, ...args) {
+      if (hook === "onKey" && args[0]) {
+        const peek = items.find((feature) => feature.name === "peek");
+        const disposition = peek?.guardKey?.(args[0]);
+        if (disposition && disposition !== "outside") return false;
+      }
       for (const feature of items) {
         if (call(feature, hook, args) === true) return true;
       }
@@ -9032,120 +9511,6 @@ function createTrail({ cap = DEFAULT_CAP, clock, now } = {}) {
       return updated;
     }
   };
-}
-
-// src/view/clipboard.js
-function copyWithTextarea(value) {
-  const doc = globalThis.document;
-  if (!doc?.body || typeof doc.createElement !== "function" || typeof doc.execCommand !== "function") {
-    return false;
-  }
-  let area = null;
-  try {
-    area = doc.createElement("textarea");
-    area.value = value;
-    area.setAttribute?.("readonly", "");
-    if (area.style) {
-      area.style.position = "fixed";
-      area.style.top = "-9999px";
-      area.style.left = "-9999px";
-      area.style.opacity = "0";
-    }
-    doc.body.append(area);
-    area.focus?.();
-    area.select?.();
-    return doc.execCommand("copy") === true;
-  } catch {
-    return false;
-  } finally {
-    try {
-      area?.remove?.();
-    } catch {
-    }
-  }
-}
-var CLIPBOARD_TIMEOUT_MS = 1500;
-function withTimeLimit(promise, timeoutMs = CLIPBOARD_TIMEOUT_MS) {
-  return new Promise((resolve) => {
-    let settled = false;
-    const timer = setTimeout(() => {
-      if (settled) return;
-      settled = true;
-      resolve(false);
-    }, timeoutMs);
-    timer?.unref?.();
-    Promise.resolve(promise).then(
-      () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(true);
-      },
-      () => {
-        if (settled) return;
-        settled = true;
-        clearTimeout(timer);
-        resolve(false);
-      }
-    );
-  });
-}
-async function copyText(text) {
-  const value = String(text ?? "");
-  const clipboard = globalThis.navigator?.clipboard;
-  if (typeof clipboard?.writeText === "function") {
-    try {
-      if (await withTimeLimit(clipboard.writeText(value))) {
-        return true;
-      }
-    } catch {
-    }
-  }
-  return copyWithTextarea(value);
-}
-async function copyBlob(blob) {
-  if (!blob) return false;
-  const clipboard = globalThis.navigator?.clipboard;
-  const Item = globalThis.ClipboardItem;
-  if (typeof clipboard?.write !== "function" || typeof Item !== "function") return false;
-  try {
-    return await withTimeLimit(clipboard.write([new Item({ [blob.type]: blob })]));
-  } catch {
-    return false;
-  }
-}
-function saveBlob(blob, filename) {
-  if (!blob) return false;
-  const doc = globalThis.document;
-  const urlApi = globalThis.URL;
-  if (!doc?.body || typeof doc.createElement !== "function" || typeof urlApi?.createObjectURL !== "function") {
-    return false;
-  }
-  let url = null;
-  let link = null;
-  try {
-    url = urlApi.createObjectURL(blob);
-    link = doc.createElement("a");
-    link.href = url;
-    link.download = String(filename ?? "download");
-    if (link.style) link.style.display = "none";
-    doc.body.append(link);
-    link.click();
-    return true;
-  } catch {
-    return false;
-  } finally {
-    try {
-      link?.remove?.();
-    } catch {
-    }
-    if (url != null) {
-      try {
-        urlApi.revokeObjectURL?.(url);
-      } catch {
-      }
-    }
-  }
 }
 
 // src/view/features/trail.js
@@ -10743,7 +11108,7 @@ var MORE_SIZE = Object.freeze({ w: 104, h: 26 });
 var PARENT_COLUMNS = 3;
 var BALANCED_PEER_CAP = 4;
 var COL_GAP2 = 14;
-function clamp(value, low, high) {
+function clamp2(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 function cleanNodes(list) {
@@ -11126,7 +11491,7 @@ function layoutTree(tree, options = {}) {
             links.push({
               fromKey: rootKey,
               toKey: item.key,
-              from: { x: clamp(item.x, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
+              from: { x: clamp2(item.x, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
               to: { x: item.x, y: item.y + item.h / 2 },
               side: "north"
             });
@@ -11163,7 +11528,7 @@ function layoutTree(tree, options = {}) {
           toKey: item.key,
           from: {
             x: sign * (rootSize.w / 2),
-            y: clamp(item.y, -rootSize.h / 2 + 12, rootSize.h / 2 - 12)
+            y: clamp2(item.y, -rootSize.h / 2 + 12, rootSize.h / 2 - 12)
           },
           to: {
             x: item.x - sign * (item.w / 2),
@@ -11208,11 +11573,11 @@ function layoutTree(tree, options = {}) {
         side: "north"
       };
       items.push(item);
-      const toX = clamp(item.x * 0.72, item.x - item.w / 2 + 24, item.x + item.w / 2 - 24);
+      const toX = clamp2(item.x * 0.72, item.x - item.w / 2 + 24, item.x + item.w / 2 - 24);
       links.push({
         fromKey: rootKey,
         toKey: item.key,
-        from: { x: clamp(toX, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
+        from: { x: clamp2(toX, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
         to: { x: toX, y: item.y + item.h / 2 },
         side: "north"
       });
@@ -15790,7 +16155,8 @@ var SHORTCUTS = Object.freeze([
   Object.freeze({ keys: "Letters, digits, Space", action: "Type to select a visible node", group: "Move and select" }),
   Object.freeze({ keys: "Tab / Shift+Tab", action: "Next or previous match while selecting", group: "Move and select" }),
   Object.freeze({ keys: "Escape", action: "Clear phrase, exit Zen or close Compass", group: "Move and select" }),
-  Object.freeze({ keys: "Enter / Space", action: "Center the selected node", group: "Actions" }),
+  Object.freeze({ keys: "Enter", action: "Center the selected node", group: "Actions" }),
+  Object.freeze({ keys: "Space", action: "Peek at the selected node", group: "Actions" }),
   Object.freeze({ keys: "Shift+Enter", action: "Open the selected node in the sidebar", group: "Actions" }),
   Object.freeze({ keys: "Ctrl/Cmd+Enter", action: "Open the selected node in the main window", group: "Actions" }),
   Object.freeze({ keys: "Backspace / Shift+Backspace", action: "Back or forward in history", group: "Actions" }),
@@ -17529,7 +17895,7 @@ function breadcrumbs(entries, options = {}) {
 }
 
 // src/model/paint.js
-function clamp2(value, low, high) {
+function clamp3(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 function fmt(value) {
@@ -17859,7 +18225,7 @@ function paintPlan({
       const py = fmtNum((ry - originY) * s);
       const pw = fmtNum(rw * s);
       const ph = fmtNum(rh * s);
-      const opacity = Number.isFinite(region.opacity) ? clamp2(region.opacity, 0, 1) : 1;
+      const opacity = Number.isFinite(region.opacity) ? clamp3(region.opacity, 0, 1) : 1;
       const radius = Math.max(0, Math.min(pw / 2, ph / 2, fmtNum((Number(region.radius) || 0) * s)));
       ops.push({
         op: "rect",
@@ -17904,7 +18270,7 @@ function paintPlan({
       const parsed = transformPath(path.d, originX, originY, s);
       if (!parsed) continue;
       if (pathOutside(parsed, scopeMinX, scopeMinY, scopeMaxX, scopeMaxY)) continue;
-      const opacity = Number.isFinite(path.opacity) ? clamp2(path.opacity, 0, 1) : 1;
+      const opacity = Number.isFinite(path.opacity) ? clamp3(path.opacity, 0, 1) : 1;
       if (opacity <= 0) continue;
       ops.push({
         op: "path",
@@ -17926,7 +18292,7 @@ function paintPlan({
       const bh = Number(box.h);
       if (!Number.isFinite(bx) || !Number.isFinite(by) || !Number.isFinite(bw) || !Number.isFinite(bh)) continue;
       if (rectOutside(bx, by, bw, bh, scopeMinX, scopeMinY, scopeMaxX, scopeMaxY)) continue;
-      const opacity = Number.isFinite(box.opacity) ? clamp2(box.opacity, 0, 1) : 1;
+      const opacity = Number.isFinite(box.opacity) ? clamp3(box.opacity, 0, 1) : 1;
       if (opacity <= 0) continue;
       const px = fmtNum((bx - originX) * s);
       const py = fmtNum((by - originY) * s);
@@ -17981,7 +18347,7 @@ function paintPlan({
       const text = typeof label.text === "string" ? label.text.trim() : "";
       if (!text || !Number.isFinite(lx) || !Number.isFinite(ly)) continue;
       if (lx < scopeMinX || lx > scopeMaxX || ly < scopeMinY || ly > scopeMaxY) continue;
-      const opacity = Number.isFinite(label.opacity) ? clamp2(label.opacity, 0, 1) : 1;
+      const opacity = Number.isFinite(label.opacity) ? clamp3(label.opacity, 0, 1) : 1;
       if (opacity <= 0) continue;
       const halo = label.halo !== void 0 ? label.halo : transparent ? null : paper || null;
       ops.push({
@@ -19276,7 +19642,7 @@ var BASIC_LIMIT = 20;
 var ROW_BAND = 16;
 var COL_BAND = 36;
 var STRENGTH2 = Object.freeze({ typed: 3, structural: 2, link: 1, mention: 1, sibling: 0 });
-function finite(value, fallback) {
+function finite2(value, fallback) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 function cardText(node) {
@@ -19389,11 +19755,11 @@ function edgeFor(centerUid, node) {
 function boxFor(geometry, uid, isCenter) {
   if (isCenter) {
     const center = geometry?.center;
-    return { x: finite(center?.x, 0), y: finite(center?.y, 0) };
+    return { x: finite2(center?.x, 0), y: finite2(center?.y, 0) };
   }
   const items = Array.isArray(geometry?.items) ? geometry.items : [];
   const found = items.find((item) => item?.uid === uid);
-  return { x: finite(found?.x, 0), y: finite(found?.y, 0) };
+  return { x: finite2(found?.x, 0), y: finite2(found?.y, 0) };
 }
 function zoneOf(node) {
   if (node?.zone === "north" || node?.zone === "south" || node?.zone === "west" || node?.zone === "east" || node?.zone === "siblings") {
@@ -19555,12 +19921,12 @@ function sendPlan(input = {}) {
   return { width, height, cards, edges, omitted, sectionTitle };
 }
 function cardsAt(cards, origin) {
-  const x0 = finite(origin?.x, 0);
-  const y0 = finite(origin?.y, 0);
+  const x0 = finite2(origin?.x, 0);
+  const y0 = finite2(origin?.y, 0);
   return (Array.isArray(cards) ? cards : []).map((card) => ({
     text: card.text,
-    x: x0 + finite(card?.x, 0),
-    y: y0 + finite(card?.y, 0)
+    x: x0 + finite2(card?.x, 0),
+    y: y0 + finite2(card?.y, 0)
   }));
 }
 function edgesForAdded(plan, added) {
@@ -21938,6 +22304,539 @@ function createWords(ctx) {
   };
 }
 
+// src/view/features/peek.js
+var REFRESH_DELAY_MS = 600;
+function escapeSelector4(value) {
+  if (typeof globalThis.CSS?.escape === "function") return globalThis.CSS.escape(value);
+  return String(value).replace(/["\\]/g, "\\$&");
+}
+function createPeek(ctx) {
+  if (!ctx) return { name: "peek" };
+  if (ctx.host?.canMount?.() !== true) return null;
+  if (!ctx.dom?.root || typeof ctx.el !== "function") return { name: "peek" };
+  let cardEl = null;
+  let headerEl = null;
+  let iconHostEl = null;
+  let titleEl = null;
+  let pinBtn = null;
+  let centerBtn = null;
+  let sidebarBtn = null;
+  let closeBtn = null;
+  let bodyEl = null;
+  let resizeEl = null;
+  let currentNode = null;
+  let mountedBody = null;
+  let pinned = false;
+  let rect = null;
+  let savedSize = null;
+  let savedPos = null;
+  let returnFocusEl = null;
+  let refreshTimer = null;
+  let interaction = null;
+  let hoveredNodeEl = null;
+  let focusedNodeEl = null;
+  let hoverPeekBtn = null;
+  let focusPeekBtn = null;
+  function overlayBounds() {
+    const r = ctx.dom.root.getBoundingClientRect?.();
+    const width = Number.isFinite(r?.width) && r.width > 0 ? r.width : 800;
+    const height = Number.isFinite(r?.height) && r.height > 0 ? r.height : 600;
+    return {
+      left: Number.isFinite(r?.left) ? r.left : 0,
+      top: Number.isFinite(r?.top) ? r.top : 0,
+      width,
+      height
+    };
+  }
+  function findNodeByUid(uid) {
+    if (!uid) return null;
+    const hood = ctx.state?.hood;
+    if (hood?.center?.uid === uid) return hood.center;
+    for (const node of hood?.nodes ?? []) {
+      if (node?.uid === uid) return node;
+    }
+    for (const node of ctx.state?.geometry?.nodes ?? []) {
+      if (node?.uid === uid) return node;
+    }
+    return null;
+  }
+  function findNodeElement(uid) {
+    if (!uid) return null;
+    const mapped = ctx.state?.nodeEls?.get?.(uid);
+    if (mapped?.isConnected) return mapped;
+    const world = ctx.dom?.world;
+    if (!world?.querySelector) return null;
+    if (uid === ctx.state?.hood?.center?.uid) {
+      const centerEl = world.querySelector(".compass-node-center");
+      if (centerEl) return centerEl;
+    }
+    return world.querySelector(`.compass-node[data-uid="${escapeSelector4(uid)}"]`);
+  }
+  function resolveNodeFromElement(nodeEl, fallbackUid = "") {
+    const uid = nodeEl?.dataset?.uid || fallbackUid;
+    if (!uid) return null;
+    const known = findNodeByUid(uid);
+    if (known) return known;
+    const kind = nodeEl?.dataset?.kind || ctx.nodeKind?.(uid) || "page";
+    const style = nodeEl?.dataset?.style || "";
+    const title = nodeEl?.querySelector?.(".compass-node-title")?.textContent?.trim() || ctx.titleOf?.(uid) || uid;
+    return { uid, kind, style, title };
+  }
+  function resolveNode(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const uid = typeof raw.uid === "string" ? raw.uid.trim() : "";
+    if (!uid) return null;
+    const known = findNodeByUid(uid);
+    const kind = raw.kind === "block" ? "block" : raw.kind === "page" ? "page" : known?.kind === "block" ? "block" : ctx.nodeKind?.(uid) === "block" ? "block" : "page";
+    let title = typeof raw.title === "string" && raw.title.trim() ? raw.title.trim() : typeof known?.title === "string" && known.title.trim() ? known.title.trim() : "";
+    if (!title) {
+      const ent = ctx.host?.entity?.(uid);
+      if (ent?.title) title = ent.title;
+    }
+    if (!title) title = ctx.titleOf?.(uid) || uid;
+    return {
+      ...known ?? {},
+      ...raw,
+      uid,
+      kind,
+      title
+    };
+  }
+  function anchorRectFor(uid, anchorEl = null) {
+    const targetEl = anchorEl?.isConnected ? anchorEl : findNodeElement(uid);
+    if (!targetEl || typeof targetEl.getBoundingClientRect !== "function") return null;
+    const nr = targetEl.getBoundingClientRect();
+    if (!nr || nr.width <= 0 || nr.height <= 0) return null;
+    const ob = overlayBounds();
+    return {
+      left: nr.left - ob.left,
+      top: nr.top - ob.top,
+      right: nr.right - ob.left,
+      bottom: nr.bottom - ob.top,
+      width: nr.width,
+      height: nr.height
+    };
+  }
+  function applyRect(nextRect) {
+    if (!cardEl || !nextRect) return;
+    rect = { x: nextRect.x, y: nextRect.y, w: nextRect.w, h: nextRect.h };
+    cardEl.style.left = `${rect.x}px`;
+    cardEl.style.top = `${rect.y}px`;
+    cardEl.style.width = `${rect.w}px`;
+    cardEl.style.height = `${rect.h}px`;
+  }
+  function onBodyInput() {
+    refreshTimer = ctx.cancel(refreshTimer);
+    refreshTimer = ctx.later(() => {
+      refreshTimer = null;
+      if (cardEl && ctx.state?.isOpen) {
+        ctx.load?.();
+      }
+    }, REFRESH_DELAY_MS);
+  }
+  function endInteraction() {
+    if (!interaction) return;
+    const { onMove, onUp, mode } = interaction;
+    interaction = null;
+    globalThis.removeEventListener?.("pointermove", onMove);
+    globalThis.removeEventListener?.("pointerup", onUp);
+    globalThis.removeEventListener?.("pointercancel", onUp);
+    if (cardEl) {
+      cardEl.classList.remove(mode === "drag" ? "compass-peek-dragging" : "compass-peek-resizing");
+    }
+  }
+  function startInteraction(mode, startX, startY) {
+    if (!cardEl || !rect) return;
+    endInteraction();
+    const startRect = { ...rect };
+    cardEl.classList.add(mode === "drag" ? "compass-peek-dragging" : "compass-peek-resizing");
+    const onMove = (event) => {
+      if (!cardEl) {
+        endInteraction();
+        return;
+      }
+      const dx = event.clientX - startX;
+      const dy = event.clientY - startY;
+      const ob = overlayBounds();
+      const next = mode === "drag" ? clampDrag(startRect, dx, dy, ob) : clampResize(startRect, dx, dy, ob);
+      applyRect(next);
+      if (mode === "drag") {
+        savedPos = { x: next.x, y: next.y };
+      } else {
+        savedSize = { w: next.w, h: next.h };
+      }
+    };
+    const onUp = () => {
+      endInteraction();
+    };
+    interaction = { mode, onMove, onUp };
+    globalThis.addEventListener?.("pointermove", onMove);
+    globalThis.addEventListener?.("pointerup", onUp);
+    globalThis.addEventListener?.("pointercancel", onUp);
+  }
+  function updatePinButton() {
+    if (!pinBtn) return;
+    pinBtn.setAttribute("aria-pressed", pinned ? "true" : "false");
+    const label = pinned ? "Keep open (pinned)" : "Keep open";
+    pinBtn.title = label;
+    pinBtn.setAttribute("aria-label", "Keep open");
+  }
+  function updateHeader(node) {
+    if (!cardEl || !node) return;
+    cardEl.dataset.uid = node.uid;
+    cardEl.dataset.kind = node.kind;
+    const factMap = typeof ctx.facts === "function" ? ctx.facts([node]) : null;
+    const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(node, factMap) : { icon: node.kind === "block" ? "paragraph" : "document", hue: null };
+    if (iconHostEl) {
+      iconHostEl.replaceChildren();
+      if (typeof ctx.iconSpan === "function") {
+        const ic = ctx.iconSpan(info.icon, "compass-type-icon");
+        ctx.applyHue?.(ic, info.hue);
+        iconHostEl.append(ic);
+      }
+    }
+    if (titleEl) {
+      titleEl.textContent = node.title || node.uid;
+      titleEl.title = node.title || node.uid;
+    }
+    updatePinButton();
+  }
+  function buildCard() {
+    cardEl = ctx.el("div", "compass-peek compass-panel");
+    cardEl.setAttribute("role", "dialog");
+    cardEl.setAttribute("aria-label", "Peek");
+    cardEl.tabIndex = -1;
+    headerEl = ctx.el("div", "compass-peek-head");
+    iconHostEl = ctx.el("span", "compass-peek-icon-host");
+    titleEl = ctx.el("span", "compass-peek-title compass-panel-title");
+    const actions = ctx.el("div", "compass-peek-actions");
+    pinBtn = ctx.iconButton("compass-peek-btn compass-peek-pin", "pin", "Keep open");
+    centerBtn = ctx.iconButton("compass-peek-btn compass-peek-center", "compass", "Center this");
+    sidebarBtn = ctx.iconButton("compass-peek-btn compass-peek-sidebar", "column-layout", "Open in sidebar");
+    closeBtn = ctx.iconButton("compass-peek-btn compass-peek-close", "cross", "Close");
+    actions.append(pinBtn, centerBtn, sidebarBtn, closeBtn);
+    headerEl.append(iconHostEl, titleEl, actions);
+    bodyEl = ctx.el("div", "compass-peek-body");
+    resizeEl = ctx.el("div", "compass-peek-resize");
+    resizeEl.setAttribute("aria-hidden", "true");
+    resizeEl.title = "Resize";
+    cardEl.append(headerEl, bodyEl, resizeEl);
+    cardEl.addEventListener("wheel", (event) => {
+      event.stopPropagation();
+    }, { passive: true });
+    headerEl.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      if (event.target?.closest?.(".compass-peek-actions")) return;
+      event.preventDefault();
+      startInteraction("drag", event.clientX, event.clientY);
+    });
+    resizeEl.addEventListener("pointerdown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      event.stopPropagation();
+      startInteraction("resize", event.clientX, event.clientY);
+    });
+    pinBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      pinned = !pinned;
+      updatePinButton();
+    });
+    centerBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (currentNode?.uid) ctx.focusUid?.(currentNode.uid);
+    });
+    sidebarBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (currentNode?.uid) void ctx.openSidebar?.(currentNode.uid, currentNode.kind);
+    });
+    closeBtn.addEventListener("click", (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      void close({ restoreFocus: true });
+    });
+    bodyEl.addEventListener("input", onBodyInput);
+    ctx.dom.root.append(cardEl);
+  }
+  function isOpen() {
+    return Boolean(cardEl && !cardEl.hidden);
+  }
+  function contains(target) {
+    return isInsidePeek(target, cardEl);
+  }
+  function guardKey(event) {
+    return peekKeyDisposition({
+      event,
+      peekEl: cardEl,
+      activeElement: globalThis.document?.activeElement ?? null
+    });
+  }
+  function open(rawNode, options = {}) {
+    const resolved = resolveNode(rawNode);
+    if (!resolved || !isPeekableNode(resolved)) {
+      return Promise.resolve({ ok: false, reason: "invalid" });
+    }
+    const ob = overlayBounds();
+    const wasOpen = Boolean(cardEl);
+    if (!wasOpen) {
+      const active = globalThis.document?.activeElement ?? null;
+      returnFocusEl = active && ctx.dom.root.contains(active) ? active : ctx.dom.stage;
+      buildCard();
+      if (savedPos) {
+        applyRect(clampBounds({
+          x: savedPos.x,
+          y: savedPos.y,
+          w: savedSize?.w ?? PEEK_DEFAULT_WIDTH,
+          h: savedSize?.h ?? PEEK_DEFAULT_HEIGHT
+        }, ob));
+      } else {
+        const anchor = options.anchorRect ?? anchorRectFor(resolved.uid, options.anchorEl);
+        applyRect(placePeek({ anchor, size: savedSize, bounds: ob }));
+      }
+    } else if (rect) {
+      applyRect(clampBounds(rect, ob));
+    }
+    updateHeader(resolved);
+    if (mountedBody) {
+      const prevBody = mountedBody;
+      mountedBody = null;
+      void ctx.host.unmount(prevBody);
+    }
+    currentNode = resolved;
+    const targetBody = bodyEl;
+    mountedBody = targetBody;
+    const activeNow = globalThis.document?.activeElement ?? null;
+    if (!activeNow || !cardEl.contains(activeNow)) {
+      cardEl.focus?.({ preventScroll: true });
+    }
+    const mountWork = resolved.kind === "block" ? ctx.host.mountBlock(targetBody, resolved.uid) : ctx.host.mountPage(targetBody, resolved.uid);
+    return Promise.resolve(mountWork).then((result) => {
+      if (!result?.ok) {
+        if (mountedBody === targetBody) mountedBody = null;
+        if (bodyEl === targetBody) {
+          targetBody.replaceChildren(ctx.el("p", "compass-peek-error", "Could not load this editor."));
+        }
+      }
+      return result ?? { ok: false, reason: "failed" };
+    });
+  }
+  function openBlock(uid, options = {}) {
+    if (typeof uid !== "string" || !uid.trim()) {
+      return Promise.resolve({ ok: false, reason: "invalid" });
+    }
+    const cleanUid = uid.trim();
+    const ent = ctx.host?.entity?.(cleanUid);
+    const info = ctx.host?.blockInfo?.(cleanUid);
+    const title = ent?.title || info?.string || info?.pageTitle || cleanUid;
+    return open({ uid: cleanUid, kind: "block", title }, options);
+  }
+  function close({ restoreFocus = true } = {}) {
+    endInteraction();
+    refreshTimer = ctx.cancel(refreshTimer);
+    if (!cardEl) {
+      if (mountedBody) {
+        const orphan = mountedBody;
+        mountedBody = null;
+        return ctx.host.unmount(orphan);
+      }
+      return Promise.resolve({ ok: true });
+    }
+    const prevCard = cardEl;
+    const prevBody = bodyEl;
+    const prevMounted = mountedBody;
+    const focusTarget = returnFocusEl;
+    cardEl = null;
+    headerEl = null;
+    iconHostEl = null;
+    titleEl = null;
+    pinBtn = null;
+    centerBtn = null;
+    sidebarBtn = null;
+    closeBtn = null;
+    bodyEl = null;
+    resizeEl = null;
+    mountedBody = null;
+    currentNode = null;
+    returnFocusEl = null;
+    pinned = false;
+    prevBody?.removeEventListener?.("input", onBodyInput);
+    let unmountPromise = Promise.resolve({ ok: true });
+    if (prevMounted) {
+      unmountPromise = ctx.host.unmount(prevMounted);
+    }
+    prevCard.hidden = true;
+    const removeCard = () => {
+      prevCard.remove();
+    };
+    const done = Promise.resolve(unmountPromise).then(removeCard, removeCard);
+    if (restoreFocus && ctx.state?.isOpen) {
+      const target = focusTarget?.isConnected && ctx.dom.root.contains(focusTarget) ? focusTarget : ctx.dom.stage;
+      target?.focus?.({ preventScroll: true });
+    }
+    return done;
+  }
+  function reposition() {
+    if (!cardEl || !rect) return;
+    applyRect(clampBounds(rect, overlayBounds()));
+  }
+  function makeNodePeekButton() {
+    const btn = ctx.iconButton("compass-node-peek", "document-open", "Peek");
+    btn.tabIndex = -1;
+    return btn;
+  }
+  function isEligibleNodeElement(nodeEl) {
+    if (!nodeEl || !ctx.dom.world?.contains?.(nodeEl)) return false;
+    if (nodeEl.querySelector?.(".compass-center-peek")) return false;
+    const node = resolveNodeFromElement(nodeEl);
+    return Boolean(node && isPeekableNode(node));
+  }
+  function detachNodePeekButtons() {
+    hoverPeekBtn?.remove?.();
+    focusPeekBtn?.remove?.();
+    hoveredNodeEl = null;
+    focusedNodeEl = null;
+  }
+  function syncNodePeekButtons() {
+    if (hoveredNodeEl && !isEligibleNodeElement(hoveredNodeEl)) hoveredNodeEl = null;
+    if (focusedNodeEl && !isEligibleNodeElement(focusedNodeEl)) focusedNodeEl = null;
+    if (focusedNodeEl) {
+      if (!focusPeekBtn) focusPeekBtn = makeNodePeekButton();
+      focusPeekBtn.dataset.uid = focusedNodeEl.dataset.uid || "";
+      if (focusPeekBtn.parentElement !== focusedNodeEl) focusedNodeEl.append(focusPeekBtn);
+    } else {
+      focusPeekBtn?.remove?.();
+    }
+    if (hoveredNodeEl && hoveredNodeEl !== focusedNodeEl) {
+      if (!hoverPeekBtn) hoverPeekBtn = makeNodePeekButton();
+      hoverPeekBtn.dataset.uid = hoveredNodeEl.dataset.uid || "";
+      if (hoverPeekBtn.parentElement !== hoveredNodeEl) hoveredNodeEl.append(hoverPeekBtn);
+    } else {
+      hoverPeekBtn?.remove?.();
+    }
+  }
+  if (ctx.dom.world && ctx.lifecycle?.event) {
+    ctx.lifecycle.event(ctx.dom.world, "pointerover", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      if (nodeEl === hoveredNodeEl) return;
+      hoveredNodeEl = nodeEl && isEligibleNodeElement(nodeEl) ? nodeEl : null;
+      syncNodePeekButtons();
+    });
+    ctx.lifecycle.event(ctx.dom.world, "pointerout", (event) => {
+      if (!hoveredNodeEl) return;
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      if (next === hoveredNodeEl) return;
+      hoveredNodeEl = next && isEligibleNodeElement(next) ? next : null;
+      syncNodePeekButtons();
+    });
+    ctx.lifecycle.event(ctx.dom.world, "focusin", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      focusedNodeEl = nodeEl && isEligibleNodeElement(nodeEl) ? nodeEl : null;
+      syncNodePeekButtons();
+    });
+    ctx.lifecycle.event(ctx.dom.world, "focusout", (event) => {
+      if (!focusedNodeEl) return;
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      if (next === focusedNodeEl) return;
+      focusedNodeEl = next && isEligibleNodeElement(next) ? next : null;
+      syncNodePeekButtons();
+    });
+  }
+  ctx.lifecycle?.add?.(() => {
+    detachNodePeekButtons();
+    return close({ restoreFocus: false });
+  });
+  function onNavigate(info = {}) {
+    if (info?.changed && isOpen() && !pinned) {
+      void close({ restoreFocus: false });
+    }
+  }
+  function onClose() {
+    detachNodePeekButtons();
+    return close({ restoreFocus: false });
+  }
+  function onEscape(event) {
+    if (!isOpen()) return false;
+    if (event && guardKey(event) === "pass") return true;
+    void close({ restoreFocus: true });
+    return true;
+  }
+  function onKey(event) {
+    if (!event) return false;
+    if (guardKey(event) !== "outside") return false;
+    if (event.key === " " && !event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      const active = globalThis.document?.activeElement ?? event.target;
+      const nodeEl = active?.closest?.(".compass-node") ?? event.target?.closest?.(".compass-node");
+      if (nodeEl && ctx.dom.world?.contains?.(nodeEl)) {
+        const node = resolveNodeFromElement(nodeEl);
+        if (node && isPeekableNode(node)) {
+          void open(node, { anchorEl: nodeEl });
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+  function onStageClick(event) {
+    const btn = event?.target?.closest?.(".compass-node-peek");
+    if (!btn) return false;
+    event.preventDefault();
+    event.stopPropagation();
+    const nodeEl = btn.closest?.(".compass-node") ?? null;
+    const node = resolveNodeFromElement(nodeEl, btn.dataset.uid || "");
+    if (node && isPeekableNode(node)) {
+      void open(node, { anchorEl: nodeEl });
+    }
+    return true;
+  }
+  function onWheel(event) {
+    return contains(event?.target);
+  }
+  function afterRender() {
+    const active = globalThis.document?.activeElement ?? null;
+    const activeNode = active?.closest?.(".compass-node") ?? null;
+    focusedNodeEl = activeNode && isEligibleNodeElement(activeNode) ? activeNode : null;
+    if (hoveredNodeEl && !hoveredNodeEl.isConnected) hoveredNodeEl = null;
+    syncNodePeekButtons();
+  }
+  function nodeMenu(uid, node) {
+    const target = node ?? (uid === ctx.state?.hood?.center?.uid ? ctx.state.hood.center : null);
+    if (!target || !isPeekableNode(target)) return [];
+    return [{
+      title: "Peek",
+      run: () => open(target, { anchorEl: findNodeElement(uid) })
+    }];
+  }
+  function evidenceActions({ item } = {}) {
+    if (!isOpen() || !item?.sourceUid) return [];
+    return [{
+      title: "Open block",
+      replaces: "open-block",
+      run: () => openBlock(item.sourceUid)
+    }];
+  }
+  return {
+    name: "peek",
+    open,
+    openBlock,
+    close,
+    isOpen,
+    contains,
+    guardKey,
+    reposition,
+    onNavigate,
+    onClose,
+    onEscape,
+    onKey,
+    onStageClick,
+    onWheel,
+    afterRender,
+    nodeMenu,
+    evidenceActions
+  };
+}
+
 // src/view/features/more.js
 var FOLDED_COMMAND_IDS = Object.freeze([
   "lenses-open",
@@ -22137,6 +23036,7 @@ var FEATURES = Object.freeze([
   createDrawings,
   createDrop,
   createWords,
+  createPeek,
   createMore
 ]);
 
@@ -22252,7 +23152,7 @@ function findAnchorElement(doc, blockUid) {
   }
   return null;
 }
-function clamp3(value, low, high) {
+function clamp4(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
@@ -22451,10 +23351,10 @@ function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
     if (anchorEl && typeof anchorEl.getBoundingClientRect === "function") {
       const rect = anchorEl.getBoundingClientRect();
       if (rect.width > 0 || rect.height > 0) {
-        left = clamp3(Math.round(rect.left), 8, Math.max(8, vw - pw - 8));
+        left = clamp4(Math.round(rect.left), 8, Math.max(8, vw - pw - 8));
         const below = Math.round(rect.bottom + 6);
         const above = Math.round(rect.top - ph - 6);
-        top = below + ph <= vh - 8 ? below : clamp3(above >= 8 ? above : below, 8, Math.max(8, vh - ph - 8));
+        top = below + ph <= vh - 8 ? below : clamp4(above >= 8 ? above : below, 8, Math.max(8, vh - ph - 8));
       }
     }
     picker.style.left = `${left}px`;
@@ -22716,7 +23616,7 @@ function visibleRows(rows, open) {
   }
   return shown;
 }
-function clamp4(value, low, high) {
+function clamp5(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
 function curve(sx, sy, ex, ey, vertical) {
@@ -23055,6 +23955,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function repositionAddPop() {
     features.get("add")?.reposition?.();
+    features.get("peek")?.reposition?.();
   }
   function syncNarrow() {
     if (root.hidden || typeof root.getBoundingClientRect !== "function") return;
@@ -23141,7 +24042,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const worldH = Math.max(1, maxY - minY);
     const availW = rect.width ? Math.max(1, rect.width - pad3.left - pad3.right) : worldW;
     const availH = rect.height ? Math.max(1, rect.height - pad3.top - pad3.bottom) : worldH;
-    zoom = clamp4(Math.min(1, availW / worldW, availH / worldH), 0.3, 1);
+    zoom = clamp5(Math.min(1, availW / worldW, availH / worldH), 0.3, 1);
     panX = (rect.width ? (pad3.left - pad3.right) / 2 : 0) - (minX + maxX) / 2 * zoom;
     panY = (rect.height ? (pad3.top - pad3.bottom) / 2 : 0) - (minY + maxY) / 2 * zoom;
     autoFitted = true;
@@ -23157,7 +24058,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function setCamera(camera = {}, glide = false) {
     if (Number.isFinite(camera?.panX)) panX = camera.panX;
     if (Number.isFinite(camera?.panY)) panY = camera.panY;
-    if (Number.isFinite(camera?.zoom)) zoom = clamp4(camera.zoom, 0.25, 2.5);
+    if (Number.isFinite(camera?.zoom)) zoom = clamp5(camera.zoom, 0.25, 2.5);
     autoFitted = false;
     applyCamera(glide === true);
   }
@@ -23642,7 +24543,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const actions = el("div", "compass-center-actions");
     const peekFeature = features.get("peek");
     const peekBtn = iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
-    peekBtn.hidden = !peekFeature;
+    peekBtn.hidden = !peekFeature || isDrawingLike(hood.center) || hood.center?.style === "board";
     peekBtn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
@@ -24350,15 +25251,15 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function edgeFromCenter(box) {
     const c = geometry.center;
     if (box.zone === "north") {
-      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
+      return curve(clamp5(box.x, -c.w / 2 + 16, c.w / 2 - 16), -c.h / 2, box.x, box.y + box.h / 2, true);
     }
     if (box.zone === "south") {
-      return curve(clamp4(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
+      return curve(clamp5(box.x, -c.w / 2 + 16, c.w / 2 - 16), c.h / 2, box.x, box.y - box.h / 2, true);
     }
     if (box.x < 0) {
-      return curve(-c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
+      return curve(-c.w / 2, clamp5(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x + box.w / 2, box.y, false);
     }
-    return curve(c.w / 2, clamp4(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
+    return curve(c.w / 2, clamp5(box.y, -c.h / 2 + 12, c.h / 2 - 12), box.x - box.w / 2, box.y, false);
   }
   function edgeFromRow(row, box) {
     const c = geometry.center;
@@ -24641,8 +25542,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     edgeTip.hidden = false;
     const width = edgeTip.offsetWidth || 200;
     const height = edgeTip.offsetHeight || 28;
-    const left = clamp4(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
-    const top = clamp4(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
+    const left = clamp5(clientX - rect.left + 12, 8, Math.max(8, rect.width - width - 8));
+    const top = clamp5(clientY - rect.top - height - 10, 8, Math.max(8, rect.height - height - 8));
     edgeTip.style.left = `${left}px`;
     edgeTip.style.top = `${top}px`;
   }
@@ -24660,8 +25561,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     element.hidden = false;
     const width = element.offsetWidth || 240;
     const height = element.offsetHeight || 160;
-    element.style.left = `${clamp4(clientX - rect.left, 8, Math.max(8, rect.width - width - 8))}px`;
-    element.style.top = `${clamp4(clientY - rect.top + 6, 8, Math.max(8, rect.height - height - 8))}px`;
+    element.style.left = `${clamp5(clientX - rect.left, 8, Math.max(8, rect.width - width - 8))}px`;
+    element.style.top = `${clamp5(clientY - rect.top + 6, 8, Math.max(8, rect.height - height - 8))}px`;
   }
   function nodeKind(uid) {
     if (uid === hood?.center?.uid) return hood.center.kind;
@@ -24712,6 +25613,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       return;
     }
     const isCenter = uid === hood?.center?.uid;
+    const entity = isCenter ? hood?.center : node;
     if (!isCenter) menuItem("Focus here", () => focusUid(uid));
     addShowOnBoard(uid);
     if (node?.style === "card" && openBoardUid && typeof diagramApi2()?.open === "function") {
@@ -24722,8 +25624,32 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     menuItem("Open in sidebar", () => openSidebar(uid));
     menuItem("Open in main window", () => openMain(uid));
+    const linkText2 = linkTextForNode(entity ?? { uid, kind: nodeKind(uid), title: titleOf(uid) });
+    if (linkText2) {
+      menuItem("Copy link", async () => {
+        const ok = await copyText(linkText2);
+        setStatus(ok ? "Copied" : "Could not copy.");
+      });
+    }
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === uid);
     if (nodeKind(uid) === "page" || isCenter) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
+    if (entity?.kind === "page" && entity?.style !== "board" && entity?.style !== "card" && periodicKind(entity, settings) !== "day") {
+      const renameOpener = button("compass-menu-item", "Rename…");
+      renameOpener.setAttribute("role", "menuitem");
+      renameOpener.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        openRenameMenu(uid, entity.title || titleOf(uid), clientX, clientY);
+      });
+      menu.append(renameOpener);
+    }
+    const wanderFeature = features.get("wander");
+    if (typeof wanderFeature?.start === "function" && entity?.style !== "board" && (entity?.kind === "page" || entity?.kind === "block")) {
+      menuItem("Wander from here", () => {
+        if (!isCenter) focusUid(uid);
+        wanderFeature.start();
+      });
+    }
     if (node && emptyNode(node)) menuItem("Start writing", () => openMain(uid));
     if (node) menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
     if (node?.writable) {
@@ -24752,6 +25678,94 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function openShownBoard(board) {
     if (board?.uid) openBoard(board.uid, { card: board.card });
+  }
+  function openRenameMenu(uid, currentTitle, clientX, clientY) {
+    menu.replaceChildren();
+    const form = el("div", "compass-rename-form");
+    const label = el("label", "compass-rename-label", "Rename page");
+    const input = el("input", "compass-rename-input");
+    input.type = "text";
+    input.value = currentTitle || "";
+    input.setAttribute("aria-label", "New page title");
+    const err = el("p", "compass-rename-error");
+    err.hidden = true;
+    err.setAttribute("role", "alert");
+    const actions = el("div", "compass-panel-actions");
+    const cancelBtn = button("compass-rename-cancel", "Cancel");
+    const saveBtn = button("compass-rename-save compass-btn-primary", "Rename");
+    actions.append(cancelBtn, saveBtn);
+    form.append(label, input, err, actions);
+    menu.append(form);
+    placeFloating(menu, clientX, clientY);
+    input.focus();
+    input.select?.();
+    const showErr = (message) => {
+      err.textContent = message;
+      err.hidden = false;
+      placeFloating(menu, clientX, clientY);
+      input.focus();
+    };
+    let submitting = false;
+    const submit = async () => {
+      if (submitting) return;
+      const next = input.value.trim();
+      if (!next) {
+        showErr(renameReasonMessage("empty"));
+        return;
+      }
+      if (periodicKind({ uid, kind: "page" }, settings) === "day") {
+        showErr(renameReasonMessage("daily"));
+        return;
+      }
+      if (next === currentTitle) {
+        hideFloating();
+        return;
+      }
+      submitting = true;
+      saveBtn.disabled = true;
+      try {
+        const result = await host.renamePage(uid, next);
+        if (result?.ok) {
+          titleCache = null;
+          recentCache = null;
+          hideFloating();
+          setStatus(`Renamed to ${result.title}`);
+          load();
+        } else {
+          const msg = renameReasonMessage(result?.reason);
+          showErr(msg);
+          if (result?.reason === "unverified") setStatus(msg);
+        }
+      } finally {
+        submitting = false;
+        if (saveBtn.isConnected) saveBtn.disabled = false;
+      }
+    };
+    cancelBtn.addEventListener("click", () => {
+      hideFloating();
+      stage.focus({ preventScroll: true });
+    });
+    saveBtn.addEventListener("click", () => {
+      void submit();
+    });
+    input.addEventListener("input", () => {
+      if (!err.hidden) {
+        err.hidden = true;
+        err.textContent = "";
+      }
+    });
+    input.addEventListener("keydown", (event) => {
+      if (event.key === "Enter") {
+        event.preventDefault();
+        event.stopPropagation();
+        void submit();
+      } else if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        hideFloating();
+        stage.focus({ preventScroll: true });
+      }
+    });
   }
   function addShowOnBoard(uid) {
     const plan = showBoardPlan(boardsHolding(uid));
@@ -24787,15 +25801,24 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       seen.add(key);
       const entry = el("li", "compass-details-item");
       entry.append(el("span", "", describe({ ...item, via: node.via }, titleOf)));
-      if (item.sourceUid) {
+      const extraActions = features.collect("evidenceActions", { node, item });
+      const openReplacement = extraActions.find((action) => action?.replaces === "open-block" && typeof action.run === "function");
+      if (openReplacement) {
+        const open = button("compass-details-open", openReplacement.title || "Open block");
+        open.addEventListener("click", () => {
+          hideFloating();
+          guard(openReplacement.run)();
+        });
+        entry.append(open);
+      } else if (item.sourceUid) {
         const open = button("compass-details-open", "Open block");
         open.addEventListener("click", () => {
           void openSidebar(item.sourceUid, "block");
         });
         entry.append(open);
       }
-      for (const action of features.collect("evidenceActions", { node, item })) {
-        if (!action?.title || typeof action.run !== "function") continue;
+      for (const action of extraActions) {
+        if (action === openReplacement || !action?.title || typeof action.run !== "function") continue;
         const extra = button("compass-details-open", action.title);
         extra.addEventListener("click", () => {
           hideFloating();
@@ -24933,7 +25956,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       details.hidden = true;
       details.replaceChildren();
     }
-    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle")) return;
+    if (target.closest?.(".compass-zone-add, .compass-start, .compass-zone-pop, .compass-add-pop, .compass-center-actions, .compass-center-handle, .compass-node-peek, .compass-peek")) return;
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
@@ -25005,7 +26028,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const wx = (ox - panX) / zoom;
     const wy = (oy - panY) / zoom;
     const step2 = event.ctrlKey ? 1.04 : 1.12;
-    zoom = clamp4(zoom * (event.deltaY < 0 ? step2 : 1 / step2), 0.25, 2.5);
+    zoom = clamp5(zoom * (event.deltaY < 0 ? step2 : 1 / step2), 0.25, 2.5);
     panX = ox - wx * zoom;
     panY = oy - wy * zoom;
     autoFitted = false;
@@ -25096,7 +26119,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     clickTimer = cancel(clickTimer);
     if (features.any("onStageDoubleClick", event)) return;
     const target = event.target;
-    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add, .compass-center-actions")) return;
+    if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add, .compass-center-actions, .compass-node-peek")) return;
     const row = target.closest?.(".compass-row[data-uid]");
     const element = target.closest?.(".compass-node");
     if (!row && !element) return;
@@ -25265,7 +26288,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (event.key === "ArrowDown" || event.key === "ArrowUp") {
       event.preventDefault();
       if (!items.length) return;
-      activeResult = clamp4(activeResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
+      activeResult = clamp5(activeResult + (event.key === "ArrowDown" ? 1 : -1), 0, items.length - 1);
       markResult();
     } else if (event.key === "Enter") {
       event.preventDefault();
@@ -25282,6 +26305,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
   function onKey(event) {
     if (root.hidden) return;
+    const peekFeature = features.get("peek");
+    const peekKey = peekFeature?.guardKey?.(event) ?? "outside";
+    if (peekKey === "pass") return;
+    if (peekKey === "close-peek") {
+      event.preventDefault();
+      void peekFeature.close({ restoreFocus: true });
+      return;
+    }
     if ((event.key === "Control" || event.key === "Meta") && hoverNode?.dataset?.uid) {
       showHover(hoverNode.dataset.uid, hoverX, hoverY);
     }
@@ -25350,6 +26381,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
   }
   function onKeyUp(event) {
+    if (features.get("peek")?.contains?.(event.target)) return;
     if (event.key === "Alt" && hoverNode?.dataset?.uid && settings?.hoverDim === "alt") {
       markHover(root, hoverNode, { mode: "alt", altKey: false });
       return;
@@ -25431,7 +26463,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     centerTypeName,
     svg,
     guard,
-    clamp: clamp4,
+    clamp: clamp5,
     curve,
     later,
     cancel,
@@ -25588,6 +26620,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   lifecycle.event(globalThis, "roam-plexus:unload", onPlexusUnload);
   subscribePlexus();
   lifecycle.add(() => {
+    const peekClose = features.get("peek")?.close?.({ restoreFocus: false });
     frameObserver?.disconnect();
     frameObserver = null;
     stageObserver?.disconnect();
@@ -25601,6 +26634,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     for (const id of timers) globalThis.clearTimeout(id);
     timers.clear();
     root.hidden = true;
+    return peekClose;
   });
   applyCamera(false);
   updateButtons();

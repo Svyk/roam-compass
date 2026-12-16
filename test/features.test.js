@@ -97,8 +97,8 @@ test("createFeatures hook runners isolate errors and follow each, any, first, pi
   }
 });
 
-test("FEATURES lists all 20 feature factories in exact specification order", () => {
-  assert.equal(FEATURES.length, 20);
+test("FEATURES lists all 21 feature factories in exact specification order", () => {
+  assert.equal(FEATURES.length, 21);
   const names = FEATURES.map((create) => create(null).name);
   assert.deepEqual(names, [
     "add",
@@ -120,6 +120,7 @@ test("FEATURES lists all 20 feature factories in exact specification order", () 
     "drawings",
     "drop",
     "words",
+    "peek",
     "more",
   ]);
 });
