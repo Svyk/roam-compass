@@ -59,7 +59,15 @@ const WATCH_CENTER_LIGHT = "[:block/string :node/title {:block/_children [:block
 
 const PROXY_ATTRS_QUERY = "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]";
 const BACKLINKS_PULL = "[:block/uid :node/title :block/string {:block/_refs [:block/uid :block/string]}]";
-const REF_CANDIDATE_PULL = "[:block/uid {:block/_children [:block/uid :block/string]} {(:block/children :limit 1) [:block/uid]}]";
+const REF_CANDIDATE_PULL = "[:block/uid {:block/_children [:block/uid :block/string]} {(:block/children :limit nil) [:block/uid :block/string]}]";
+// Keeps the single-reference holders that have a direct child shaped like an attribute (a
+// `roam/meta::` container counts); only those need their whole subtree read.
+function attributeHolderUids(candMap, uids) {
+  return uids.filter((uid) => asList(candMap.get(uid)?.[":block/children"]).some(
+    (child) => typeof child?.[":block/string"] === "string" && parseAttribute(child[":block/string"]),
+  ));
+}
+
 const PARENT_UID_PULL = "[:block/uid {:block/_children [:block/uid]}]";
 const ATTR_PARENT_LIGHT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time ${REFS_TEXT_PULL} {:block/_children [:block/uid]}]`;
 const ATTR_PARENT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_TEXT_PULL}]} {:block/_children [:block/uid]}]`;
@@ -1152,12 +1160,10 @@ function deriveCenterAssertions(api, center, pulled, outlineRaw, proxyNames, har
   const bareInParentUids = [];
   if (refCandidates.length) {
     const candMap = pullMany(api, REF_CANDIDATE_PULL, refCandidates.map((item) => item.uid));
+    singleRefWithChildren.push(...attributeHolderUids(candMap, refCandidates.filter((item) => item.isSingleRef).map((item) => item.uid)));
     for (const cand of refCandidates) {
       const raw = candMap.get(cand.uid);
       if (!raw) continue;
-      if (cand.isSingleRef && asList(raw[":block/children"]).length > 0) {
-        singleRefWithChildren.push(cand.uid);
-      }
       const parent = asList(raw[":block/_children"])[0];
       const parentUid = parent?.[":block/uid"];
       const parentString = parent?.[":block/string"];
@@ -1241,7 +1247,6 @@ function peersFor(api, parentUids, proxyNames) {
 
   const peerState = new Map();
   const allRefCandidateUids = [];
-  const allInlineInUids = [];
 
   for (const parentUid of parentUids) {
     const peerPulled = peerRawMap.get(parentUid);
@@ -1279,9 +1284,6 @@ function peersFor(api, parentUids, proxyNames) {
     const target = entityTargetOf(peerEntity);
     const { refCandidates, inlineInUids } = scanBacklinkCandidates(backPulled?.[":block/_refs"], target, proxyNames);
     for (const cand of refCandidates) allRefCandidateUids.push(cand.uid);
-    for (const uid of inlineInUids) {
-      if (!harcInSources.has(uid)) allInlineInUids.push(uid);
-    }
 
     peerState.set(parentUid, {
       parentUid,
@@ -1300,16 +1302,14 @@ function peersFor(api, parentUids, proxyNames) {
 
   const candMap = allRefCandidateUids.length ? pullMany(api, REF_CANDIDATE_PULL, allRefCandidateUids) : new Map();
   const allSingleRefUids = [];
-  const allIncomingAttrUids = [...allInlineInUids];
+  const allIncomingAttrUids = [];
 
   for (const state of peerState.values()) {
+    state.singleRefWithChildren = attributeHolderUids(candMap, state.refCandidates.filter((cand) => cand.isSingleRef).map((cand) => cand.uid)).slice(0, DERIVED_CAP);
+    allSingleRefUids.push(...state.singleRefWithChildren);
     for (const cand of state.refCandidates) {
       const raw = candMap.get(cand.uid);
       if (!raw) continue;
-      if (cand.isSingleRef && asList(raw[":block/children"]).length > 0) {
-        state.singleRefWithChildren.push(cand.uid);
-        allSingleRefUids.push(cand.uid);
-      }
       const parent = asList(raw[":block/_children"])[0];
       const pUid = parent?.[":block/uid"];
       const pStr = parent?.[":block/string"];
@@ -1317,9 +1317,12 @@ function peersFor(api, parentUids, proxyNames) {
         const parsedParent = parseAttribute(pStr);
         if (parsedParent && !isProxyAttribute(parsedParent.name, proxyNames) && tailShape(parsedParent.tail).kind === "bare") {
           state.bareInParentUids.push(pUid);
-          if (!state.harcInSources.has(pUid)) allIncomingAttrUids.push(pUid);
         }
       }
+    }
+    state.candInAttrs = [...new Set([...state.inlineInUids, ...state.bareInParentUids])].sort().slice(0, DERIVED_CAP);
+    for (const uid of state.candInAttrs) {
+      if (!state.harcInSources.has(uid)) allIncomingAttrUids.push(uid);
     }
   }
 
@@ -1355,10 +1358,7 @@ function peersFor(api, parentUids, proxyNames) {
     }
 
     const seenIn = new Set(state.harcInSources);
-    const candInAttrs = [...new Set([...state.inlineInUids, ...state.bareInParentUids])]
-      .sort()
-      .slice(0, DERIVED_CAP);
-    for (const attrUid of candInAttrs) {
+    for (const attrUid of state.candInAttrs) {
       if (seenIn.has(attrUid)) continue;
       const assertion = assertionCache.get(attrUid);
       if (!assertion || !assertion.values.some((val) => val?.uid === parentUid)) continue;
@@ -2918,7 +2918,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     let singleRefSubtrees = new Map();
     if (allSingleRefUids.length) {
       const candMap = pullMany(api, REF_CANDIDATE_PULL, allSingleRefUids);
-      const withChildren = allSingleRefUids.filter((u) => asList(candMap.get(u)?.[":block/children"]).length > 0);
+      const withChildren = attributeHolderUids(candMap, allSingleRefUids);
       if (withChildren.length) singleRefSubtrees = pullMany(api, OUTLINE_PULL, withChildren);
     }
 
