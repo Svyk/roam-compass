@@ -69,7 +69,7 @@ test("finding 2: an unticked bare attribute does not export its child blocks", (
   const off = run({ alpha: { outline } });
   assert.equal(off.html.includes("ZQXSTATUSCHILD"), false);
   assert.equal(off.html.includes("ZQXSTATUS"), false);
-  assert.equal(off.html.includes("ZQXGROUP"), false, "a bare attribute that points at an unticked page goes whole");
+  assert.equal(off.html.includes("Gamma ZQXG"), false, "a bare attribute that points at an unticked page keeps no trace of that page");
   assert.ok(off.html.includes("ZQXFRIENDS"), "a bare attribute whose values are included pages stays");
   const on = run({ alpha: { outline }, allowed: ["ZQXSTATUS"] });
   assert.ok(on.html.includes("ZQXSTATUSCHILD"));
@@ -294,4 +294,72 @@ test("the reader's host answers no to every capability", () => {
   const flags = Object.entries(host.can);
   assert.ok(flags.length > 0);
   for (const [name, value] of flags) assert.equal(value, false, `host.can.${name}`);
+});
+
+function bareFriend(children, outlineExtra = []) {
+  const src = block("o-fr", "Friend::", children);
+  return {
+    alpha: { outline: [src, ...outlineExtra], out: [friend(src, [
+      { uid: "pb", title: "Beta ZQXB", source: children[0] },
+      { uid: "pz", title: "Zed ZQXZ", source: children[1] },
+    ])] },
+    zed: page("pz", "Zed ZQXZ", [block("o-z", "Zed body ZQXZBODY")]),
+  };
+}
+
+function typedFriend(pack) {
+  return pack.relations.filter((r) => r.kind === "typed" && r.attribute === "Friend" && r.from === "pa" && r.to === "pb");
+}
+
+test("follow-up a: a bare relation with one value outside the export keeps the typed relation and scrubs the other value", () => {
+  const { alpha, zed } = bareFriend([block("o-fr-b", "[[Beta ZQXB]]"), block("o-fr-z", "[[Zed ZQXZ]]")]);
+  for (const includeText of [false, true]) {
+    const r = run({ alpha, options: { includeText }, includedUids: new Set(["pa", "pb"]), extra: [zed] });
+    assert.equal(typedFriend(r.pack).length, 1, `typed relation kept, text ${includeText}`);
+    const json = JSON.stringify(r.pack);
+    assert.equal(json.includes("ZQXZ"), false);
+    assert.equal(json.includes('"pz"'), false);
+    if (includeText) {
+      const pa = r.pack.pages.find((p) => p.uid === "pa");
+      const fr = pa.outline.find((b) => b.string === "Friend::");
+      assert.ok(fr, "Friend:: stays in the outline");
+      assert.deepEqual(fr.children.map((c) => c.string), ["[[Beta ZQXB]]", "(not included)"]);
+    }
+  }
+});
+
+test("follow-up b: a bare relation with a prose child keeps the typed relation but not the block or the prose when Friend is not ticked", () => {
+  const { alpha } = bareFriend([block("o-fr-b", "[[Beta ZQXB]]"), block("o-fr-p", "met at the conference ZQXPROSE")]);
+  alpha.out[0].values.pop();
+  const r = run({ alpha, includedUids: new Set(["pa", "pb"]) });
+  assert.equal(typedFriend(r.pack).length, 1);
+  const json = JSON.stringify(r.pack);
+  assert.equal(json.includes("ZQXPROSE"), false);
+  assert.equal(json.includes("Friend::"), false);
+  assert.equal(r.pack.pages.find((p) => p.uid === "pa").outline, undefined);
+});
+
+test("follow-up b2: a plain link taken from the dropped prose child is still dropped", () => {
+  const { alpha } = bareFriend([block("o-fr-b", "[[Beta ZQXB]]"), block("o-fr-p", "met [[Beta ZQXB]] at the conference")]);
+  alpha.out[0].values.pop();
+  alpha.mentions = [];
+  const r = run({ alpha, includedUids: new Set(["pa", "pb"]) });
+  assert.equal(typedFriend(r.pack).length, 1);
+  assert.equal(r.pack.relations.filter((x) => x.kind === "link" && x.sourceUid === "o-fr-p").length, 0);
+});
+
+test("follow-up c: with Friend ticked the block and the prose are exported", () => {
+  const { alpha } = bareFriend([block("o-fr-b", "[[Beta ZQXB]]"), block("o-fr-p", "met at the conference ZQXPROSE")]);
+  alpha.out[0].values.pop();
+  const r = run({ alpha, allowed: ["Friend"], includedUids: new Set(["pa", "pb"]) });
+  assert.equal(typedFriend(r.pack).length, 1);
+  const json = JSON.stringify(r.pack);
+  assert.ok(json.includes("ZQXPROSE"));
+  assert.ok(json.includes("Friend::"));
+});
+
+test("follow-up d: a bare text attribute with only prose children stays withheld", () => {
+  const outline = [block("o-st", "ZQXSTATUS::", [block("o-st-c", "ZQXSTATUSCHILD")])];
+  const r = run({ alpha: { outline } });
+  assert.equal(r.html.includes("ZQXSTATUSCHILD"), false);
 });

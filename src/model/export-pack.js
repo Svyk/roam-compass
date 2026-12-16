@@ -205,7 +205,7 @@ function collectBlockUids(blocks, set) {
 }
 
 // A bare attribute holds its value in child blocks: it is a text value unless every
-// value child is a reference to an included page.
+// value child is a reference to a page (one that is not exported is scrubbed to "(not included)").
 function bareValuesAreRefs(block, context) {
   const values = (block.children ?? []).filter((child) => !parseAttribute(child?.string));
   if (!values.length) return false;
@@ -213,7 +213,7 @@ function bareValuesAreRefs(block, context) {
     const raw = typeof child?.string === "string" ? child.string.trim() : "";
     const token = scanRefs(raw, { nested: false }).filter((t) => !t.classTag);
     return token.length === 1 && token[0].start === 0 && token[0].end === raw.length
-      && token[0].type === "page" && context.includedTitles.has(token[0].title);
+      && token[0].type === "page";
   });
 }
 
@@ -552,8 +552,9 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     const barred = isTyped && relAttribute !== "" && !canExport(relAttribute);
 
     if (!fromIn && !toIn) continue;
-    // A link taken from a block that is not exported is not a relation.
-    if (droppedBlockUids.has(rel.sourceUid)) continue;
+    // A link taken from a block that is not exported is not a relation. A typed relation
+    // is governed by its attribute rule alone.
+    if (!isTyped && droppedBlockUids.has(rel.sourceUid)) continue;
     if (typeof rel.sourceAttribute === "string" && rel.sourceAttribute
       && !canExport(rel.sourceAttribute, { text: rel.sourceKind !== "refs" })) continue;
     if (fromIn && !toIn) {
