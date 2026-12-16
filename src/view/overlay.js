@@ -279,9 +279,20 @@ function describe(item, titleOf) {
 }
 
 const TYPING_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
+const RELOAD_DELAY_MS = 300;
+const RELOAD_TYPING_DELAY_MS = 800;
 
 function isTypingTarget(target) {
   return typeof target?.matches === "function" && target.matches(TYPING_SELECTOR);
+}
+
+export function isRoamBlockEditor(element) {
+  if (!element) return false;
+  if (typeof element.matches === "function") return element.matches("textarea.rm-block-input");
+  const tag = String(element.tagName ?? "").toUpperCase();
+  if (tag !== "TEXTAREA") return false;
+  if (element.classList?.contains) return element.classList.contains("rm-block-input");
+  return String(element.className ?? "").split(/\s+/).includes("rm-block-input");
 }
 
 export function mountOverlay({ extensionAPI, lifecycle, host }) {
@@ -912,8 +923,16 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     reloadTimer = cancel(reloadTimer);
     reloadTimer = later(() => {
       reloadTimer = null;
+      if (root.hidden || lifecycle.disposed) return;
+      if (isRoamBlockEditor(document.activeElement)) {
+        reloadTimer = later(() => {
+          reloadTimer = null;
+          load();
+        }, RELOAD_TYPING_DELAY_MS - RELOAD_DELAY_MS);
+        return;
+      }
       load();
-    }, 300);
+    }, RELOAD_DELAY_MS);
   }
 
   function repullIfOpen() {

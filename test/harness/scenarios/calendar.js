@@ -47,12 +47,14 @@ export const SCENARIOS = {
     h.key("Escape");
     await h.wait(30);
 
-    // 2. Open calendar via Alt+C, verify 2-query bound, dots (filled & hollow), and centered highlight.
+    // 2. Open calendar via Alt+C, verify 1-pull_many / 0-query bound, dots (filled & hollow), and centered highlight.
     h.harness.host.roamApi.resetCounts();
     h.key("c", { altKey: true });
     await h.wait(50);
     h.assert(Boolean(h.q(".compass-calendar-pop:not([hidden])")), "Alt+C opens calendar popover");
-    h.equal(h.harness.host.roamApi.counts.q, 2, "opening calendar runs exactly 2 queries");
+    h.equal(h.harness.host.roamApi.counts.q, 0, "opening calendar runs 0 queries");
+    h.equal(h.harness.host.roamApi.counts.pull, 0, "opening calendar runs 0 single pulls");
+    h.equal(h.harness.host.roamApi.counts.pull_many, 1, "opening calendar runs exactly 1 pull_many");
     h.equal(h.text(".compass-cal-month"), "March 2026", "calendar opens on centered day's month");
     h.equal(h.q('.compass-cal-day[data-uid="03-18-2026"]')?.dataset.centered, "true", "centered day is filled");
     h.equal(h.q('.compass-cal-day[data-uid="03-18-2026"]')?.dataset.state, "content", "day with content has filled dot");
@@ -60,12 +62,14 @@ export const SCENARIOS = {
     h.equal(h.q('.compass-cal-day[data-uid="03-27-2026"]')?.dataset.state, "mentions", "future reminder-only day has hollow dot");
     h.equal(h.q('.compass-cal-day[data-uid="03-17-2026"]')?.dataset.state, "empty", "empty day has no dot");
 
-    // Verify PageDown changes month in 2 queries, then PageUp returns to March 2026.
+    // Verify PageDown changes month in 1 pull_many / 0 queries, then PageUp returns to March 2026.
     h.harness.host.roamApi.resetCounts();
     h.key("PageDown");
     await h.wait(40);
     h.equal(h.text(".compass-cal-month"), "April 2026", "PageDown advances to next month");
-    h.equal(h.harness.host.roamApi.counts.q, 2, "month change runs exactly 2 queries");
+    h.equal(h.harness.host.roamApi.counts.q, 0, "month change runs 0 queries");
+    h.equal(h.harness.host.roamApi.counts.pull, 0, "month change runs 0 single pulls");
+    h.equal(h.harness.host.roamApi.counts.pull_many, 1, "month change runs exactly 1 pull_many");
     h.key("PageUp");
     await h.wait(40);
     h.equal(h.text(".compass-cal-month"), "March 2026", "PageUp returns to March 2026");

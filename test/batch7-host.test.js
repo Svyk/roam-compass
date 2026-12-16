@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 
 import { createLifecycle } from "../src/lifecycle.js";
-import { CROSS_QUERY } from "../src/model/batch7.js";
-import { createHost } from "../src/host.js";
+import { CROSS_PULL } from "../src/model/batch7.js";
+import { CHILD_PRESENCE_PULL, createHost, DRAWING_ON_PAGE_PULL } from "../src/host.js";
 import { DEFAULTS, readCompassSettings } from "../src/settings.js";
 
 function install(data) {
@@ -15,27 +15,32 @@ function install(data) {
   };
 }
 
-test("childCounts fills missing uids with 0", () => {
+test("childCounts fills missing uids with 0 using pull_many and :limit 1", () => {
   const seen = [];
   install({
-    q: (query, uids) => {
-      seen.push([query, uids]);
-      return [["a", 2]];
+    pull_many: (pattern, refs) => {
+      seen.push([pattern, refs]);
+      return [
+        { ":block/uid": "a", ":block/children": [{ ":block/uid": "c1" }] },
+        null,
+      ];
     },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
-    assert.deepEqual(host.childCounts(["a", "b"]), { a: 2, b: 0 });
-    assert.equal(seen[0][0].includes("(count ?c)"), true);
-    assert.deepEqual(seen[0][1], ["a", "b"]);
+    assert.deepEqual(host.childCounts(["a", "b"]), { a: 1, b: 0 });
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][0], CHILD_PRESENCE_PULL);
+    assert.match(seen[0][0], /\(:block\/children :limit 1\)/);
+    assert.deepEqual(seen[0][1], [[":block/uid", "a"], [":block/uid", "b"]]);
   } finally {
     delete globalThis.roamAlphaAPI;
   }
 });
 
-test("childCounts returns {} when the query throws", () => {
+test("childCounts returns {} when pull_many throws", () => {
   install({
-    q: () => { throw new Error("boom"); },
+    pull_many: () => { throw new Error("boom"); },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
@@ -45,38 +50,55 @@ test("childCounts returns {} when the query throws", () => {
   }
 });
 
-test("crossRows passes CROSS_QUERY and the uid array", () => {
+test("crossRows pulls CROSS_PULL over lookup refs and returns direct-child reference pairs", () => {
   const seen = [];
   install({
-    q: (query, uids) => {
-      seen.push([query, uids]);
-      return [["a", "b"]];
-    },
-  });
-  const host = createHost({ lifecycle: createLifecycle() });
-  try {
-    assert.deepEqual(host.crossRows(["a", "b"]), [["a", "b"]]);
-    assert.equal(seen[0][0], CROSS_QUERY);
-    assert.deepEqual(seen[0][1], ["a", "b"]);
-  } finally {
-    delete globalThis.roamAlphaAPI;
-  }
-});
-
-test("findDrawingBlock skips a region and returns the drawing", () => {
-  install({
-    q: (query, title) => {
-      assert.equal(title, "Drawings/T");
-      assert.equal(query.includes(":node/title"), true);
+    pull_many: (pattern, refs) => {
+      seen.push([pattern, refs]);
       return [
-        ["region-1", "{{[[plexus-region]] frame"],
-        ["draw-1", "{{[[excalidraw]]}}"],
+        {
+          ":block/uid": "a",
+          ":block/children": [
+            { ":block/refs": [{ ":block/uid": "b" }] },
+          ],
+        },
+        { ":block/uid": "b" },
       ];
     },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
+    assert.deepEqual(host.crossRows(["a", "b"]), [["a", "b"]]);
+    assert.equal(seen.length, 1);
+    assert.equal(seen[0][0], CROSS_PULL);
+    assert.deepEqual(seen[0][1], [[":block/uid", "a"], [":block/uid", "b"]]);
+  } finally {
+    delete globalThis.roamAlphaAPI;
+  }
+});
+
+test("findDrawingBlock skips a region and returns the drawing via pull", () => {
+  let qCalls = 0;
+  install({
+    q: () => {
+      qCalls += 1;
+      return [];
+    },
+    pull: (pattern, ref) => {
+      assert.equal(pattern, DRAWING_ON_PAGE_PULL);
+      assert.deepEqual(ref, [":node/title", "Drawings/T"]);
+      return {
+        ":block/children": [
+          { ":block/uid": "region-1", ":block/string": "{{[[plexus-region]] frame", ":block/order": 0 },
+          { ":block/uid": "draw-1", ":block/string": "{{[[excalidraw]]}}", ":block/order": 1 },
+        ],
+      };
+    },
+  });
+  const host = createHost({ lifecycle: createLifecycle() });
+  try {
     assert.equal(host.findDrawingBlock("T"), "draw-1");
+    assert.equal(qCalls, 0);
   } finally {
     delete globalThis.roamAlphaAPI;
   }
@@ -84,7 +106,11 @@ test("findDrawingBlock skips a region and returns the drawing", () => {
 
 test("findDrawingBlock returns null for a normal block", () => {
   install({
-    q: () => [["note-1", "just a note"]],
+    pull: () => ({
+      ":block/children": [
+        { ":block/uid": "note-1", ":block/string": "just a note", ":block/order": 0 },
+      ],
+    }),
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {

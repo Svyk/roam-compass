@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { CROSS_QUERY, ZONE_ATTR, crossEdges, hiddenUids, isEmptyPage, linkableTitle, planAttributeWrite, planZoneCreate, urlGroups } from "../src/model/batch7.js";
+import { CROSS_PULL, ZONE_ATTR, crossEdges, hiddenUids, isEmptyPage, linkableTitle, planAttributeWrite, planZoneCreate, urlGroups } from "../src/model/batch7.js";
 
 test("all chips on returns []", () => {
   const nodes = [
@@ -103,11 +103,12 @@ test("crossEdges drops outsiders, a self pair, and stops at 40", () => {
   assert.deepEqual(edges[39], { source: "a", target: "n39" });
 });
 
-test("CROSS_QUERY looks the uid up on :block/uid", () => {
-  assert.match(CROSS_QUERY, /:block\/uid/);
-  const where = CROSS_QUERY.slice(CROSS_QUERY.indexOf(":where") + ":where".length).trim();
-  assert.equal(where.startsWith("[?src :block/uid ?uid]"), true);
-  assert.equal(CROSS_QUERY.includes("[?uid :block/"), false);
+test("CROSS_PULL fetches direct-child refs via pull_many without a list-input query", () => {
+  assert.match(CROSS_PULL, /:block\/uid/);
+  assert.match(CROSS_PULL, /:block\/children/);
+  assert.match(CROSS_PULL, /:block\/refs/);
+  assert.equal(CROSS_PULL.includes(":in"), false);
+  assert.equal(CROSS_PULL.includes("...]"), false);
 });
 
 test("isEmptyPage is only a page with no children", () => {

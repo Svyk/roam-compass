@@ -417,11 +417,17 @@ function buildGraphIndex(graph, includeHarcs = false) {
   const pagesByUid = new Map();
   const pagesByTitle = new Map();
   const blocksByUid = new Map();
+  const eidByUid = new Map();
+  const entitiesByEid = new Map();
   const proxyTitles = new Set(["roam/meta"]);
+  let nextEid = 1;
 
   for (const page of graph.pages ?? []) {
     if (!page?.uid) continue;
     pagesByUid.set(page.uid, page);
+    const pageEid = nextEid++;
+    eidByUid.set(page.uid, pageEid);
+    entitiesByEid.set(pageEid, { _type: "page", page });
     if (typeof page.title === "string") {
       pagesByTitle.set(page.title, page);
       if (page.proxy === true) proxyTitles.add(page.title);
@@ -430,7 +436,11 @@ function buildGraphIndex(graph, includeHarcs = false) {
       const sorted = [...(children ?? [])].sort(byOrder);
       for (const block of sorted) {
         if (!block?.uid) continue;
-        blocksByUid.set(block.uid, { block, parent, page });
+        const hit = { block, parent, page };
+        blocksByUid.set(block.uid, hit);
+        const blockEid = nextEid++;
+        eidByUid.set(block.uid, blockEid);
+        entitiesByEid.set(blockEid, { _type: "block", ...hit });
         walk(block.children, block);
       }
     };
@@ -482,6 +492,10 @@ function buildGraphIndex(graph, includeHarcs = false) {
     if (parsedAttr) {
       const attrPage = pagesByTitle.get(parsedAttr.name);
       if (attrPage) addRef(pageRef(attrPage));
+    }
+    if ((hit.block.string ?? "").includes("{{[[excalidraw]]}}")) {
+      const excalPage = pagesByTitle.get("excalidraw");
+      if (excalPage) addRef(pageRef(excalPage));
     }
     for (const token of scanRefs(hit.block.string ?? "")) {
       addRef(resolveTokenEntity(token));
@@ -669,6 +683,8 @@ function buildGraphIndex(graph, includeHarcs = false) {
     pagesByUid,
     pagesByTitle,
     blocksByUid,
+    eidByUid,
+    entitiesByEid,
     proxyTitles,
     refsByBlockUid,
     backlinksByTargetUid,
@@ -681,11 +697,31 @@ function buildGraphIndex(graph, includeHarcs = false) {
   };
 }
 
-// ---- Minimal DataScript Pull parser & evaluator ----
+// ---- Strict DataScript Pull parser & evaluator ----
 
 const pullSpecCache = new Map();
+const DEFAULT_MANY_LIMIT = 1000;
+const KEYWORD_RE = /^:[a-zA-Z_][a-zA-Z0-9_.-]*\/[a-zA-Z_][a-zA-Z0-9_.-]*$/;
+const RELATION_KEYS = new Set([
+  ":block/children",
+  ":block/_children",
+  ":block/page",
+  ":block/refs",
+  ":block/_refs",
+  ":harc/a",
+  ":harc/e",
+  ":harc/v",
+  ":harc/a-source",
+  ":harc/e-source",
+  ":harc/v-source",
+  ":harc/_e",
+  ":harc/_v",
+]);
 
 function tokenizePull(pattern) {
+  if (typeof pattern !== "string" || !pattern.trim()) {
+    throw new Error(`Invalid pull pattern: ${String(pattern)}`);
+  }
   const tokens = [];
   let i = 0;
   while (i < pattern.length) {
@@ -694,7 +730,7 @@ function tokenizePull(pattern) {
       i += 1;
       continue;
     }
-    if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+    if (ch === "[" || ch === "]" || ch === "{" || ch === "}" || ch === "(" || ch === ")") {
       tokens.push(ch);
       i += 1;
       continue;
@@ -704,15 +740,8 @@ function tokenizePull(pattern) {
       i += 3;
       continue;
     }
-    if (ch === ":") {
-      let end = i + 1;
-      while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
-      tokens.push(pattern.slice(i, end));
-      i = end;
-      continue;
-    }
     let end = i + 1;
-    while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
+    while (end < pattern.length && !/[\s[\]{}(),]/.test(pattern[end])) end += 1;
     tokens.push(pattern.slice(i, end));
     i = end;
   }
@@ -724,6 +753,33 @@ function parsePullPattern(pattern) {
   const tokens = tokenizePull(pattern);
   let pos = 0;
 
+  const parseLimitExpr = () => {
+    if (tokens[pos] !== "(") throw new Error(`Invalid pull expression in pattern: ${pattern}`);
+    pos += 1;
+    const key = tokens[pos++];
+    if (!key || !KEYWORD_RE.test(key) || !RELATION_KEYS.has(key)) {
+      throw new Error(`Unsupported pull limit attribute "${String(key)}" in pattern: ${pattern}`);
+    }
+    const opt = tokens[pos++];
+    if (opt !== ":limit") {
+      throw new Error(`Unsupported pull option "${String(opt)}" in pattern: ${pattern}`);
+    }
+    const rawLimit = tokens[pos++];
+    let limit;
+    if (rawLimit === "nil") {
+      limit = null;
+    } else if (typeof rawLimit === "string" && /^\d+$/.test(rawLimit)) {
+      limit = Number(rawLimit);
+    } else {
+      throw new Error(`Unsupported pull limit value "${String(rawLimit)}" in pattern: ${pattern}`);
+    }
+    if (tokens[pos] !== ")") {
+      throw new Error(`Unclosed pull expression in pattern: ${pattern}`);
+    }
+    pos += 1;
+    return { key, limit };
+  };
+
   const parseVector = () => {
     if (tokens[pos] !== "[") throw new Error(`Invalid pull pattern: ${pattern}`);
     pos += 1;
@@ -732,31 +788,70 @@ function parsePullPattern(pattern) {
       const tok = tokens[pos];
       if (tok === "{") {
         pos += 1;
+        let mapCount = 0;
         while (pos < tokens.length && tokens[pos] !== "}") {
-          const key = tokens[pos++];
+          let key;
+          let limit;
+          if (tokens[pos] === "(") {
+            ({ key, limit } = parseLimitExpr());
+          } else {
+            key = tokens[pos++];
+            if (!key || !KEYWORD_RE.test(key)) {
+              throw new Error(`Unsupported pull map key "${String(key)}" in pattern: ${pattern}`);
+            }
+            if (!RELATION_KEYS.has(key)) {
+              throw new Error(`Unsupported pull join attribute "${key}" in pattern: ${pattern}`);
+            }
+          }
           if (tokens[pos] === "...") {
+            if (limit !== undefined) {
+              throw new Error(`Unsupported limit on recursive pull "${key}" in pattern: ${pattern}`);
+            }
             pos += 1;
             entries.push({ kind: "recurse", key });
+          } else if (tokens[pos] === "[") {
+            entries.push({ kind: "join", key, limit, spec: parseVector() });
           } else {
-            entries.push({ kind: "join", key, spec: parseVector() });
+            throw new Error(`Unsupported pull join spec "${String(tokens[pos])}" for "${key}" in pattern: ${pattern}`);
           }
+          mapCount += 1;
         }
-        if (tokens[pos] === "}") pos += 1;
-      } else {
+        if (tokens[pos] !== "}" || mapCount === 0) {
+          throw new Error(`Malformed pull map in pattern: ${pattern}`);
+        }
+        pos += 1;
+      } else if (tok === "(") {
+        const { key, limit } = parseLimitExpr();
+        entries.push({ kind: "attr", key, limit });
+      } else if (KEYWORD_RE.test(tok)) {
         pos += 1;
         entries.push({ kind: "attr", key: tok });
+      } else {
+        throw new Error(`Unsupported pull token "${String(tok)}" in pattern: ${pattern}`);
       }
     }
-    if (tokens[pos] === "]") pos += 1;
+    if (tokens[pos] !== "]" || entries.length === 0) {
+      throw new Error(`Malformed pull vector in pattern: ${pattern}`);
+    }
+    pos += 1;
     return entries;
   };
 
   const parsed = parseVector();
+  if (pos !== tokens.length) {
+    throw new Error(`Unexpected trailing token "${tokens[pos]}" in pull pattern: ${pattern}`);
+  }
   pullSpecCache.set(pattern, parsed);
   return parsed;
 }
 
 function resolveLookupRef(eid, index) {
+  if (typeof eid === "number") {
+    if (!Number.isInteger(eid) || eid <= 0) {
+      throw new Error(`Unsupported entity id: ${String(eid)}`);
+    }
+    return index.entitiesByEid.get(eid) ?? null;
+  }
   let attr = null;
   let value = null;
   if (Array.isArray(eid) && eid.length === 2) {
@@ -775,7 +870,7 @@ function resolveLookupRef(eid, index) {
     const page = index.pagesByTitle.get(value);
     return page ? index.pageRef(page) : null;
   }
-  return null;
+  throw new Error(`Unsupported lookup ref: ${JSON.stringify(eid)}`);
 }
 
 function readScalar(ent, key) {
@@ -850,6 +945,11 @@ function readRelation(ent, key, index) {
   return null;
 }
 
+function sliceLimit(targets, limit) {
+  const cap = limit === null ? targets.length : (limit === undefined ? DEFAULT_MANY_LIMIT : limit);
+  return cap <= 0 ? [] : targets.slice(0, cap);
+}
+
 function evalPull(ent, spec, index, harcs, visited = new Set()) {
   if (!ent) return null;
   const out = {};
@@ -862,7 +962,7 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
       const targets = readRelation(ent, entry.key, index);
       if (Array.isArray(targets) && targets.length) {
         const mapped = [];
-        for (const target of targets) {
+        for (const target of sliceLimit(targets, undefined)) {
           const uid = readScalar(target, ":block/uid");
           if (uid && visited.has(uid)) continue;
           const nextVisited = new Set(visited);
@@ -876,7 +976,9 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
       const targets = readRelation(ent, entry.key, index);
       if (targets == null) continue;
       if (Array.isArray(targets)) {
-        const mapped = targets.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
+        const mapped = sliceLimit(targets, entry.limit)
+          .map((t) => evalPull(t, entry.spec, index, harcs))
+          .filter(Boolean);
         if (mapped.length) out[entry.key] = mapped;
       } else {
         const item = evalPull(targets, entry.spec, index, harcs);
@@ -924,9 +1026,9 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
   }
 
   function pullImpl(pattern, eid, index) {
+    const spec = parsePullPattern(pattern);
     const ent = resolveLookupRef(eid, index);
     if (!ent) return null;
-    const spec = parsePullPattern(pattern);
     return evalPull(ent, spec, index, harcs);
   }
 
@@ -937,9 +1039,12 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
 
   function pull_many(pattern, eids) {
     counts.pull_many += 1;
-    const index = getIndex();
     const spec = parsePullPattern(pattern);
-    return (Array.isArray(eids) ? eids : []).map((eid) => {
+    if (!Array.isArray(eids)) {
+      throw new Error("pull_many requires an array of lookup refs");
+    }
+    const index = getIndex();
+    return eids.map((eid) => {
       const ent = resolveLookupRef(eid, index);
       return ent ? evalPull(ent, spec, index, harcs) : null;
     });
@@ -978,9 +1083,11 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
     if (text.includes("starts-with?") && args.length >= 1) {
       const prefix = String(args[0] ?? "");
       const rows = [];
+      const wantsEid = text.includes("?page ?title") && !text.includes("?uid");
       for (const page of graph.pages ?? []) {
         if (typeof page?.title === "string" && page.title.startsWith(prefix)) {
-          rows.push([page.uid, page.title, page.editTime, page.createTime]);
+          if (wantsEid) rows.push([index.eidByUid.get(page.uid), page.title]);
+          else rows.push([page.uid, page.title, page.editTime, page.createTime]);
         }
       }
       return rows;

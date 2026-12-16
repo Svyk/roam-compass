@@ -26,6 +26,7 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ### Changed
 
+- Compass now reads a page several times faster and no longer slows typing when it sits beside the page being edited.
 - Redesigned the toolbar into grouped icon-only buttons, gave node cards 8 px corners with diagonal hatching on empty pages, styled small-caps side labels with filtered `X of Y` counts and paper-colored backing, and added 120 ms panel fade-ins respecting `prefers-reduced-motion: reduce`.
 - `+` buttons and Ctrl/Cmd+Arrow no longer hardcode `Parent`/`Child`/`Friend`/`Challenger`; they default to the first writable word assigned to that side and open inline **New word** with the classic name suggested when a side has no words.
 - Adding a relation value respects the existing block's shape so existing values stay intact (inline append on references-only tails, new child block on blank tails with value children, inline write on empty attributes, new sibling block after text tails), looks up existing attributes across `roam/meta::` and single-reference parents, creates new blocks inside `roam/meta::` when present, and checks that every relation write reads back as intended.

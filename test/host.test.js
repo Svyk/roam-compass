@@ -3,9 +3,12 @@ import test from "node:test";
 
 import {
   adjacentDayUids,
+  ALIAS_PULL,
   aliasFromBlock,
   CENTER_PULL,
+  CHILD_PRESENCE_PULL,
   createHost,
+  DRAWING_REF_PULL,
   entityOf,
   normalizeCenter,
   normalizeIn,
@@ -170,11 +173,13 @@ test("snapshot of a daily note with only nested links still has a neighborhood",
           }],
         };
       }
+      if (pattern === CHILD_PRESENCE_PULL && entity.includes("09-27-2026")) {
+        return { ":block/uid": "09-27-2026", ":block/children": [{ ":block/uid": "prev-child" }] };
+      }
       if (entity.includes("09-27-2026")) return rawPage("09-27-2026", "September 27th, 2026");
       return null;
     },
-    q(query) {
-      if (String(query).includes("(count ?c)")) return [["09-27-2026", 1]];
+    q() {
       return [];
     },
   });
@@ -327,21 +332,41 @@ test("topicRefUid keeps block refs and drops the excalidraw syntax page", () => 
   assert.equal(topicRefUid(null), null);
 });
 
-test("drawingRows groups shared refs and drops the centre", async () => {
+test("drawingRows groups shared refs and drops the centre via pull_many", async () => {
+  let qCalls = 0;
+  let seenPattern = null;
+  let seenRefs = null;
   globalThis.roamAlphaAPI = {
     data: {
-      q(query, wants) {
-        assert.match(query, /:find \?uid \?want \?time/);
-        assert.doesNotMatch(query, /\?ref/);
-        assert.match(query, /includes\? \?s "excalidraw"/);
-        assert.ok(wants.includes("centre"));
-        assert.ok(wants.includes("other"));
-        return [
-          ["draw-a", "centre", 10],
-          ["draw-a", "other", 30],
-          ["centre", "other", 99],
-          ["draw-b", "other", 5],
-        ];
+      q() {
+        qCalls += 1;
+        return [];
+      },
+      pull_many(pattern, refs) {
+        seenPattern = pattern;
+        seenRefs = refs;
+        return refs.map(([, uid]) => {
+          if (uid === "centre") {
+            return {
+              ":block/uid": "centre",
+              ":block/_refs": [
+                { ":block/uid": "draw-a", ":block/string": "{{[[excalidraw]]}} [[centre]]", ":edit/time": 10 },
+                { ":block/uid": "plain-note", ":block/string": "plain mention of [[centre]]", ":edit/time": 50 },
+              ],
+            };
+          }
+          if (uid === "other") {
+            return {
+              ":block/uid": "other",
+              ":block/_refs": [
+                { ":block/uid": "draw-a", ":block/string": "{{[[excalidraw]]}} [[other]]", ":edit/time": 30 },
+                { ":block/uid": "centre", ":block/string": "{{[[excalidraw]]}} [[other]]", ":edit/time": 99 },
+                { ":block/uid": "draw-b", ":block/string": "{{excalidraw}} [[other]]", ":edit/time": 5 },
+              ],
+            };
+          }
+          return null;
+        });
       },
     },
   };
@@ -349,7 +374,11 @@ test("drawingRows groups shared refs and drops the centre", async () => {
   try {
     const host = createHost({ lifecycle });
     const rows = host.drawingRows("centre", ["other", "centre"]);
+    assert.equal(qCalls, 0);
+    assert.equal(seenPattern, DRAWING_REF_PULL);
+    assert.deepEqual(seenRefs, [[":block/uid", "centre"], [":block/uid", "other"]]);
     assert.equal(rows.find((row) => row.uid === "centre"), undefined);
+    assert.equal(rows.find((row) => row.uid === "plain-note"), undefined);
     const first = rows.find((row) => row.uid === "draw-a");
     assert.deepEqual([...first.refs].sort(), ["centre", "other"]);
     assert.equal(first.editTime, 30);
@@ -396,8 +425,9 @@ test("entityOf keeps editTime and createTime from a page pull node", () => {
   }), { uid: "plain", title: "Plain" });
 });
 
-test("snapshot reads Name:: for a page linked from the outline", async () => {
+test("snapshot reads Name:: for a page linked from the outline via pull_many", async () => {
   let asked = null;
+  let askedPattern = null;
   fakeRoam({
     pulls(pattern) {
       if (pattern === CENTER_PULL) return { ":block/uid": "center", ":node/title": "Center" };
@@ -414,17 +444,23 @@ test("snapshot reads Name:: for a page linked from the outline", async () => {
       return null;
     },
   });
-  globalThis.roamAlphaAPI.data.q = (query, uids) => {
-    if (typeof query === "string" && query.includes("Name::")) {
-      asked = uids;
-      return [["other", "Name:: AliasLabel"]];
+  globalThis.roamAlphaAPI.data.pull_many = (pattern, refs) => {
+    if (pattern === ALIAS_PULL) {
+      askedPattern = pattern;
+      asked = refs.map(([, uid]) => uid);
+      return refs.map(([, uid]) => (
+        uid === "other"
+          ? { ":block/uid": "other", ":block/children": [{ ":block/string": "Name:: AliasLabel", ":block/order": 0 }] }
+          : null
+      ));
     }
-    return [];
+    return refs.map(() => null);
   };
   const lifecycle = createLifecycle();
   try {
     const host = createHost({ lifecycle });
     const snap = host.snapshot("center", {});
+    assert.equal(askedPattern, ALIAS_PULL);
     assert.ok(Array.isArray(asked) && asked.includes("other"));
     assert.equal(snap.aliases.other, "AliasLabel");
     const node = buildNeighborhood(snap, {}).nodes.find((item) => item.uid === "other");

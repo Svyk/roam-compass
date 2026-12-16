@@ -84,7 +84,7 @@ test("parseDayUid, shiftDayUid, yearAgoUid, and nearestWithContent handle bounda
 
 // ---- 2. Host dayStates, nearestDay, and snapshot.days API-call bounds ----
 
-test("host.dayStates returns content and mentions counts in exactly two queries for a whole month", () => {
+test("host.dayStates returns content and mentions presence in one pull_many and zero queries for a whole month", () => {
   const graph = createGraph(new Date(2026, 11, 15));
   const host = createFakeHost(graph);
   const weeks = monthGrid(2026, 3, { weekStart: "monday" });
@@ -92,19 +92,24 @@ test("host.dayStates returns content and mentions counts in exactly two queries 
 
   host.roamApi.resetCounts();
   const states = host.dayStates(uids);
-  assert.equal(host.roamApi.counts.q, 2, "dayStates must cost exactly 2 queries for a whole month");
-  assert.equal(host.roamApi.counts.pull, 0);
-  assert.equal(host.roamApi.counts.pull_many, 0);
+  assert.equal(host.roamApi.counts.q, 0, "dayStates must run 0 datalog queries");
+  assert.equal(host.roamApi.counts.pull, 0, "dayStates must run 0 single pulls");
+  assert.equal(host.roamApi.counts.pull_many, 1, "dayStates must cost exactly 1 pull_many for a whole month");
 
-  assert.equal(states["03-18-2026"].content > 0, true);
+  assert.equal(states["03-18-2026"].content, 1);
   assert.equal(states["03-17-2026"].content, 0);
   assert.equal(states["03-17-2026"].mentions, 0);
-  // 03-27-2026 has 0 content blocks, 3 reminder attribute blocks referencing it
+  // 03-27-2026 has 0 content blocks, 3 reminder attribute blocks referencing it (capped presence mark = 1)
   assert.equal(states["03-27-2026"].content, 0);
-  assert.equal(states["03-27-2026"].mentions, 3);
+  assert.equal(states["03-27-2026"].mentions, 1);
+
+  // Calling dayStates with a 7-day slice vs a 42-day month grid uses the exact same 1 pull_many.
+  host.roamApi.resetCounts();
+  host.dayStates(uids.slice(0, 7));
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 0, pull_many: 1 });
 });
 
-test("host.nearestDay searches in 31-day windows and bounds queries for 1-day, 40-day, and empty gaps", () => {
+test("host.nearestDay searches in 31-day windows via pull_many with zero queries for 1-day, 40-day, and empty gaps", () => {
   const graph = createGraph(new Date(2026, 11, 15));
   // Add isolated test dates in 2020 so nothing else interferes
   graph.addPage("June 1st, 2020", { uid: "06-01-2020" });
@@ -119,46 +124,53 @@ test("host.nearestDay searches in 31-day windows and bounds queries for 1-day, 4
 
   const host = createFakeHost(graph);
 
-  // Gap of 1 day -> 1 child-count query
+  // Gap of 1 day -> 1 window pull_many + 1 page meta pull, 0 queries
   host.roamApi.resetCounts();
   const oneDay = host.nearestDay("06-01-2020", "previous");
   assert.equal(oneDay?.uid, "05-31-2020");
-  assert.equal(host.roamApi.counts.q, 1, "1-day gap must cost 1 query");
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 1 });
 
-  // Gap of 40 days -> 2 child-count queries (window 1: 1..31, window 2: 32..62)
+  // Gap of 40 days -> 2 window pull_many calls (window 1: 1..31, window 2: 32..62) + 1 page meta pull, 0 queries
   host.roamApi.resetCounts();
   const fortyDays = host.nearestDay("06-01-2020", "next");
   assert.equal(fortyDays?.uid, "07-11-2020");
-  assert.equal(host.roamApi.counts.q, 2, "40-day gap must cost 2 queries");
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 2 });
 
-  // No result -> exactly 12 child-count queries (max 12 windows)
+  // No result -> stops at 12 window pull_many calls, 0 queries, 0 single pulls
   host.roamApi.resetCounts();
   const none = host.nearestDay("01-15-2015", "previous");
   assert.equal(none, null);
-  assert.equal(host.roamApi.counts.q, 12, "no result must stop at 12 queries");
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 0, pull_many: 12 });
 });
 
-test("snapshot.days stays within the API-call bound on daily, week, month, year, and ordinary pages", () => {
+test("snapshot.days stays within the API-call bound on daily, today-like, isolated, week, month, year, and ordinary pages", () => {
   const graph = createGraph(new Date(2026, 11, 15));
   graph.addPage("Plain Page", { uid: "p-plain-bench" });
   graph.addBlock("p-plain-bench", "Just a plain note");
+  // Today-like page: yesterday has notes, forward has none (common case)
+  graph.addPage("December 14th, 2026", { uid: "12-14-2026" });
+  graph.addBlock("12-14-2026", "Yesterday's notes");
+  // Worst-case daily page with NO neighbors in 372 days on either side
+  graph.addPage("January 15th, 2012", { uid: "01-15-2012" });
+  graph.addBlock("01-15-2012", "Isolated day");
 
   for (const harcs of [false, true]) {
     const host = createFakeHost(graph, { harcs });
     const settings = modelSettings({});
-    const totalCalls = () => host.roamApi.counts.pull + host.roamApi.counts.pull_many + host.roamApi.counts.q;
 
     // Baseline: ordinary page with 1 plain block
     host.roamApi.resetCounts();
     const plainSnap = host.snapshot("p-plain-bench", settings);
-    const baseline = totalCalls();
+    const baseline = { ...host.roamApi.counts };
     assert.equal(plainSnap.days, null);
+    assert.deepEqual(baseline, { q: 2, pull: 2, pull_many: 1 });
 
-    // Daily page with content within 31 days on both sides
+    // Daily page with content within 31 days on both sides: 1 window + day meta + period meta = 3 extra pull_many, 0 extra q/pull
     host.roamApi.resetCounts();
     const dailySnap = host.snapshot("03-18-2026", settings);
-    const dailyExtra = totalCalls() - baseline;
-    assert.ok(dailyExtra <= 6, `daily page extra API calls (${dailyExtra}) must be <= 6 (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.q, baseline.q, `daily page adds 0 q calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull, baseline.pull, `daily page adds 0 pull calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 3, `daily page within 31d adds 3 pull_many calls (harcs=${harcs})`);
     assert.equal(dailySnap.days.previous?.uid, "03-17-2026");
     assert.equal(dailySnap.days.next?.uid, "03-19-2026");
     assert.equal(dailySnap.days.previousWithContent?.uid, "03-12-2026");
@@ -168,35 +180,46 @@ test("snapshot.days stays within the API-call bound on daily, week, month, year,
     assert.equal(dailySnap.days.year?.title, "2026");
     assert.equal(dailySnap.days.yearAgo?.uid, "03-18-2025");
 
-    // Worst-case daily page with NO neighbors in 372 days on either side
-    graph.addPage("January 15th, 2012", { uid: "01-15-2012" });
-    graph.addBlock("01-15-2012", "Isolated day");
+    // Today's page (yesterday has content, forward search finds nothing): exactly 3 window pull_many + day meta + period meta = 5 extra pull_many, 0 extra q/pull
+    host.roamApi.resetCounts();
+    const todaySnap = host.snapshot("12-15-2026", settings);
+    assert.equal(host.roamApi.counts.q, baseline.q, `today page adds 0 q calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull, baseline.pull, `today page adds 0 pull calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 5, `today page adds 5 pull_many calls: 3 windows + 2 meta (harcs=${harcs})`);
+    assert.equal(todaySnap.days.previousWithContent?.uid, "12-14-2026");
+    assert.equal(todaySnap.days.nextWithContent, null);
+
+    // Worst-case isolated daily page: at most 3 windows + 2 meta = 5 extra pull_many, 0 extra q/pull
     host.roamApi.resetCounts();
     host.snapshot("01-15-2012", settings);
-    const isolatedExtra = totalCalls() - baseline;
-    assert.ok(isolatedExtra <= 6, `isolated daily page extra API calls (${isolatedExtra}) must be <= 6 (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.q, baseline.q, `isolated daily page adds 0 q calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull, baseline.pull, `isolated daily page adds 0 pull calls (harcs=${harcs})`);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 5, `isolated daily page adds 5 pull_many calls (harcs=${harcs})`);
 
-    // Week page
+    // Week page: 1 child presence + 1 page meta = 2 extra pull_many, 0 extra q/pull
     host.roamApi.resetCounts();
     const weekSnap = host.snapshot("p-week-2026-w12", settings);
-    const weekExtra = totalCalls() - baseline;
-    assert.ok(weekExtra < 6, `week page extra calls (${weekExtra}) must be < 6`);
+    assert.equal(host.roamApi.counts.q, baseline.q);
+    assert.equal(host.roamApi.counts.pull, baseline.pull);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 2);
     assert.deepEqual(weekSnap.days.days.map((d) => d.uid), ["03-18-2026"]);
 
-    // Month page
+    // Month page: 1 title meta + 1 child presence + 1 day meta = 3 extra pull_many, 0 extra q/pull
     host.roamApi.resetCounts();
     const monthSnap = host.snapshot("p-month-2026-03", settings);
-    const monthExtra = totalCalls() - baseline;
-    assert.ok(monthExtra < 6, `month page extra calls (${monthExtra}) must be < 6`);
+    assert.equal(host.roamApi.counts.q, baseline.q);
+    assert.equal(host.roamApi.counts.pull, baseline.pull);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 3);
     assert.equal(monthSnap.days.year?.title, "2026");
     assert.deepEqual(monthSnap.days.weeks.map((w) => w.title), ["2026-W12"]);
     assert.deepEqual(monthSnap.days.days.map((d) => d.uid), ["03-12-2026", "03-18-2026", "03-24-2026"]);
 
-    // Year page
+    // Year page: 1 title meta = 1 extra pull_many, 0 extra q/pull
     host.roamApi.resetCounts();
     const yearSnap = host.snapshot("p-year-2026", settings);
-    const yearExtra = totalCalls() - baseline;
-    assert.ok(yearExtra < 6, `year page extra calls (${yearExtra}) must be < 6`);
+    assert.equal(host.roamApi.counts.q, baseline.q);
+    assert.equal(host.roamApi.counts.pull, baseline.pull);
+    assert.equal(host.roamApi.counts.pull_many - baseline.pull_many, 1);
     assert.deepEqual(yearSnap.days.months.map((m) => m.title), ["March 2026"]);
   }
 });
@@ -370,7 +393,7 @@ test("calendar feature nodeMenu hides link items without add feature and invokes
   assert.deepEqual(cal.nodeMenu("p-alpha", { uid: "p-alpha", kind: "page", title: "Project Alpha" }), []);
 });
 
-test("calendar open and month change each cost exactly two queries (one dayStates call)", () => {
+test("calendar open and month change each cost one pull_many and zero queries", () => {
   const graph = createGraph(new Date(2026, 11, 15));
   const host = createFakeHost(graph);
   const lifecycle = createLifecycle();
@@ -451,18 +474,15 @@ test("calendar open and month change each cost exactly two queries (one dayState
 
   host.roamApi.resetCounts();
   cal.open("03-18-2026");
-  assert.equal(host.roamApi.counts.q, 2, "opening calendar popover must cost 2 queries");
-  assert.equal(host.roamApi.counts.pull, 0);
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 0, pull_many: 1 }, "opening calendar popover must cost 1 pull_many and 0 queries");
 
   host.roamApi.resetCounts();
   cal.stepMonth(1);
-  assert.equal(host.roamApi.counts.q, 2, "changing month must cost 2 queries");
-  assert.equal(host.roamApi.counts.pull, 0);
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 0, pull_many: 1 }, "changing month must cost 1 pull_many and 0 queries");
 
   host.roamApi.resetCounts();
   cal.stepMonth(-1);
-  assert.equal(host.roamApi.counts.q, 2, "changing month back must cost 2 queries");
-  assert.equal(host.roamApi.counts.pull, 0);
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 0, pull_many: 1 }, "changing month back must cost 1 pull_many and 0 queries");
 
   lifecycle.dispose();
 });
