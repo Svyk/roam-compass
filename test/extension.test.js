@@ -53,6 +53,13 @@ const SETTING_IDS = [
   "compass-wander-seconds",
   "compass-labels",
   "compass-hover-dim",
+  "compass-trail-strip",
+  "compass-layout-density",
+  "compass-layout-north-columns",
+  "compass-layout-south-columns",
+  "compass-layout-node-width",
+  "compass-layout-wrap",
+  "compass-layout-edges",
 ];
 
 const SWITCH_IDS = [
@@ -83,6 +90,8 @@ const SWITCH_IDS = [
   "compass-on-this-day",
   "compass-done-tasks",
   "compass-labels",
+  "compass-trail-strip",
+  "compass-layout-wrap",
 ];
 
 const SELECT_ITEMS = {
@@ -92,6 +101,8 @@ const SELECT_ITEMS = {
   "compass-mindmap-direction": ["right", "left", "balanced"],
   "compass-hover-dim": ["always", "alt", "never"],
   "compass-links-side": ["children", "friends"],
+  "compass-layout-density": ["compact", "regular", "roomy"],
+  "compass-layout-edges": ["curved", "straight"],
 };
 
 function versionHost() {
@@ -267,7 +278,14 @@ test("extension exports the Roam lifecycle contract and survives repeated unload
     assert.equal(api.settings.get("compass-links-side"), "children");
     assert.equal(api.settings.get("compass-side-sizes"), '{"version":1,"sides":{}}');
     assert.equal(api.settings.get("compass-hidden-here"), '{"version":1,"centers":{}}');
-    assert.equal(api.panel.settings.length, 47);
+    assert.equal(api.settings.get("compass-trail-strip"), true);
+    assert.equal(api.settings.get("compass-layout-density"), "regular");
+    assert.equal(api.settings.get("compass-layout-north-columns"), "3");
+    assert.equal(api.settings.get("compass-layout-south-columns"), "4");
+    assert.equal(api.settings.get("compass-layout-node-width"), "180");
+    assert.equal(api.settings.get("compass-layout-wrap"), false);
+    assert.equal(api.settings.get("compass-layout-edges"), "curved");
+    assert.equal(api.panel.settings.length, 54);
     assert.deepEqual(api.panel.settings.map((row) => row.id), SETTING_IDS);
     const pairSentence = "Write `Name|Partner` to pair two fields so each end gets its own word.";
     for (const id of ["compass-north", "compass-south", "compass-previous", "compass-next"]) {

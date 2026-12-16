@@ -1,11 +1,28 @@
 import { hiddenUids as baseHiddenUids } from "../../model/batch7.js";
 import { groupNodes } from "../../model/group.js";
+import {
+  DENSITY_OPTIONS,
+  EDGE_STYLES,
+  LAYOUT_DEFAULTS,
+  normalizeLayoutOptions,
+} from "../../model/layout.js";
 import { buildNeighborhood } from "../../model/neighborhood.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
 
 const EXPANDABLE_ZONES = new Set(["north", "south", "west", "east"]);
 const SUB_CAP = 4;
+
+const DENSITY_LABELS = Object.freeze({
+  compact: "Compact",
+  regular: "Regular",
+  roomy: "Roomy",
+});
+
+const EDGE_LABELS = Object.freeze({
+  curved: "Curved",
+  straight: "Straight",
+});
 
 function isExpandableNeighbor(node) {
   if (!node || typeof node.uid !== "string" || !node.uid) return false;
@@ -15,12 +32,30 @@ function isExpandableNeighbor(node) {
   return true;
 }
 
+function readLayoutFromSettings(settings) {
+  return normalizeLayoutOptions({
+    density: settings?.layoutDensity,
+    northColumns: settings?.layoutNorthColumns,
+    southColumns: settings?.layoutSouthColumns,
+    nodeWidth: settings?.layoutNodeWidth,
+    wrapLabels: settings?.layoutWrap,
+    edges: settings?.layoutEdges,
+  });
+}
+
 export function createLayoutOptions(ctx) {
+  const initial = readLayoutFromSettings(ctx?.state?.settings);
   let groupOn = Boolean(ctx?.state?.settings?.group);
   let expandedOn = Boolean(ctx?.state?.settings?.expanded);
   let flipOn = Boolean(ctx?.state?.settings?.flip);
   let oneSidedOn = Boolean(ctx?.state?.settings?.oneSided);
   let trackpadOn = Boolean(ctx?.state?.settings?.trackpad);
+  let density = initial.density;
+  let northColumns = initial.northColumns;
+  let southColumns = initial.southColumns;
+  let nodeWidth = initial.nodeWidth;
+  let wrapLabelsOn = initial.wrapLabels;
+  let edgesStyle = initial.edges;
   let saving = 0;
 
   const unfoldedByCenter = new Map();
@@ -39,6 +74,19 @@ export function createLayoutOptions(ctx) {
     : (ctx?.button?.("compass-expanded", "Expanded", "Expanded view") ?? null);
 
   let layoutPanel = null;
+  let resetAllBtn = null;
+  const resetBtns = new Map();
+  const densityBtns = new Map();
+  const edgeBtns = new Map();
+  let northValEl = null;
+  let northDecBtn = null;
+  let northIncBtn = null;
+  let southValEl = null;
+  let southDecBtn = null;
+  let southIncBtn = null;
+  let widthValEl = null;
+  let widthRange = null;
+  let wrapToggleBtn = null;
   let flipToggleBtn = null;
   let oneSidedToggleBtn = null;
   let trackpadToggleBtn = null;
@@ -48,17 +96,61 @@ export function createLayoutOptions(ctx) {
     return Boolean(layoutPanel && !layoutPanel.hidden);
   }
 
+  function hasNonDefaultLayoutOption() {
+    return density !== LAYOUT_DEFAULTS.density
+      || northColumns !== LAYOUT_DEFAULTS.northColumns
+      || southColumns !== LAYOUT_DEFAULTS.southColumns
+      || nodeWidth !== LAYOUT_DEFAULTS.nodeWidth
+      || wrapLabelsOn !== LAYOUT_DEFAULTS.wrapLabels
+      || edgesStyle !== LAYOUT_DEFAULTS.edges
+      || flipOn
+      || oneSidedOn
+      || trackpadOn;
+  }
+
   function syncLayoutPanel() {
     if (layoutButton) layoutButton.setAttribute("aria-expanded", isLayoutPanelOpen() ? "true" : "false");
+    for (const [opt, btn] of densityBtns) {
+      btn.setAttribute("aria-pressed", density === opt ? "true" : "false");
+    }
+    for (const [opt, btn] of edgeBtns) {
+      btn.setAttribute("aria-pressed", edgesStyle === opt ? "true" : "false");
+    }
+    if (northValEl) northValEl.textContent = String(northColumns);
+    if (northDecBtn) northDecBtn.disabled = northColumns <= 1;
+    if (northIncBtn) northIncBtn.disabled = northColumns >= 6;
+    if (southValEl) southValEl.textContent = String(southColumns);
+    if (southDecBtn) southDecBtn.disabled = southColumns <= 1;
+    if (southIncBtn) southIncBtn.disabled = southColumns >= 8;
+    if (widthValEl) widthValEl.textContent = `${nodeWidth}px`;
+    if (widthRange && Number(widthRange.value) !== nodeWidth) widthRange.value = String(nodeWidth);
+
     const syncRow = (btn, on) => {
       if (!btn) return;
       btn.setAttribute("aria-pressed", on ? "true" : "false");
       const st = btn.querySelector(".compass-layout-state");
       if (st) st.textContent = on ? "On" : "Off";
     };
+    syncRow(wrapToggleBtn, wrapLabelsOn);
     syncRow(flipToggleBtn, flipOn);
     syncRow(oneSidedToggleBtn, oneSidedOn);
     syncRow(trackpadToggleBtn, trackpadOn);
+
+    const isDefault = {
+      density: density === LAYOUT_DEFAULTS.density,
+      northColumns: northColumns === LAYOUT_DEFAULTS.northColumns,
+      southColumns: southColumns === LAYOUT_DEFAULTS.southColumns,
+      nodeWidth: nodeWidth === LAYOUT_DEFAULTS.nodeWidth,
+      wrapLabels: wrapLabelsOn === LAYOUT_DEFAULTS.wrapLabels,
+      edges: edgesStyle === LAYOUT_DEFAULTS.edges,
+      flip: !flipOn,
+      oneSided: !oneSidedOn,
+      trackpad: !trackpadOn,
+    };
+    for (const [key, btn] of resetBtns) {
+      btn.disabled = Boolean(isDefault[key]);
+    }
+    if (resetAllBtn) resetAllBtn.disabled = !hasNonDefaultLayoutOption();
   }
 
   function closeLayoutPanel({ restoreFocus = false } = {}) {
@@ -81,7 +173,7 @@ export function createLayoutOptions(ctx) {
     syncLayoutPanel();
     layoutPanelJustOpened = true;
     Promise.resolve().then(() => { layoutPanelJustOpened = false; });
-    flipToggleBtn?.focus?.({ preventScroll: true });
+    densityBtns.get(density)?.focus?.({ preventScroll: true });
   }
 
   function toggleLayoutPanel() {
@@ -105,19 +197,164 @@ export function createLayoutOptions(ctx) {
     layoutPanel.hidden = true;
     layoutPanel.setAttribute("role", "dialog");
     layoutPanel.setAttribute("aria-label", "Layout options");
-    layoutPanel.append(ctx.el("p", "compass-panel-title", "Layout"));
+
+    const head = ctx.el("div", "compass-layout-head");
+    head.append(ctx.el("p", "compass-panel-title compass-layout-title", "Layout"));
+    resetAllBtn = ctx.button("compass-layout-reset-all", "Reset all", "Reset all layout options");
+    ctx?.lifecycle?.event?.(resetAllBtn, "click", ctx.guard ? ctx.guard(() => resetAllOptions()) : () => resetAllOptions());
+    head.append(resetAllBtn);
+    layoutPanel.append(head);
+
     const list = ctx.el("div", "compass-layout-list");
-    const makeRow = (label, handler) => {
+    const guardWrap = (fn) => (ctx.guard ? ctx.guard(fn) : fn);
+    const makeResetBtn = (key, title, handler) => {
+      const btn = typeof ctx.iconButton === "function"
+        ? ctx.iconButton("compass-layout-reset", "reset", title)
+        : ctx.button("compass-layout-reset", "↺", title);
+      btn.dataset.reset = key;
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(handler));
+      resetBtns.set(key, btn);
+      return btn;
+    };
+
+    // 1. Density
+    const densityCtrl = ctx.el("div", "compass-layout-control");
+    densityCtrl.dataset.control = "density";
+    const densityTop = ctx.el("div", "compass-layout-control-head");
+    densityTop.append(
+      ctx.el("span", "compass-layout-label", "Density"),
+      makeResetBtn("density", "Reset density", () => setDensity(LAYOUT_DEFAULTS.density)),
+    );
+    const densitySeg = ctx.el("div", "compass-layout-seg");
+    densitySeg.setAttribute("role", "group");
+    densitySeg.setAttribute("aria-label", "Density");
+    for (const opt of DENSITY_OPTIONS) {
+      const btn = ctx.button("compass-layout-seg-btn", DENSITY_LABELS[opt]);
+      btn.dataset.density = opt;
+      btn.setAttribute("aria-pressed", density === opt ? "true" : "false");
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(() => setDensity(opt)));
+      densityBtns.set(opt, btn);
+      densitySeg.append(btn);
+    }
+    densityCtrl.append(densityTop, densitySeg);
+    list.append(densityCtrl);
+
+    // 2. Parent columns
+    const northCtrl = ctx.el("div", "compass-layout-control compass-layout-row-inline");
+    northCtrl.dataset.control = "northColumns";
+    northCtrl.append(ctx.el("span", "compass-layout-label", "Parent columns"));
+    const northRight = ctx.el("div", "compass-layout-inline-right");
+    const northStepper = ctx.el("div", "compass-layout-stepper");
+    northDecBtn = ctx.button("compass-layout-step", "−", "Fewer parent columns");
+    northDecBtn.dataset.step = "down";
+    northValEl = ctx.el("span", "compass-layout-value", String(northColumns));
+    northIncBtn = ctx.button("compass-layout-step", "+", "More parent columns");
+    northIncBtn.dataset.step = "up";
+    ctx?.lifecycle?.event?.(northDecBtn, "click", guardWrap(() => setNorthColumns(northColumns - 1)));
+    ctx?.lifecycle?.event?.(northIncBtn, "click", guardWrap(() => setNorthColumns(northColumns + 1)));
+    northStepper.append(northDecBtn, northValEl, northIncBtn);
+    northRight.append(
+      northStepper,
+      makeResetBtn("northColumns", "Reset parent columns", () => setNorthColumns(LAYOUT_DEFAULTS.northColumns)),
+    );
+    northCtrl.append(northRight);
+    list.append(northCtrl);
+
+    // 3. Child columns
+    const southCtrl = ctx.el("div", "compass-layout-control compass-layout-row-inline");
+    southCtrl.dataset.control = "southColumns";
+    southCtrl.append(ctx.el("span", "compass-layout-label", "Child columns"));
+    const southRight = ctx.el("div", "compass-layout-inline-right");
+    const southStepper = ctx.el("div", "compass-layout-stepper");
+    southDecBtn = ctx.button("compass-layout-step", "−", "Fewer child columns");
+    southDecBtn.dataset.step = "down";
+    southValEl = ctx.el("span", "compass-layout-value", String(southColumns));
+    southIncBtn = ctx.button("compass-layout-step", "+", "More child columns");
+    southIncBtn.dataset.step = "up";
+    ctx?.lifecycle?.event?.(southDecBtn, "click", guardWrap(() => setSouthColumns(southColumns - 1)));
+    ctx?.lifecycle?.event?.(southIncBtn, "click", guardWrap(() => setSouthColumns(southColumns + 1)));
+    southStepper.append(southDecBtn, southValEl, southIncBtn);
+    southRight.append(
+      southStepper,
+      makeResetBtn("southColumns", "Reset child columns", () => setSouthColumns(LAYOUT_DEFAULTS.southColumns)),
+    );
+    southCtrl.append(southRight);
+    list.append(southCtrl);
+
+    // 4. Node width
+    const widthCtrl = ctx.el("div", "compass-layout-control");
+    widthCtrl.dataset.control = "nodeWidth";
+    const widthTop = ctx.el("div", "compass-layout-control-head");
+    const widthLabelWrap = ctx.el("span", "compass-layout-label-wrap");
+    widthValEl = ctx.el("span", "compass-layout-value", `${nodeWidth}px`);
+    widthLabelWrap.append(ctx.el("span", "compass-layout-label", "Node width"), widthValEl);
+    widthTop.append(
+      widthLabelWrap,
+      makeResetBtn("nodeWidth", "Reset node width", () => setNodeWidth(LAYOUT_DEFAULTS.nodeWidth)),
+    );
+    widthRange = ctx.el("input", "compass-layout-range");
+    widthRange.type = "range";
+    widthRange.min = "120";
+    widthRange.max = "300";
+    widthRange.step = "10";
+    widthRange.value = String(nodeWidth);
+    widthRange.dataset.layoutInput = "nodeWidth";
+    widthRange.setAttribute("aria-label", "Node width");
+    const onWidthChange = guardWrap(() => setNodeWidth(Number(widthRange.value)));
+    ctx?.lifecycle?.event?.(widthRange, "input", onWidthChange);
+    ctx?.lifecycle?.event?.(widthRange, "change", onWidthChange);
+    widthCtrl.append(widthTop, widthRange);
+    list.append(widthCtrl);
+
+    // 5. Wrap labels
+    const makeToggleRow = (key, label, toggleHandler, resetHandler) => {
+      const wrap = ctx.el("div", "compass-layout-toggle-row");
+      wrap.dataset.control = key;
       const row = ctx.button("compass-layout-toggle");
+      row.dataset.option = key;
       row.setAttribute("aria-pressed", "false");
       row.append(ctx.el("span", "", label), ctx.el("span", "compass-layout-state", "Off"));
-      ctx?.lifecycle?.event?.(row, "click", ctx.guard ? ctx.guard(handler) : handler);
-      list.append(row);
+      ctx?.lifecycle?.event?.(row, "click", guardWrap(toggleHandler));
+      wrap.append(row, makeResetBtn(key, `Reset ${label.toLowerCase()}`, resetHandler));
+      list.append(wrap);
       return row;
     };
-    flipToggleBtn = makeRow("Flip East–West", () => toggleFlip());
-    oneSidedToggleBtn = makeRow("One-sided layout", () => toggleOneSided());
-    trackpadToggleBtn = makeRow("Trackpad navigation", () => toggleTrackpad());
+
+    wrapToggleBtn = makeToggleRow(
+      "wrapLabels",
+      "Wrap labels to two lines",
+      () => toggleWrapLabels(),
+      () => setWrapLabels(LAYOUT_DEFAULTS.wrapLabels),
+    );
+
+    // 6. Edges
+    const edgesCtrl = ctx.el("div", "compass-layout-control");
+    edgesCtrl.dataset.control = "edges";
+    const edgesTop = ctx.el("div", "compass-layout-control-head");
+    edgesTop.append(
+      ctx.el("span", "compass-layout-label", "Edges"),
+      makeResetBtn("edges", "Reset edges", () => setEdgesStyle(LAYOUT_DEFAULTS.edges)),
+    );
+    const edgesSeg = ctx.el("div", "compass-layout-seg compass-layout-seg-2");
+    edgesSeg.setAttribute("role", "group");
+    edgesSeg.setAttribute("aria-label", "Edges");
+    for (const opt of EDGE_STYLES) {
+      const btn = ctx.button("compass-layout-seg-btn", EDGE_LABELS[opt]);
+      btn.dataset.edges = opt;
+      btn.setAttribute("aria-pressed", edgesStyle === opt ? "true" : "false");
+      ctx?.lifecycle?.event?.(btn, "click", guardWrap(() => setEdgesStyle(opt)));
+      edgeBtns.set(opt, btn);
+      edgesSeg.append(btn);
+    }
+    edgesCtrl.append(edgesTop, edgesSeg);
+    list.append(edgesCtrl);
+
+    list.append(ctx.el("div", "compass-layout-sep"));
+
+    flipToggleBtn = makeToggleRow("flip", "Flip East–West", () => toggleFlip(), () => setFlip(false));
+    oneSidedToggleBtn = makeToggleRow("oneSided", "One-sided layout", () => toggleOneSided(), () => setOneSided(false));
+    trackpadToggleBtn = makeToggleRow("trackpad", "Trackpad navigation", () => toggleTrackpad(), () => setTrackpad(false));
+
     layoutPanel.append(list);
     ctx?.lifecycle?.node?.(layoutPanel, ctx.dom.root);
     ctx?.lifecycle?.event?.(layoutPanel, "keydown", (event) => {
@@ -162,16 +399,29 @@ export function createLayoutOptions(ctx) {
     else delete root.dataset.flip;
     if (activeCompass && oneSidedOn) root.dataset.oneSided = "true";
     else delete root.dataset.oneSided;
+    if (activeCompass && wrapLabelsOn) root.dataset.wrapLabels = "true";
+    else delete root.dataset.wrapLabels;
+    if (activeCompass && density !== LAYOUT_DEFAULTS.density) root.dataset.density = density;
+    else delete root.dataset.density;
+    if (activeCompass && edgesStyle !== LAYOUT_DEFAULTS.edges) root.dataset.edges = edgesStyle;
+    else delete root.dataset.edges;
   }
 
   function onSettings(settings) {
     childrenCache.clear();
     if (!settings || saving > 0) return;
+    const next = readLayoutFromSettings(settings);
     groupOn = Boolean(settings.group);
     expandedOn = Boolean(settings.expanded);
     flipOn = Boolean(settings.flip);
     oneSidedOn = Boolean(settings.oneSided);
     trackpadOn = Boolean(settings.trackpad);
+    density = next.density;
+    northColumns = next.northColumns;
+    southColumns = next.southColumns;
+    nodeWidth = next.nodeWidth;
+    wrapLabelsOn = next.wrapLabels;
+    edgesStyle = next.edges;
     syncButtons();
   }
 
@@ -224,19 +474,126 @@ export function createLayoutOptions(ctx) {
     await persistOption(SETTING_IDS.expanded, expandedOn);
   }
 
-  async function toggleFlip() {
-    flipOn = !flipOn;
+  async function setFlip(nextVal) {
+    const value = Boolean(nextVal);
+    if (flipOn === value) return;
+    flipOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.flip, flipOn, { fit: true });
   }
 
-  async function toggleOneSided() {
-    oneSidedOn = !oneSidedOn;
+  async function toggleFlip() {
+    await setFlip(!flipOn);
+  }
+
+  async function setOneSided(nextVal) {
+    const value = Boolean(nextVal);
+    if (oneSidedOn === value) return;
+    oneSidedOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.oneSided, oneSidedOn, { rebuild: true, fit: true });
   }
 
-  async function toggleTrackpad() {
-    trackpadOn = !trackpadOn;
+  async function toggleOneSided() {
+    await setOneSided(!oneSidedOn);
+  }
+
+  async function setTrackpad(nextVal) {
+    const value = Boolean(nextVal);
+    if (trackpadOn === value) return;
+    trackpadOn = value;
+    syncButtons();
     await persistOption(SETTING_IDS.trackpad, trackpadOn);
+  }
+
+  async function toggleTrackpad() {
+    await setTrackpad(!trackpadOn);
+  }
+
+  async function setDensity(nextVal) {
+    const value = DENSITY_OPTIONS.includes(nextVal) ? nextVal : LAYOUT_DEFAULTS.density;
+    if (density === value) return;
+    density = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutDensity, density, { fit: true });
+  }
+
+  async function setNorthColumns(nextVal) {
+    const value = normalizeLayoutOptions({ northColumns: nextVal }).northColumns;
+    if (northColumns === value) return;
+    northColumns = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutNorthColumns, String(northColumns), { fit: true });
+  }
+
+  async function setSouthColumns(nextVal) {
+    const value = normalizeLayoutOptions({ southColumns: nextVal }).southColumns;
+    if (southColumns === value) return;
+    southColumns = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutSouthColumns, String(southColumns), { fit: true });
+  }
+
+  async function setNodeWidth(nextVal) {
+    const value = normalizeLayoutOptions({ nodeWidth: nextVal }).nodeWidth;
+    if (nodeWidth === value) return;
+    nodeWidth = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutNodeWidth, String(nodeWidth), { fit: true });
+  }
+
+  async function setWrapLabels(nextVal) {
+    const value = Boolean(nextVal);
+    if (wrapLabelsOn === value) return;
+    wrapLabelsOn = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutWrap, wrapLabelsOn, { fit: true });
+  }
+
+  async function toggleWrapLabels() {
+    await setWrapLabels(!wrapLabelsOn);
+  }
+
+  async function setEdgesStyle(nextVal) {
+    const value = EDGE_STYLES.includes(nextVal) ? nextVal : LAYOUT_DEFAULTS.edges;
+    if (edgesStyle === value) return;
+    edgesStyle = value;
+    syncButtons();
+    await persistOption(SETTING_IDS.layoutEdges, edgesStyle);
+  }
+
+  async function resetAllOptions() {
+    if (!hasNonDefaultLayoutOption()) return;
+    const needRebuild = oneSidedOn;
+    density = LAYOUT_DEFAULTS.density;
+    northColumns = LAYOUT_DEFAULTS.northColumns;
+    southColumns = LAYOUT_DEFAULTS.southColumns;
+    nodeWidth = LAYOUT_DEFAULTS.nodeWidth;
+    wrapLabelsOn = LAYOUT_DEFAULTS.wrapLabels;
+    edgesStyle = LAYOUT_DEFAULTS.edges;
+    flipOn = false;
+    oneSidedOn = false;
+    trackpadOn = false;
+    syncButtons();
+    saving += 1;
+    try {
+      await ctx?.saveSetting?.(SETTING_IDS.layoutDensity, density);
+      await ctx?.saveSetting?.(SETTING_IDS.layoutNorthColumns, String(northColumns));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutSouthColumns, String(southColumns));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutNodeWidth, String(nodeWidth));
+      await ctx?.saveSetting?.(SETTING_IDS.layoutWrap, wrapLabelsOn);
+      await ctx?.saveSetting?.(SETTING_IDS.layoutEdges, edgesStyle);
+      await ctx?.saveSetting?.(SETTING_IDS.flip, false);
+      await ctx?.saveSetting?.(SETTING_IDS.oneSided, false);
+      await ctx?.saveSetting?.(SETTING_IDS.trackpad, false);
+      if (needRebuild) ctx?.rebuild?.();
+      ctx?.render?.();
+      if (isCompassView()) ctx?.fit?.(true);
+    } catch (error) {
+      console.error("[compass] layout reset", error);
+    } finally {
+      saving -= 1;
+    }
   }
 
   function transformHood(hood) {
@@ -291,6 +648,12 @@ export function createLayoutOptions(ctx) {
     const next = { ...options };
     if (flipOn) next.flip = true;
     if (oneSidedOn) next.oneSided = true;
+    if (density !== LAYOUT_DEFAULTS.density) next.density = density;
+    if (northColumns !== LAYOUT_DEFAULTS.northColumns) next.northColumns = northColumns;
+    if (southColumns !== LAYOUT_DEFAULTS.southColumns) next.southColumns = southColumns;
+    if (nodeWidth !== LAYOUT_DEFAULTS.nodeWidth) next.nodeWidth = nodeWidth;
+    if (wrapLabelsOn) next.wrapLabels = true;
+    if (edgesStyle !== LAYOUT_DEFAULTS.edges) next.edges = edgesStyle;
     if (expandedOn) {
       const hood = ctx?.state?.hood;
       const centerUid = hood?.center?.uid || ctx?.state?.current || "";

@@ -9,27 +9,172 @@
 .compass-root .compass-layout-panel {
   position: absolute;
   z-index: 10;
-  width: 240px;
+  width: 296px;
   max-width: calc(100% - 16px);
+  max-height: calc(100% - 64px);
+  overflow-y: auto;
   font-size: 13px;
+}
+
+.compass-root .compass-layout-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 10px;
+}
+
+.compass-root .compass-layout-title {
+  margin: 0;
+}
+
+.compass-root .compass-layout-reset-all {
+  padding: 2px 8px;
+  font-size: 11.5px;
+  border-color: var(--compass-faint);
 }
 
 .compass-root .compass-layout-list {
   display: flex;
   flex-direction: column;
+  gap: 8px;
+}
+
+.compass-root .compass-layout-control {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.compass-root .compass-layout-control-head,
+.compass-root .compass-layout-row-inline {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.compass-root .compass-layout-row-inline {
+  flex-direction: row;
+}
+
+.compass-root .compass-layout-label-wrap {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.compass-root .compass-layout-label {
+  font-size: 12px;
+  font-weight: 500;
+}
+
+.compass-root .compass-layout-value {
+  font-size: 11.5px;
+  color: var(--compass-muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.compass-root .compass-layout-inline-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.compass-root .compass-layout-stepper {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.compass-root .compass-layout-stepper .compass-layout-value {
+  min-width: 18px;
+  text-align: center;
+  color: var(--compass-ink);
+  font-weight: 600;
+}
+
+.compass-root .compass-layout-step {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: var(--compass-faint);
+  font-size: 13px;
+  line-height: 1;
+}
+
+.compass-root .compass-layout-seg {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 4px;
+}
+
+.compass-root .compass-layout-seg-2 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.compass-root .compass-layout-seg-btn {
+  padding: 3px 6px;
+  font-size: 12px;
+  border-color: var(--compass-faint);
+}
+
+.compass-root .compass-layout-seg-btn[aria-pressed="true"] {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 13%, var(--compass-paper));
+  font-weight: 600;
+}
+
+.compass-root .compass-layout-range {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--compass-accent);
+  cursor: pointer;
+}
+
+.compass-root .compass-layout-toggle-row {
+  display: flex;
+  align-items: center;
   gap: 6px;
 }
 
 .compass-root .compass-layout-toggle {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  width: 100%;
+  min-width: 0;
   padding: 5px 8px;
   border-color: transparent;
   text-align: left;
   font-size: 12.5px;
+}
+
+.compass-root .compass-layout-reset {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-layout-reset:not(:disabled):hover {
+  color: var(--compass-ink);
+  border-color: var(--compass-faint);
+}
+
+.compass-root .compass-layout-sep {
+  height: 1px;
+  margin: 2px 0;
+  background: var(--compass-faint);
 }
 
 .compass-root .compass-layout-toggle[aria-pressed="true"] {
@@ -216,4 +361,33 @@
   left: auto;
   right: 40px;
   top: calc(50% + 36px);
+}
+
+/* Two-line label wrapping (no vertical clipping for descenders or CJK) */
+.compass-root[data-wrap-labels="true"] .compass-node:not(.compass-node-center) .compass-node-title {
+  display: -webkit-box;
+  padding: 3px 0;
+  line-height: 1.35;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+.compass-root[data-wrap-labels="true"] .compass-node[data-style="sibling"] .compass-node-title {
+  padding: 2px 0;
+  line-height: 1.32;
+}
+
+.compass-root[data-wrap-labels="true"] .compass-node.compass-node-expanded > .compass-node-title {
+  height: auto;
+  min-height: 30px;
+  padding: 3px 10px;
+  line-height: 1.35;
+}
+
+.compass-root[data-wrap-labels="true"] .compass-node.compass-node-expanded > .compass-node-thumb + .compass-node-title,
+.compass-root[data-wrap-labels="true"] .compass-node.compass-node-expanded > .compass-node-icon + .compass-node-title {
+  padding-left: 0;
 }

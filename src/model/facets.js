@@ -3,16 +3,32 @@ import { HUES, isHue } from "./hues.js";
 
 export const FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
 
-const VALID_SOURCES = new Set(["attribute", "type", "role", "kind", "rule"]);
-const AUTO_SOURCES = new Set(["attribute", "type", "kind"]);
-const VALID_LAYOUTS = new Set(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
-const VALID_ROLES = new Set(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
-const VALID_KINDS = new Set(["page", "block", "drawing", "region", "board", "card", "empty"]);
-const RULE_SINGLE_FIELDS = new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
-const RULE_OPS = new Set(["exists", "missing", "is", "is-not", "contains", "not-contains"]);
-const VALUE_OPS = new Set(["is", "is-not", "contains", "not-contains"]);
-const RESERVED_CATEGORY_IDS = new Set(["unassigned", "conflicting"]);
-const ID_PATTERN = /^[a-z0-9-]+$/;
+export const FACET_SCHEMA = Object.freeze({
+  idPattern: "^[a-z0-9-]+$",
+  sources: Object.freeze(["attribute", "type", "role", "kind", "rule"]),
+  autoSources: Object.freeze(["attribute", "type", "kind"]),
+  layouts: Object.freeze(["circular", "concentric", "horizontal", "vertical", "quadrants"]),
+  roles: Object.freeze(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]),
+  kinds: Object.freeze(["page", "block", "drawing", "region", "board", "card", "empty"]),
+  ruleFields: Object.freeze(["title", "kind", "group", "type", "role", "zone", "style", "label"]),
+  ruleOperators: Object.freeze(["exists", "missing", "is", "is-not", "contains", "not-contains"]),
+  valueOperators: Object.freeze(["is", "is-not", "contains", "not-contains"]),
+  reservedCategoryIds: Object.freeze(["unassigned", "conflicting"]),
+  colors: HUES,
+  minCategories: 2,
+  maxCategories: 7,
+});
+
+const VALID_SOURCES = new Set(FACET_SCHEMA.sources);
+const AUTO_SOURCES = new Set(FACET_SCHEMA.autoSources);
+const VALID_LAYOUTS = new Set(FACET_SCHEMA.layouts);
+const VALID_ROLES = new Set(FACET_SCHEMA.roles);
+const VALID_KINDS = new Set(FACET_SCHEMA.kinds);
+const RULE_SINGLE_FIELDS = new Set(FACET_SCHEMA.ruleFields);
+const RULE_OPS = new Set(FACET_SCHEMA.ruleOperators);
+const VALUE_OPS = new Set(FACET_SCHEMA.valueOperators);
+const RESERVED_CATEGORY_IDS = new Set(FACET_SCHEMA.reservedCategoryIds);
+const ID_PATTERN = new RegExp(FACET_SCHEMA.idPattern);
 const LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
 
 const STATUS_NEUTRAL_COLOR = "grey";
@@ -305,8 +321,8 @@ export function validatePreset(raw) {
     } else {
       categories = "auto";
     }
-  } else if (!Array.isArray(rawCategories) || rawCategories.length < 2 || rawCategories.length > 7) {
-    errors.push("A preset needs 2 to 7 categories.");
+  } else if (!Array.isArray(rawCategories) || rawCategories.length < FACET_SCHEMA.minCategories || rawCategories.length > FACET_SCHEMA.maxCategories) {
+    errors.push(`A preset needs ${FACET_SCHEMA.minCategories} to ${FACET_SCHEMA.maxCategories} categories.`);
   } else if (VALID_SOURCES.has(source)) {
     const seenIds = new Set();
     const normalized = rawCategories.map((cat, idx) => validateCategory(cat, idx, source, seenIds, errors));

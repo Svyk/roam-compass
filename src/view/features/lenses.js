@@ -14,8 +14,14 @@ import {
   typesPresent,
   validateLens,
 } from "../../model/lens.js";
+import {
+  buildLensPrompt,
+  detectNameClash,
+  parsePastedLenses,
+  resolveNameClash,
+} from "../../model/prompt.js";
 import { SETTING_IDS } from "../../settings.js";
-import { copyText } from "../clipboard.js";
+import { copyText, readClipboardText } from "../clipboard.js";
 
 const VIEW_BUTTONS = [
   ["compass", "Compass"],
@@ -166,6 +172,7 @@ export function createLenses(ctx) {
   let panelOpen = false;
   let editorState = null;
   let importState = null;
+  let pasteState = null;
   let savingCount = 0;
 
   const barBtn = typeof ctx.iconButton === "function"
@@ -303,14 +310,18 @@ export function createLenses(ctx) {
   const lensList = ctx.el("div", "compass-gl-list");
   const lensFooter = ctx.el("div", "compass-gl-footer");
   const newLensBtn = ctx.button("compass-gl-new", "New lens");
+  const copyPromptBtn = ctx.button("compass-gl-copy-prompt", "Copy prompt");
+  const pasteBtn = ctx.button("compass-gl-paste-open", "Paste");
   const importBtn = ctx.button("compass-gl-import-open", "Import");
   const examplesBtn = ctx.button("compass-gl-examples", "Add examples");
-  lensFooter.append(newLensBtn, importBtn, examplesBtn);
+  lensFooter.append(newLensBtn, copyPromptBtn, pasteBtn, importBtn, examplesBtn);
   const editorWrap = ctx.el("div", "compass-gl-editor");
   editorWrap.hidden = true;
   const importWrap = ctx.el("div", "compass-gl-import");
   importWrap.hidden = true;
-  lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap);
+  const pasteWrap = ctx.el("div", "compass-gl-paste");
+  pasteWrap.hidden = true;
+  lensesSec.append(lensesHead, lensEmpty, lensList, lensFooter, editorWrap, importWrap, pasteWrap);
 
   panel.append(head, viewSec, showSec, hiddenHereSec, qfSec, reflowSec, lensesSec);
   ctx.lifecycle.node(panel, ctx.dom.root);
@@ -603,6 +614,7 @@ export function createLenses(ctx) {
       const editBtn = ctx.button("compass-gl-edit", "Edit");
       editBtn.addEventListener("click", () => {
         importState = null;
+        pasteState = null;
         editorState = makeEditorDraft(lens);
         renderLensesMode();
         positionPanel();
@@ -959,12 +971,132 @@ export function createLenses(ctx) {
     importWrap.append(areaField, errorsEl, actions);
   }
 
+  function graphContextForPrompt() {
+    const wordsFeature = ctx.features?.get?.("words");
+    const words = typeof wordsFeature?.knownWords === "function" ? wordsFeature.knownWords() : [];
+    const types = typeof wordsFeature?.knownTypes === "function" ? wordsFeature.knownTypes() : [];
+    return { words, types };
+  }
+
+  function commitPastedLenses(mode = "keep-both") {
+    if (!pasteState?.parsed?.ok) return Promise.resolve();
+    let nextList = lenses.map(cloneLens);
+    const addedNames = [];
+    for (const entry of pasteState.parsed.items) {
+      if (!entry.item) continue;
+      const res = resolveNameClash(entry.item, nextList, mode);
+      nextList = res.list;
+      addedNames.push(res.saved.name);
+    }
+    pasteState = null;
+    return persistLenses(nextList).then(() => {
+      const label = addedNames.length === 1 ? `Added lens "${addedNames[0]}".` : `Added ${addedNames.length} lenses.`;
+      ctx.setStatus(mode === "replace" ? label.replace(/^Added/, "Saved") : label);
+    });
+  }
+
+  function renderPasteBox() {
+    pasteWrap.replaceChildren();
+    if (!pasteState) return;
+    const state = pasteState;
+
+    const previewBox = ctx.el("div", "compass-gl-paste-preview");
+    const actionsBox = ctx.el("div", "compass-gl-form-actions");
+
+    function updatePreviewAndActions() {
+      previewBox.replaceChildren();
+      actionsBox.replaceChildren();
+
+      const parsed = state.parsed;
+      if (!parsed) {
+        previewBox.append(ctx.el("p", "compass-gl-paste-hint", "Paste lens JSON above to preview it before adding."));
+      } else if (!parsed.items.length) {
+        const errs = ctx.el("ul", "compass-gl-errors");
+        renderEditorErrors(errs, parsed.errors);
+        previewBox.append(errs);
+      } else {
+        for (const entry of parsed.items) {
+          const card = ctx.el("div", `compass-gl-preview-card${entry.ok ? "" : " is-invalid"}`);
+          card.append(ctx.el("div", "compass-gl-preview-name", entry.name));
+          const matchLine = ctx.el("div", "compass-gl-preview-line", `Matches: ${entry.matches}`);
+          matchLine.dataset.preview = "matches";
+          const doesLine = ctx.el("div", "compass-gl-preview-line", `Does: ${entry.does}`);
+          doesLine.dataset.preview = "does";
+          card.append(matchLine, doesLine);
+
+          if (entry.ok && entry.item) {
+            const clash = detectNameClash(entry.item, lenses);
+            if (clash) {
+              card.append(ctx.el("div", "compass-gl-preview-clash", `A lens named "${clash.name}" already exists.`));
+            }
+          }
+          if (!entry.ok && entry.errors.length) {
+            const errs = ctx.el("ul", "compass-gl-errors");
+            renderEditorErrors(errs, entry.errors);
+            card.append(errs);
+          }
+          previewBox.append(card);
+        }
+      }
+
+      const cancelBtn = ctx.button("compass-gl-cancel", "Cancel");
+      cancelBtn.addEventListener("click", () => {
+        pasteState = null;
+        renderLensesMode();
+        positionPanel();
+      });
+      actionsBox.append(cancelBtn);
+
+      const allValid = Boolean(parsed?.ok && parsed.items.length > 0);
+      const hasClash = allValid && parsed.items.some((entry) => entry.item && detectNameClash(entry.item, lenses));
+      if (hasClash) {
+        const replaceBtn = ctx.button("compass-gl-paste-replace", "Replace");
+        replaceBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("replace")));
+        const keepBothBtn = ctx.button("compass-gl-paste-keep-both compass-gl-save", "Keep both");
+        keepBothBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("keep-both")));
+        actionsBox.append(replaceBtn, keepBothBtn);
+      } else {
+        const addBtn = ctx.button("compass-gl-paste-add compass-gl-save", "Add");
+        addBtn.disabled = !allValid;
+        addBtn.addEventListener("click", ctx.guard(() => commitPastedLenses("keep-both")));
+        actionsBox.append(addBtn);
+      }
+      positionPanel();
+    }
+
+    if (state.showInput) {
+      if (state.clipboardRefused) {
+        pasteWrap.append(ctx.el("p", "compass-gl-paste-note", "Clipboard access was blocked. Paste the JSON below."));
+      }
+      const field = ctx.el("label", "compass-gl-field");
+      field.append(ctx.el("span", "compass-gl-label", "Paste lens JSON"));
+      const area = ctx.el("textarea", "compass-gl-paste-input");
+      area.placeholder = 'Paste lens JSON here…';
+      area.setAttribute("aria-label", "Paste lens JSON");
+      area.value = state.text;
+      area.addEventListener("input", () => {
+        state.text = area.value;
+        state.parsed = state.text.trim() ? parsePastedLenses(state.text) : null;
+        updatePreviewAndActions();
+      });
+      field.append(area);
+      pasteWrap.append(field);
+    }
+
+    pasteWrap.append(previewBox, actionsBox);
+    updatePreviewAndActions();
+    if (state.showInput) {
+      pasteWrap.querySelector(".compass-gl-paste-input")?.focus?.({ preventScroll: true });
+    }
+  }
+
   function renderLensesMode() {
     if (editorState) {
       lensEmpty.hidden = true;
       lensList.hidden = true;
       lensFooter.hidden = true;
       importWrap.hidden = true;
+      pasteWrap.hidden = true;
       editorWrap.hidden = false;
       renderEditor();
       return;
@@ -974,14 +1106,27 @@ export function createLenses(ctx) {
       lensList.hidden = true;
       lensFooter.hidden = true;
       editorWrap.hidden = true;
+      pasteWrap.hidden = true;
       importWrap.hidden = false;
       renderImportBox();
+      return;
+    }
+    if (pasteState) {
+      lensEmpty.hidden = true;
+      lensList.hidden = true;
+      lensFooter.hidden = true;
+      editorWrap.hidden = true;
+      importWrap.hidden = true;
+      pasteWrap.hidden = false;
+      renderPasteBox();
       return;
     }
     editorWrap.hidden = true;
     editorWrap.replaceChildren();
     importWrap.hidden = true;
     importWrap.replaceChildren();
+    pasteWrap.hidden = true;
+    pasteWrap.replaceChildren();
     lensFooter.hidden = false;
     renderLensList();
   }
@@ -994,7 +1139,7 @@ export function createLenses(ctx) {
     syncHiddenHereSection();
     syncQuickFilterSection();
     syncReflowSection();
-    if (!editorState && !importState) renderLensesMode();
+    if (!editorState && !importState && !pasteState) renderLensesMode();
     positionPanel();
   }
 
@@ -1015,6 +1160,7 @@ export function createLenses(ctx) {
     panelOpen = false;
     editorState = null;
     importState = null;
+    pasteState = null;
     panel.hidden = true;
     barBtn.setAttribute("aria-expanded", "false");
   }
@@ -1144,13 +1290,37 @@ export function createLenses(ctx) {
 
   ctx.lifecycle.event(newLensBtn, "click", () => {
     importState = null;
+    pasteState = null;
     editorState = makeEditorDraft(null);
     renderLensesMode();
     positionPanel();
   });
 
+  ctx.lifecycle.event(copyPromptBtn, "click", ctx.guard(async () => {
+    const prompt = buildLensPrompt(graphContextForPrompt());
+    const copied = await copyText(prompt);
+    ctx.setStatus(copied ? "Copied lens prompt." : "Could not copy lens prompt.");
+  }));
+
+  ctx.lifecycle.event(pasteBtn, "click", ctx.guard(async () => {
+    const clip = await readClipboardText();
+    editorState = null;
+    importState = null;
+    const text = clip.ok ? clip.text : "";
+    const trimmed = text.trim();
+    pasteState = {
+      text,
+      clipboardRefused: !clip.ok,
+      showInput: !clip.ok || !trimmed,
+      parsed: trimmed ? parsePastedLenses(text) : null,
+    };
+    renderLensesMode();
+    positionPanel();
+  }));
+
   ctx.lifecycle.event(importBtn, "click", () => {
     editorState = null;
+    pasteState = null;
     importState = { text: "", errors: [] };
     renderLensesMode();
     positionPanel();

@@ -19,6 +19,19 @@ function normalizeCap(raw) {
   return Math.trunc(parsed);
 }
 
+export function uniqueTrailEntries(entries) {
+  if (!Array.isArray(entries)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const entry of entries) {
+    const uid = typeof entry?.uid === "string" ? entry.uid : "";
+    if (!uid || seen.has(uid)) continue;
+    seen.add(uid);
+    out.push({ ...entry });
+  }
+  return out;
+}
+
 export function createTrail({ cap = DEFAULT_CAP, clock, now } = {}) {
   const limit = normalizeCap(cap);
   const readTime = typeof clock === "function"
@@ -59,6 +72,18 @@ export function createTrail({ cap = DEFAULT_CAP, clock, now } = {}) {
       const out = [];
       for (let i = items.length - 1; i >= 0; i -= 1) {
         out.push(copy(items[i]));
+      }
+      return out;
+    },
+
+    uniqueEntries() {
+      const seen = new Set();
+      const out = [];
+      for (let i = items.length - 1; i >= 0; i -= 1) {
+        const entry = items[i];
+        if (!entry?.uid || seen.has(entry.uid)) continue;
+        seen.add(entry.uid);
+        out.push(copy(entry));
       }
       return out;
     },

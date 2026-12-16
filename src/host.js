@@ -5,7 +5,7 @@ import { nearestWithContent, parseDayUid, shiftDayUid, yearAgoUid } from "./mode
 import { isReadOnlyAttribute, typedParentUids } from "./model/neighborhood.js";
 import { daysOfPeriod, monthsOfYear, parsePeriodTitle, periodsOfDay, weeksOfMonth } from "./model/periodic.js";
 import { planMove } from "./model/rewrite.js";
-import { drawingTitle, parseAttribute, plainText, tailShape, tokenMatches } from "./model/text.js";
+import { drawingTitle, parseAttribute, plainText, removeToken, scanRefs, tailShape, tokenMatches } from "./model/text.js";
 
 // Harc labels: attributes nested under a relation block (Role:: Lead under Owner::).
 const LABELS = "{:harc/_e [{:harc/a [:node/title :edit/time :create/time]} {:harc/v [:block/uid :node/title :edit/time :create/time :block/string :harc/v-string]}]}";
@@ -91,6 +91,7 @@ const RECENT_PAGES_QUERY = "[:find ?uid ?title ?edit ?create :where [?e :node/ti
 const RECENT_DRAWINGS_QUERY = `[:find ?uid ?edit :where [?b :block/uid ?uid] [?b :block/string ?s] [(clojure.string/includes? ?s "excalidraw")] [?b :edit/time ?edit]]`;
 export const ENTITY_PULL = `[:block/uid :node/title :block/string ${REFS_TEXT_PULL}]`;
 const GUARD_PULL = "[:block/uid :block/string]";
+const UNDO_CREATE_PULL = "[:block/uid :block/string {(:block/children :limit 1) [:block/uid]}]";
 export const PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid ${REFS_TEXT_PULL}]} {:harc/v [:block/uid :node/title :block/string :harc/v-string ${REFS_TEXT_PULL}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 const PAGE_ATTRIBUTES_CAP = 200;
 const BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
@@ -103,6 +104,13 @@ export const ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
         [?b :block/string ?s]
         [(str ?title "::") ?prefix]
         [(clojure.string/starts-with? ?s ?prefix)]]`;
+export const TYPE_BLOCKS_QUERY = `[:find ?b
+ :in $ ?attr
+ :where [?p :node/title ?attr]
+        [?b :block/refs ?p]]`;
+const TYPE_ROW_PULL = "[:block/uid :block/string]";
+const TYPE_ROW_CHUNK = 500;
+const TYPE_CHILDREN_PULL = "[:block/uid {:block/children [:block/string :block/order]}]";
 const FORBIDDEN_WRITE_TOKENS = [":harc/", ":entity/attrs", ":attr/proxy"];
 
 const MENTION_CAP = 500;
@@ -1454,12 +1462,14 @@ function assertionsForEntity(api, entityUid, proxyNames, { includeHarcs = true }
   const derived = [...direct, ...external];
   if (!includeHarcs) return { pulled, assertions: derived };
 
+  const derivedBySource = new Map(derived.map((item) => [item.source?.uid, item]));
   const harcs = [];
   for (const harc of asList(pulled[":harc/_e"])) {
     const attribute = attributeOf(harc);
     const source = sourceOf(asList(harc?.[":harc/a-source"])[0]);
     if (!attribute || !source) continue;
-    harcs.push({ attribute, source, values: [] });
+    const matched = derivedBySource.get(source.uid);
+    harcs.push({ attribute, source, values: matched?.values ?? [] });
   }
   return { pulled, assertions: mergeBySourceUid(harcs, derived) };
 }
@@ -1503,8 +1513,111 @@ function assertionHasValue(assertion, value) {
     if (!item) return false;
     if (typeof value.uid === "string" && value.uid && item.uid === value.uid) return true;
     if (typeof value.title === "string" && value.title && item.title === value.title) return true;
+    if (typeof value.text === "string" && value.text) {
+      const want = value.text.trim().toLowerCase();
+      if (typeof item.text === "string" && item.text.trim().toLowerCase() === want) return true;
+      if (typeof item.title === "string" && item.title.trim().toLowerCase() === want) return true;
+    }
     return false;
   });
+}
+
+function countValuesForAttr(assertions, attrLower) {
+  let total = 0;
+  for (const item of Array.isArray(assertions) ? assertions : []) {
+    if (typeof item?.attribute !== "string" || item.attribute.toLowerCase() !== attrLower) continue;
+    const vals = Array.isArray(item.values) ? item.values : [];
+    for (const val of vals) {
+      if (val && (val.title || val.text || val.uid)) total += 1;
+    }
+  }
+  return total;
+}
+
+function stripClassTagsText(input) {
+  let text = String(input ?? "");
+  const tags = scanRefs(text, { nested: false })
+    .filter((token) => token.classTag)
+    .sort((a, b) => b.start - a.start);
+  for (const tag of tags) text = removeToken(text, tag);
+  return text.trim();
+}
+
+function typeBlockRows(api, eidRows) {
+  const eids = [];
+  for (const row of Array.isArray(eidRows) ? eidRows : []) {
+    const eid = Array.isArray(row) ? row[0] : row;
+    if (typeof eid === "number" && Number.isFinite(eid)) eids.push(eid);
+  }
+  const out = [];
+  if (!eids.length || typeof api?.pull_many !== "function") return out;
+  for (let i = 0; i < eids.length; i += TYPE_ROW_CHUNK) {
+    const pulled = api.pull_many(TYPE_ROW_PULL, eids.slice(i, i + TYPE_ROW_CHUNK)) ?? [];
+    for (const item of pulled) {
+      const uid = item?.[":block/uid"];
+      const string = item?.[":block/string"];
+      if (typeof uid === "string" && typeof string === "string") out.push([uid, string]);
+    }
+  }
+  return out;
+}
+
+function countAttributeValuesFromBlocks(api, rows, attrName) {
+  const attrLower = String(attrName ?? "").trim().toLowerCase();
+  if (!attrLower || !Array.isArray(rows) || !rows.length) return [];
+  const counts = new Map();
+  const addValue = (rawName) => {
+    const clean = String(rawName ?? "").trim();
+    const key = clean.toLowerCase();
+    if (!key) return;
+    const prev = counts.get(key);
+    if (prev) prev.uses += 1;
+    else counts.set(key, { name: clean, uses: 1 });
+  };
+
+  const bareUids = [];
+  for (const row of rows) {
+    if (!Array.isArray(row)) continue;
+    const [uid, string] = row;
+    if (typeof uid !== "string" || !uid || typeof string !== "string") continue;
+    const parsed = parseAttribute(string);
+    if (!parsed || parsed.name.toLowerCase() !== attrLower) continue;
+    const shape = tailShape(parsed.tail);
+    if (shape.kind === "refs") {
+      for (const token of shape.values) {
+        if (token.type === "page" && token.title) addValue(token.title);
+      }
+    } else if (shape.kind === "text") {
+      addValue(stripClassTagsText(parsed.tail));
+    } else {
+      bareUids.push(uid);
+    }
+  }
+
+  if (bareUids.length && typeof api?.pull === "function") {
+    const childMap = pullMany(api, TYPE_CHILDREN_PULL, bareUids);
+    for (const uid of bareUids) {
+      const raw = childMap.get(uid);
+      const children = [...asList(raw?.[":block/children"])]
+        .sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+      for (const child of children) {
+        const cStr = child?.[":block/string"];
+        if (typeof cStr !== "string" || parseAttribute(cStr)) continue;
+        const cShape = tailShape(cStr);
+        if (cShape.kind === "refs") {
+          for (const token of cShape.values) {
+            if (token.type === "page" && token.title) addValue(token.title);
+          }
+        } else {
+          addValue(stripClassTagsText(cStr));
+        }
+      }
+    }
+  }
+
+  return [...counts.values()].sort(
+    (a, b) => b.uses - a.uses || a.name.toLowerCase().localeCompare(b.name.toLowerCase()),
+  );
 }
 
 function deriveSingleBlockAssertion(api, blockUid, proxyNames) {
@@ -1830,6 +1943,74 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     });
   }
 
+  function typeUsage(attribute = "Type", { signal } = {}) {
+    const attrName = typeof attribute === "string" ? attribute.trim() : "";
+    const abortError = () => {
+      const error = new Error("Type scan cancelled");
+      error.name = "AbortError";
+      return error;
+    };
+    if (signal?.aborted) return Promise.reject(abortError());
+    if (!attrName) return Promise.resolve([]);
+    const api = currentApi()?.data;
+    const hasAsyncQ = typeof api?.async?.q === "function";
+    const hasSyncQ = typeof api?.q === "function";
+    if (!hasAsyncQ && !hasSyncQ) return Promise.resolve([]);
+
+    if (hasAsyncQ) {
+      return new Promise((resolve, reject) => {
+        let settled = false;
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          reject(abortError());
+        };
+        signal?.addEventListener?.("abort", onAbort, { once: true });
+        Promise.resolve()
+          .then(() => api.async.q(TYPE_BLOCKS_QUERY, attrName))
+          .then(
+            (rows) => {
+              signal?.removeEventListener?.("abort", onAbort);
+              if (settled) return;
+              settled = true;
+              resolve(countAttributeValuesFromBlocks(api, typeBlockRows(api, rows), attrName));
+            },
+            (error) => {
+              signal?.removeEventListener?.("abort", onAbort);
+              if (settled) return;
+              settled = true;
+              console.error("[compass] type usage", error);
+              resolve([]);
+            },
+          );
+      });
+    }
+
+    return new Promise((resolve, reject) => {
+      let settled = false;
+      let timerId = null;
+      const onAbort = () => {
+        if (settled) return;
+        settled = true;
+        if (timerId != null) globalThis.clearTimeout(timerId);
+        reject(abortError());
+      };
+      signal?.addEventListener?.("abort", onAbort, { once: true });
+      timerId = globalThis.setTimeout(() => {
+        timerId = null;
+        signal?.removeEventListener?.("abort", onAbort);
+        if (settled) return;
+        settled = true;
+        try {
+          resolve(countAttributeValuesFromBlocks(api, typeBlockRows(api, api.q(TYPE_BLOCKS_QUERY, attrName)), attrName));
+        } catch (error) {
+          console.error("[compass] type usage", error);
+          resolve([]);
+        }
+      }, 0);
+    });
+  }
+
   function insertRelationWord({ mode = "block", word, blockUid, windowId = null } = {}) {
     const cleanWord = typeof word === "string" ? word.trim() : "";
     if (!cleanWord || cleanWord.includes("::") || /[[\]\n\r]/.test(cleanWord)) {
@@ -2140,19 +2321,30 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     return null;
   }
 
-  function writeAttribute({ centerUid, attribute, title, targetUid, where = "page" } = {}) {
+  function writeAttribute({
+    centerUid,
+    attribute,
+    title,
+    targetUid,
+    form,
+    replaceSingle = false,
+    where = "page",
+  } = {}) {
     if (typeof centerUid !== "string" || !centerUid) return Promise.resolve({ ok: false, reason: "missing" });
     const attrName = typeof attribute === "string" ? attribute.trim() : "";
     if (!attrName) return Promise.resolve({ ok: false, reason: "attribute" });
     const attrLower = attrName.toLowerCase();
     const cleanTargetUid = typeof targetUid === "string" ? targetUid.trim() : "";
-    const valueTarget = cleanTargetUid ? { uid: cleanTargetUid } : { title };
+    const writeForm = form === "text" && !cleanTargetUid ? "text" : "ref";
+    const valueTarget = cleanTargetUid
+      ? { uid: cleanTargetUid }
+      : (writeForm === "text" ? { text: String(title ?? "").trim() } : { title: String(title ?? "").trim() });
     const task = () => withLock(`compass:${currentGraphName()}:${centerUid}`, async () => {
       const api = data();
       const proxyNames = proxyAttributeNames(api);
 
       if (where === "today") {
-        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing: null });
+        const dryRun = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, form: writeForm, existing: null });
         if (!dryRun.ops.length) return { ok: false, reason: dryRun.reason };
         if (dryRun.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
 
@@ -2185,7 +2377,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
             holderUid = holder.uid;
             const holderAssertions = deriveEntityAssertions(holder, { proxyNames });
             const existing = pickExistingAttribute(holderAssertions, attrLower, valueTarget);
-            const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing });
+            const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, form: writeForm, existing });
             if (!plan.ops.length) return { ok: false, reason: plan.reason };
             if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
             if (existing != null) {
@@ -2247,12 +2439,39 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
       }
 
       const { pulled, assertions } = assertionsForEntity(api, centerUid, proxyNames, { includeHarcs: true });
+      const existingCount = countValuesForAttr(assertions, attrLower);
       const existing = pickExistingAttribute(assertions, attrLower, valueTarget);
-      const plan = planAttributeWrite({ attribute: attrName, title, targetUid: cleanTargetUid || undefined, existing });
+      const plan = planAttributeWrite({
+        attribute: attrName,
+        title,
+        targetUid: cleanTargetUid || undefined,
+        form: writeForm,
+        replaceSingle: replaceSingle === true,
+        hasMultipleValues: existingCount > 1,
+        existing,
+      });
       if (!plan.ops.length) return { ok: false, reason: plan.reason };
       if (plan.ops.some((op) => hasForbiddenToken(op?.string))) return { ok: false, reason: "forbidden" };
 
-      if (existing != null) {
+      const firstOp = plan.ops[0];
+      let undo = null;
+      if (firstOp.op === "update") {
+        const expectedString = typeof firstOp.previousString === "string"
+          ? firstOp.previousString
+          : existing?.string;
+        if (typeof expectedString === "string") {
+          const fresh = pull(api, GUARD_PULL, firstOp.uid);
+          if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== expectedString) {
+            return { ok: false, reason: "changed" };
+          }
+          undo = {
+            op: "update",
+            uid: firstOp.uid,
+            previousString: expectedString,
+            writtenString: firstOp.string,
+          };
+        }
+      } else if (existing != null) {
         const fresh = pull(api, GUARD_PULL, existing.uid);
         if (fresh && typeof fresh[":block/string"] === "string" && fresh[":block/string"] !== existing.string) {
           return { ok: false, reason: "changed" };
@@ -2273,14 +2492,20 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
 
       for (const op of plan.ops) {
         if (op.op === "create") {
-          await applyOp(api, {
+          const newUid = op.uid ?? currentApi()?.util?.generateUID?.() ?? undefined;
+          const createOp = {
             op: "create",
             string: op.string,
             parentUid: op.parentUid ?? defaultParentUid,
             order: op.order ?? "last",
-          });
+          };
+          if (typeof newUid === "string" && newUid) createOp.uid = newUid;
+          await applyOp(api, createOp);
+          if (!undo && createOp.uid) {
+            undo = { op: "create", uid: createOp.uid, writtenString: op.string };
+          }
         } else {
-          await applyOp(api, op);
+          await applyOp(api, { op: op.op, uid: op.uid, string: op.string });
         }
       }
 
@@ -2289,9 +2514,58 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
         (item) => item.attribute.toLowerCase() === attrLower && assertionHasValue(item, valueTarget),
       );
       if (!verified) return { ok: false, reason: "unverified" };
-      return { ok: true };
+      if (replaceSingle !== true && form == null) return { ok: true };
+      const afterCount = countValuesForAttr(after.assertions, attrLower);
+      const action = existingCount === 0
+        ? "created"
+        : (replaceSingle === true && existingCount === 1 && firstOp.op === "update" ? "replaced" : "added");
+      return { ok: true, action, count: afterCount, undo };
     });
     const run = queue.then(task, task);
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  function undoAttributeWrite(undo) {
+    if (!undo || typeof undo !== "object" || typeof undo.uid !== "string" || !undo.uid) {
+      return Promise.resolve({ ok: false, reason: "missing" });
+    }
+    const task = () => withLock(`compass:${currentGraphName()}:${undo.uid}`, async () => {
+      const api = data();
+      const fresh = pull(api, undo.op === "create" ? UNDO_CREATE_PULL : GUARD_PULL, undo.uid);
+      if (!fresh || typeof fresh[":block/string"] !== "string") {
+        return { ok: false, reason: "missing" };
+      }
+      if (typeof undo.writtenString === "string" && fresh[":block/string"] !== undo.writtenString) {
+        return { ok: false, reason: "changed" };
+      }
+      if (undo.op === "update") {
+        if (typeof undo.previousString !== "string") return { ok: false, reason: "invalid" };
+        if (hasForbiddenToken(undo.previousString)) return { ok: false, reason: "forbidden" };
+        await applyOp(api, { op: "update", uid: undo.uid, string: undo.previousString });
+        const verify = pull(api, GUARD_PULL, undo.uid);
+        if (!verify || verify[":block/string"] !== undo.previousString) {
+          return { ok: false, reason: "unverified" };
+        }
+        return { ok: true };
+      }
+      if (undo.op === "create") {
+        if (Array.isArray(fresh[":block/children"]) && fresh[":block/children"].length) {
+          return { ok: false, reason: "changed" };
+        }
+        await applyOp(api, { op: "delete", uid: undo.uid });
+        const verify = pull(api, GUARD_PULL, undo.uid);
+        if (verify && typeof verify[":block/string"] === "string") {
+          return { ok: false, reason: "unverified" };
+        }
+        return { ok: true };
+      }
+      return { ok: false, reason: "invalid" };
+    });
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] undo attribute write", error);
+      return { ok: false, reason: "failed" };
+    });
     queue = run.then(() => undefined, () => undefined);
     return run;
   }
@@ -2896,6 +3170,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     setBlockFocus,
     blockInfo,
     attributeUsage,
+    typeUsage,
     insertRelationWord,
     openInSidebar,
     openInMain,
@@ -2910,6 +3185,7 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     crossRows,
     findDrawingBlock,
     writeAttribute,
+    undoAttributeWrite,
     drawingRows,
     entity,
     pageByTitle: findPageByTitle,

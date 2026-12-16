@@ -1084,6 +1084,19 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       return [...usage.entries()].map(([title, count]) => [title, count]);
     }
 
+    if (text.includes(":find ?b") && text.includes(":node/title ?attr") && text.includes(":block/refs ?p") && typeof args[0] === "string") {
+      const attrLower = args[0].trim().toLowerCase();
+      const rows = [];
+      for (const hit of index.blocksByUid.values()) {
+        const str = hit.block.string ?? "";
+        const parsed = parseAttribute(str);
+        if (parsed && parsed.name.toLowerCase() === attrLower) {
+          rows.push([index.eidByUid.get(hit.block.uid)]);
+        }
+      }
+      return rows;
+    }
+
     if (text.includes("starts-with?") && args.length >= 1) {
       const prefix = String(args[0] ?? "");
       const rows = [];

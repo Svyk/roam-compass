@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { ATTRIBUTE_USAGE_QUERY, createHost } from "../src/host.js";
+import { ATTRIBUTE_USAGE_QUERY, TYPE_BLOCKS_QUERY, createHost } from "../src/host.js";
 import { createLifecycle } from "../src/lifecycle.js";
 import { DEFAULTS, initializeSettings } from "../src/settings.js";
 import { createWordPicker } from "../src/view/word-picker.js";
@@ -478,6 +478,266 @@ test("word picker adds zero listeners while closed, removes all on close and on 
     assert.equal(doc.querySelector(".compass-word-picker"), null);
     assert.equal(doc.querySelector(".compass-roam-toast"), null);
     assert.equal(liveListenerCount(), 0, "every listener removed on unload");
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
+test("TYPE_BLOCKS_QUERY avoids :harc, :entity/attrs, :attrs/lookup, and list inputs", () => {
+  assert.equal(TYPE_BLOCKS_QUERY.includes(":harc"), false);
+  assert.equal(TYPE_BLOCKS_QUERY.includes(":entity/attrs"), false);
+  assert.equal(TYPE_BLOCKS_QUERY.includes(":attrs/lookup"), false);
+  assert.equal(TYPE_BLOCKS_QUERY.includes("..."), false);
+  assert.equal(TYPE_BLOCKS_QUERY.includes(":in $ ?attr"), true);
+});
+
+test("host.typeUsage counts type values across the graph and cancels via AbortSignal", async () => {
+  const graph = createGraph();
+  const lifecycle = createLifecycle();
+  const host = createFakeHost(graph, { lifecycle });
+
+  const rows = await host.typeUsage("Type");
+  const byName = new Map(rows.map((r) => [r.name, r.uses]));
+  assert.equal(byName.get("Task"), 3);
+  assert.equal(byName.get("Project"), 3);
+  assert.equal(byName.get("Source"), 2);
+
+  // AbortSignal cancels before sync timer fires.
+  let cancelledCalls = 0;
+  const cancelHost = createHost({
+    lifecycle: createLifecycle(),
+    api: {
+      data: {
+        pull: () => null,
+        q: () => {
+          cancelledCalls += 1;
+          return [];
+        },
+      },
+    },
+  });
+  const controller = new AbortController();
+  const pending = cancelHost.typeUsage("Type", { signal: controller.signal });
+  controller.abort();
+  await assert.rejects(pending, (err) => err?.name === "AbortError");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.equal(cancelledCalls, 0);
+
+  await lifecycle.dispose();
+});
+
+test("undoAttributeWrite refuses to delete a created block that gained a child", async () => {
+  const graph = createGraph();
+  const lifecycle = createLifecycle();
+  const host = createFakeHost(graph, { lifecycle });
+  const page = graph.addPage("Child Guard Page");
+  const created = await host.writeAttribute({
+    centerUid: page,
+    attribute: "Type",
+    title: "Person",
+    form: "ref",
+    replaceSingle: true,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.undo?.op, "create");
+  const childUid = graph.addBlock(page, "note typed after the write", { parentUid: created.undo.uid });
+
+  const deletes = [];
+  const realDelete = host.roamApi.data.block.delete;
+  host.roamApi.data.block.delete = async (arg) => {
+    deletes.push(arg);
+    return realDelete(arg);
+  };
+
+  const undone = await host.undoAttributeWrite(created.undo);
+  assert.equal(undone.ok, false);
+  assert.equal(undone.reason, "changed");
+  assert.equal(deletes.length, 0);
+  assert.equal(host.blockInfo(created.undo.uid)?.string, "Type:: [[Person]]");
+  assert.equal(host.blockInfo(childUid)?.string, "note typed after the write");
+
+  await lifecycle.dispose();
+});
+
+test("host.writeAttribute with replaceSingle & form writes text/ref, replaces single, adds on multi-value, and undoAttributeWrite restores exact previous text", async () => {
+  const graph = createGraph();
+  const lifecycle = createLifecycle();
+  const host = createFakeHost(graph, { lifecycle });
+
+  // 1. Page with single Type:: Project (text form) -> replaces in place with text form; Undo restores exact previous string.
+  const beforeStr = host.blockInfo("b-alpha-type")?.string;
+  assert.equal(beforeStr, "Type:: Project");
+  const replaced = await host.writeAttribute({
+    centerUid: "p-alpha",
+    attribute: "Type",
+    title: "Area",
+    form: "text",
+    replaceSingle: true,
+  });
+  assert.equal(replaced.ok, true);
+  assert.equal(replaced.action, "replaced");
+  assert.equal(replaced.count, 1);
+  assert.equal(host.blockInfo("b-alpha-type")?.string, "Type:: Area");
+  assert.equal(replaced.undo?.previousString, "Type:: Project");
+
+  const undoneReplace = await host.undoAttributeWrite(replaced.undo);
+  assert.equal(undoneReplace.ok, true);
+  assert.equal(host.blockInfo("b-alpha-type")?.string, "Type:: Project");
+
+  // 2. Page with no Type:: -> creates with page ref when form === "ref"; Undo deletes the newly created block.
+  const blankPage = graph.addPage("Untyped Page");
+  const created = await host.writeAttribute({
+    centerUid: blankPage,
+    attribute: "Type",
+    title: "Person",
+    form: "ref",
+    replaceSingle: true,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.action, "created");
+  assert.equal(created.count, 1);
+  assert.equal(created.undo?.op, "create");
+  assert.equal(host.blockInfo(created.undo.uid)?.string, "Type:: [[Person]]");
+
+  const undoneCreate = await host.undoAttributeWrite(created.undo);
+  assert.equal(undoneCreate.ok, true);
+  assert.equal(host.blockInfo(created.undo.uid), null);
+
+  // 3. Page with two existing Type:: values -> adds rather than replacing and reports count 3; Undo restores exact 2-value string.
+  const multiPage = graph.addPage("Multi Typed");
+  const multiBlk = graph.addBlock(multiPage, "Type:: [[Project]] [[Area]]");
+  const added = await host.writeAttribute({
+    centerUid: multiPage,
+    attribute: "Type",
+    title: "Goal",
+    form: "ref",
+    replaceSingle: true,
+  });
+  assert.equal(added.ok, true);
+  assert.equal(added.action, "added");
+  assert.equal(added.count, 3);
+  assert.equal(host.blockInfo(multiBlk)?.string, "Type:: [[Project]] [[Area]] [[Goal]]");
+
+  // 4. Undo refuses cleanly if the block was modified externally since write.
+  await host.roamApi.data.block.update({ block: { uid: multiBlk, string: "Type:: [[Changed]]" } });
+  const staleUndo = await host.undoAttributeWrite(added.undo);
+  assert.equal(staleUndo.ok, false);
+  assert.equal(staleUndo.reason, "changed");
+  assert.equal(host.blockInfo(multiBlk)?.string, "Type:: [[Changed]]");
+
+  // 5. Same multi-type add behavior holds with harcs: true.
+  const harcLifecycle = createLifecycle();
+  const harcGraph = createGraph();
+  const harcMulti = harcGraph.addPage("Harc Multi");
+  const hm1 = harcGraph.addBlock(harcMulti, "Type:: Project");
+  const hm2 = harcGraph.addBlock(harcMulti, "Type:: Area");
+  const harcHost = createFakeHost(harcGraph, { lifecycle: harcLifecycle, harcs: true });
+  const harcAdd = await harcHost.writeAttribute({
+    centerUid: harcMulti,
+    attribute: "Type",
+    title: "Milestone",
+    form: "text",
+    replaceSingle: true,
+  });
+  assert.equal(harcAdd.ok, true);
+  assert.equal(harcAdd.action, "added");
+  assert.equal(harcAdd.count, 3);
+  assert.equal(harcHost.blockInfo(hm1)?.string, "Type:: Project");
+  assert.equal(harcHost.blockInfo(hm2)?.string, "Type:: Area");
+  await harcLifecycle.dispose();
+
+  await lifecycle.dispose();
+});
+
+test("words Set type chooses write form (ref vs text) from sessionAttrs and defaults to ref with no evidence", async () => {
+  const { doc } = makeTinyDom();
+  const prevDoc = globalThis.document;
+  globalThis.document = doc;
+  try {
+    async function runSetTypeWithSession(sessionMap) {
+      const lifecycle = createLifecycle();
+      const extensionAPI = makeExtensionApi();
+      await initializeSettings(extensionAPI);
+      const root = doc.createElement("div");
+      const stage = doc.createElement("div");
+      root.append(stage);
+      doc.body.append(root);
+
+      const writes = [];
+      const ctx = {
+        extensionAPI,
+        lifecycle,
+        host: {
+          async writeAttribute(req) {
+            writes.push(req);
+            return { ok: true, action: "created", count: 1, undo: { op: "create", uid: "u-new", writtenString: "Type:: x" } };
+          },
+          async undoAttributeWrite() { return { ok: true }; },
+        },
+        dom: { root, stage },
+        state: {
+          settings: { typeAttribute: "Type", typeStyles: { version: 1, types: {} } },
+          hood: { center: { uid: "p-target", kind: "page", title: "Target" }, nodes: [] },
+          nodeEls: new Map(),
+        },
+        sessionAttrs: () => sessionMap,
+        titleOf: () => "Target",
+        el: (tag, cls, text) => {
+          const n = doc.createElement(tag);
+          if (cls) n.className = cls;
+          if (text != null) n.textContent = text;
+          return n;
+        },
+        button: (cls, text, label) => {
+          const n = doc.createElement("button");
+          if (cls) n.className = cls;
+          if (text != null) n.textContent = text;
+          if (label) n.setAttribute("aria-label", label);
+          return n;
+        },
+        guard: (fn) => fn,
+        hideFloating() {},
+        placeFloating() {},
+        setStatus() {},
+        saveSetting: async (id, val) => extensionAPI.settings.set(id, val),
+        load() {},
+      };
+
+      const words = createWords(ctx);
+      const menu = words.nodeMenu("p-target", { uid: "p-target", kind: "page", title: "Target" });
+      const setTypeEntry = menu.find((m) => m.title === "Set type…");
+      assert.ok(setTypeEntry, "nodeMenu exposes Set type… for page nodes");
+      setTypeEntry.run();
+      const input = root.querySelector(".compass-set-type-input");
+      input.value = "Book";
+      input.dispatchEvent({ type: "input" });
+      const newBtn = root.querySelector(".compass-set-type-new");
+      newBtn.dispatchEvent({ type: "click" });
+      await new Promise((r) => setTimeout(r, 10));
+      await lifecycle.dispose();
+      return writes[0];
+    }
+
+    // 1. No evidence -> defaults to page ref.
+    const noEv = await runSetTypeWithSession(new Map());
+    assert.equal(noEv?.form, "ref");
+    assert.equal(noEv?.replaceSingle, true);
+
+    // 2. Majority text -> writes text form.
+    const textEv = await runSetTypeWithSession(new Map([
+      ["p1", { type: { name: "Type", values: [{ text: "Project" }] } }],
+      ["p2", { type: { name: "Type", values: [{ text: "Task" }] } }],
+    ]));
+    assert.equal(textEv?.form, "text");
+
+    // 3. Majority ref -> writes ref form.
+    const refEv = await runSetTypeWithSession(new Map([
+      ["p1", { type: { name: "Type", values: [{ uid: "u1", title: "Project" }] } }],
+      ["p2", { type: { name: "Type", values: [{ uid: "u2", title: "Task" }] } }],
+      ["p3", { type: { name: "Type", values: [{ text: "Note" }] } }],
+    ]));
+    assert.equal(refEv?.form, "ref");
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;

@@ -1,7 +1,17 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { centerSize, headerHeight, layout, NODE, sideAt, SUB_H } from "../src/model/layout.js";
+import {
+  centerSize,
+  DENSITY_METRICS,
+  headerHeight,
+  layout,
+  LAYOUT_DEFAULTS,
+  NODE,
+  normalizeLayoutOptions,
+  sideAt,
+  SUB_H,
+} from "../src/model/layout.js";
 
 function hood(counts, overflow = {}) {
   const nodes = [];
@@ -259,4 +269,133 @@ test("headerHeight counts wide East Asian characters and emoji as width 2", () =
   assert.equal(headerHeight("a".repeat(27), true), 76);
   assert.equal(headerHeight("🚀".repeat(10)), 56);
   assert.equal(headerHeight("🚀".repeat(11)), 76);
+});
+
+test("normalizeLayoutOptions clamps numbers and rejects unknown choices", () => {
+  assert.deepEqual(normalizeLayoutOptions(), LAYOUT_DEFAULTS);
+  assert.deepEqual(
+    normalizeLayoutOptions({
+      density: "giant",
+      northColumns: 99,
+      southColumns: 0,
+      nodeWidth: 50,
+      wrapLabels: "yes",
+      edges: "zigzag",
+    }),
+    {
+      density: "regular",
+      northColumns: 6,
+      southColumns: 1,
+      nodeWidth: 120,
+      wrapLabels: false,
+      edges: "curved",
+    },
+  );
+  assert.deepEqual(
+    normalizeLayoutOptions({
+      density: "compact",
+      northColumns: "2",
+      southColumns: "6",
+      nodeWidth: "240",
+      wrapLabels: true,
+      edges: "straight",
+    }),
+    {
+      density: "compact",
+      northColumns: 2,
+      southColumns: 6,
+      nodeWidth: 240,
+      wrapLabels: true,
+      edges: "straight",
+    },
+  );
+});
+
+test("density compact, regular, and roomy scale card heights and gaps with zero overlaps", () => {
+  const input = hood({ north: 4, south: 6, west: 3, east: 3, siblings: 2 });
+  const compact = layout(input, { density: "compact" });
+  const regular = layout(input, { density: "regular" });
+  const roomy = layout(input, { density: "roomy" });
+
+  assert.equal(compact.density, "compact");
+  assert.equal(roomy.density, "roomy");
+
+  const hOf = (res) => res.items.find((item) => item.zone === "south").h;
+  assert.equal(hOf(compact), DENSITY_METRICS.compact.nodeH);
+  assert.equal(hOf(regular), DENSITY_METRICS.regular.nodeH);
+  assert.equal(hOf(roomy), DENSITY_METRICS.roomy.nodeH);
+  assert.ok(hOf(compact) < hOf(regular) && hOf(regular) < hOf(roomy));
+
+  const spanOf = (res) => res.bounds.maxY - res.bounds.minY;
+  assert.ok(spanOf(compact) < spanOf(regular) && spanOf(regular) < spanOf(roomy));
+
+  for (const res of [compact, regular, roomy]) {
+    const boxes = [{ ...res.center }, ...res.items];
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        assert.ok(!overlaps(boxes[i], boxes[j]));
+      }
+    }
+  }
+});
+
+test("northColumns and southColumns reshape parent and child grid row counts", () => {
+  const input = hood({ north: 6, south: 6 });
+  const oneColNorth = layout(input, { northColumns: 1 });
+  const sixColNorth = layout(input, { northColumns: 6 });
+  const northYs = (res) => new Set(res.items.filter((i) => i.zone === "north").map((i) => i.y)).size;
+  assert.equal(northYs(oneColNorth), 6);
+  assert.equal(northYs(sixColNorth), 1);
+
+  const twoColSouth = layout(input, { southColumns: 2 });
+  const sixColSouth = layout(input, { southColumns: 6 });
+  const southYs = (res) => new Set(res.items.filter((i) => i.zone === "south").map((i) => i.y)).size;
+  assert.equal(southYs(twoColSouth), 3);
+  assert.equal(southYs(sixColSouth), 1);
+});
+
+test("nodeWidth widens or narrows neighbor boxes without overlapping", () => {
+  const input = hood({ north: 4, south: 4, west: 3, east: 3, siblings: 2 });
+  const narrow = layout(input, { nodeWidth: 130 });
+  const wide = layout(input, { nodeWidth: 260 });
+
+  for (const item of narrow.items.filter((i) => i.zone !== "siblings")) assert.equal(item.w, 130);
+  for (const item of wide.items.filter((i) => i.zone !== "siblings")) assert.equal(item.w, 260);
+  assert.ok(wide.bounds.maxX - wide.bounds.minX > narrow.bounds.maxX - narrow.bounds.minX);
+
+  for (const res of [narrow, wide]) {
+    const boxes = [{ ...res.center }, ...res.items];
+    for (let i = 0; i < boxes.length; i += 1) {
+      for (let j = i + 1; j < boxes.length; j += 1) {
+        assert.ok(!overlaps(boxes[i], boxes[j]));
+      }
+    }
+  }
+});
+
+test("wrapLabels increases neighbor and sibling box heights without overlapping", () => {
+  const input = hood({ north: 4, south: 5, west: 2, east: 2, siblings: 2 });
+  const unwrapped = layout(input);
+  const wrapped = layout(input, { wrapLabels: true });
+
+  assert.equal(wrapped.wrapLabels, true);
+  assert.equal(wrapped.items.find((i) => i.zone === "south").h, DENSITY_METRICS.regular.wrapH);
+  assert.equal(wrapped.items.find((i) => i.zone === "siblings").h, DENSITY_METRICS.regular.siblingWrapH);
+  assert.ok(wrapped.items.find((i) => i.zone === "south").h > unwrapped.items.find((i) => i.zone === "south").h);
+
+  const boxes = [{ ...wrapped.center }, ...wrapped.items];
+  for (let i = 0; i < boxes.length; i += 1) {
+    for (let j = i + 1; j < boxes.length; j += 1) {
+      assert.ok(!overlaps(boxes[i], boxes[j]));
+    }
+  }
+});
+
+test("edges straight option flows through layout output while preserving box coordinates", () => {
+  const input = hood({ north: 2, south: 2, west: 1, east: 1 });
+  const curved = layout(input);
+  const straight = layout(input, { edges: "straight" });
+  assert.equal("edges" in curved, false);
+  assert.equal(straight.edges, "straight");
+  assert.deepEqual(straight.items, curved.items);
 });

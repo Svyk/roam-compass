@@ -2,18 +2,24 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  BUILTIN_TYPES,
   DEFAULT_TYPE_STYLES_JSON,
   HUES,
   TYPE_HUES,
   TYPE_ICONS,
+  cleanTypeName,
   edgeSideFor,
   edgeTooltipText,
   hashHue,
   hueFor,
   iconFor,
   isHue,
+  mergeTypeRows,
   parseTypeStyles,
   periodicKind,
+  serializeTypeStyles,
+  setTypeStyle,
+  summarizeSessionTypes,
 } from "../src/model/types.js";
 import { WORD_COLORS } from "../src/model/words.js";
 
@@ -226,4 +232,95 @@ test("HUES is shared across types and words, task nodes map to checkbox icons, a
   // parsePeriodTitle rejects out-of-range week 53 in a 52-week year (2025).
   assert.equal(periodicKind({ uid: "w-bad", kind: "page", title: "2025-W53" }), null);
   assert.equal(periodicKind({ uid: "w-ok", kind: "page", title: "2026-W53" }), "week");
+});
+
+test("BUILTIN_TYPES lists all 7 read-only built-in types with valid icons", () => {
+  assert.deepEqual(
+    BUILTIN_TYPES.map((item) => item.id),
+    ["daily", "week", "month", "year", "block", "drawing", "board"],
+  );
+  for (const item of BUILTIN_TYPES) {
+    assert.ok(item.label && item.icon);
+  }
+});
+
+test("setTypeStyle and serializeTypeStyles update, validate, clear, and prune empty entries", () => {
+  assert.equal(cleanTypeName("  Project  "), "Project");
+  assert.equal(cleanTypeName("Bad::Name"), "");
+  assert.equal(cleanTypeName("[[Bracketed]]"), "");
+
+  let styles = parseTypeStyles(DEFAULT_TYPE_STYLES_JSON);
+  styles = setTypeStyle(styles, "Project", { icon: "projects", hue: "teal" });
+  assert.deepEqual(styles.types.project, { icon: "projects", hue: "teal" });
+
+  // Clearing icon keeps hue.
+  styles = setTypeStyle(styles, "project", { icon: "" });
+  assert.deepEqual(styles.types.project, { hue: "teal" });
+
+  // Clearing hue too removes the entry completely.
+  styles = setTypeStyle(styles, "PROJECT", { hue: "" });
+  assert.equal("project" in styles.types, false);
+
+  // Serialized JSON round-trips through parseTypeStyles cleanly.
+  const updated = setTypeStyle(styles, "Person", { icon: "person", hue: "blue" });
+  const roundTripped = parseTypeStyles(serializeTypeStyles(updated));
+  assert.deepEqual(roundTripped, updated);
+});
+
+test("summarizeSessionTypes chooses write form (ref vs text) from session evidence and defaults to ref", () => {
+  // No evidence -> ref.
+  assert.equal(summarizeSessionTypes(new Map(), "Type").preferredForm, "ref");
+
+  // Majority text -> text.
+  const textMajority = new Map([
+    ["p1", { type: { name: "Type", values: [{ text: "Project" }] } }],
+    ["p2", { type: { name: "Type", values: [{ text: "Task" }] } }],
+    ["p3", { type: { name: "Type", values: [{ uid: "u-person", title: "Person" }] } }],
+  ]);
+  const textRes = summarizeSessionTypes(textMajority, "Type");
+  assert.equal(textRes.preferredForm, "text");
+  assert.equal(textRes.textCount, 2);
+  assert.equal(textRes.refCount, 1);
+
+  // Majority page ref -> ref.
+  const refMajority = new Map([
+    ["p1", { type: { name: "Type", values: [{ uid: "u-proj", title: "Project" }] } }],
+    ["p2", { type: { name: "Type", values: [{ uid: "u-task", title: "Task" }] } }],
+    ["p3", { type: { name: "Type", values: [{ text: "Source" }] } }],
+  ]);
+  const refRes = summarizeSessionTypes(refMajority, "Type");
+  assert.equal(refRes.preferredForm, "ref");
+  assert.equal(refRes.refCount, 2);
+  assert.equal(refRes.textCount, 1);
+
+  // Tie -> ref.
+  const tie = new Map([
+    ["p1", { type: { name: "Type", values: [{ uid: "u-proj", title: "Project" }] } }],
+    ["p2", { type: { name: "Type", values: [{ text: "Task" }] } }],
+  ]);
+  assert.equal(summarizeSessionTypes(tie, "Type").preferredForm, "ref");
+});
+
+test("mergeTypeRows combines session types, scanned usage, and saved styles sorted by uses desc", () => {
+  const savedStyles = parseTypeStyles({
+    version: 1,
+    types: {
+      person: { icon: "person", hue: "purple" },
+      savedonly: { icon: "star", hue: "amber" },
+    },
+  });
+  const rows = mergeTypeRows({
+    sessionTypes: [{ name: "Task", uses: 2 }, { name: "Person", uses: 1 }],
+    scannedTypes: [{ name: "Project", uses: 5 }, { name: "Task", uses: 3 }],
+    savedStyles,
+  });
+  assert.deepEqual(
+    rows.map((r) => [r.name, r.uses, r.icon, r.hue]),
+    [
+      ["Project", 5, "", ""],
+      ["Task", 3, "", ""],
+      ["Person", 1, "person", "purple"],
+      ["Savedonly", 0, "star", "amber"],
+    ],
+  );
 });

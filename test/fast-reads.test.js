@@ -152,6 +152,16 @@ const QUERY_REGISTER = [
   },
   {
     file: "src/host.js",
+    name: "TYPE_BLOCKS_QUERY",
+    kind: "user-scan",
+    hostFn: "typeUsage",
+    query: `[:find ?b
+ :in $ ?attr
+ :where [?p :node/title ?attr]
+        [?b :block/refs ?p]]`,
+  },
+  {
+    file: "src/host.js",
     name: "PREFIX_QUERY",
     kind: "ends-at-filter",
     hostFn: "prefixPages",

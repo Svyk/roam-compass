@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { copyBlob, copyText, saveBlob } from "../src/view/clipboard.js";
+import { copyBlob, copyText, readClipboardText, saveBlob } from "../src/view/clipboard.js";
 
 test("clipboard and file helpers degrade to false in Node without DOM or clipboard APIs", async () => {
   assert.equal(await copyText("hello"), false);
@@ -117,6 +117,41 @@ test("copyBlob uses ClipboardItem and returns false when unsupported or rejected
     else delete globalThis.navigator;
     if (previousItem === undefined) delete globalThis.ClipboardItem;
     else globalThis.ClipboardItem = previousItem;
+  }
+});
+
+test("readClipboardText returns text on success, unavailable without API, and refused on rejection", async () => {
+  const previousNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+  try {
+    Object.defineProperty(globalThis, "navigator", { configurable: true, value: {} });
+    assert.deepEqual(await readClipboardText(), { ok: false, text: "", reason: "unavailable" });
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: {
+          async readText() {
+            return '{"name":"Test"}';
+          },
+        },
+      },
+    });
+    assert.deepEqual(await readClipboardText(), { ok: true, text: '{"name":"Test"}' });
+
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        clipboard: {
+          async readText() {
+            throw new Error("Permission denied");
+          },
+        },
+      },
+    });
+    assert.deepEqual(await readClipboardText(), { ok: false, text: "", reason: "denied" });
+  } finally {
+    if (previousNavigator) Object.defineProperty(globalThis, "navigator", previousNavigator);
+    else delete globalThis.navigator;
   }
 });
 

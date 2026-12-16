@@ -292,4 +292,102 @@ export const SCENARIOS = {
 
     assertPanelPlacement(h, "lenses-editor");
   },
+
+  async "lenses-prompt"(h) {
+    await h.open("p-alpha");
+    h.click(".compass-vl-btn");
+    await h.wait(80);
+
+    let clipWritten = "";
+    let clipRead = "";
+    let clipRefuse = false;
+    const prevClip = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(text) { clipWritten = String(text ?? ""); },
+        async readText() {
+          if (clipRefuse) throw new Error("Clipboard permission denied");
+          return clipRead;
+        },
+      },
+    });
+
+    try {
+      // 1. Copy prompt puts ready schema + examples + graph words/types on clipboard.
+      h.click(".compass-gl-copy-prompt");
+      await h.wait(60);
+      h.assert(clipWritten.includes('"scope"') && clipWritten.includes('"effect"') && clipWritten.includes("JSON only"), "copied lens prompt includes schema and JSON-only rule");
+      h.assert(clipWritten.includes("Parent") && clipWritten.includes("Task"), "copied lens prompt includes session relation words and types");
+
+      // 2. Paste valid fenced JSON -> shows preview, saves nothing until Add.
+      const validLens = {
+        name: "Highlight tasks",
+        scope: "node",
+        effect: "style",
+        match: { all: [{ field: "type", op: "is", value: "Task" }] },
+        style: { border: "#ea580c" },
+      };
+      clipRead = `Here is your lens:\n\`\`\`json\n${JSON.stringify(validLens, null, 2)}\n\`\`\``;
+      h.click(".compass-gl-paste-open");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-gl-paste:not([hidden])")), "paste preview opens");
+      h.equal(h.text(".compass-gl-preview-name"), "Highlight tasks", "preview shows lens name");
+      h.assert(h.text('[data-preview="matches"]').includes("Task"), "preview shows what lens matches");
+      h.assert(h.text('[data-preview="does"]').includes("#ea580c"), "preview shows what lens does");
+      h.equal((h.harness.extensionAPI.settings.get("compass-lenses") ?? []).length, 0, "nothing saved before clicking Add");
+
+      h.click(".compass-gl-paste-add");
+      await h.wait(100);
+      h.equal((h.harness.extensionAPI.settings.get("compass-lenses") ?? []).length, 1, "clicking Add saves pasted lens");
+
+      // 3. Paste invalid JSON -> shows validation errors in plain words, Add disabled, nothing saved.
+      clipRead = '{"name":"Broken","effect":"explode","match":{}}';
+      h.click(".compass-gl-paste-open");
+      await h.wait(80);
+      h.assert(h.qa(".compass-gl-paste .compass-gl-errors li").length >= 2, "invalid lens lists plain-word validation errors");
+      h.equal(h.q(".compass-gl-paste-add")?.disabled, true, "Add is disabled when pasted lens is invalid");
+      h.equal((h.harness.extensionAPI.settings.get("compass-lenses") ?? []).length, 1, "invalid paste saves nothing");
+      h.click(".compass-gl-paste .compass-gl-cancel");
+      await h.wait(60);
+
+      // 4. Name clash -> offers Replace and Keep both.
+      clipRead = JSON.stringify({ ...validLens, style: { border: "#106ba3" } });
+      h.click(".compass-gl-paste-open");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-gl-preview-clash")), "clash notice shown for duplicate lens name");
+      h.assert(Boolean(h.q(".compass-gl-paste-replace")) && Boolean(h.q(".compass-gl-paste-keep-both")), "Replace and Keep both buttons offered");
+      h.click(".compass-gl-paste-keep-both");
+      await h.wait(100);
+      h.equal((h.harness.extensionAPI.settings.get("compass-lenses") ?? []).length, 2, "Keep both adds second copy");
+
+      h.click(".compass-gl-paste-open");
+      await h.wait(80);
+      h.click(".compass-gl-paste-replace");
+      await h.wait(100);
+      const afterReplace = h.harness.extensionAPI.settings.get("compass-lenses") ?? [];
+      h.equal(afterReplace.length, 2, "Replace keeps count at 2");
+      h.equal(afterReplace[0]?.style?.border, "#106ba3", "Replace updates existing lens");
+
+      // 5. Clipboard refused -> shows textarea fallback and updates preview live.
+      clipRefuse = true;
+      h.click(".compass-gl-paste-open");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-gl-paste-input")), "refused clipboard shows paste textarea");
+      h.type(".compass-gl-paste-input", JSON.stringify({
+        name: "Sources teal",
+        scope: "node",
+        effect: "style",
+        match: { all: [{ field: "type", op: "is", value: "Source" }] },
+        style: { border: "#007668" },
+      }));
+      await h.wait(60);
+      h.equal(h.text(".compass-gl-preview-name"), "Sources teal", "typing into fallback textarea renders live preview");
+      h.q(".compass-gl-paste-input")?.blur?.();
+      assertPanelPlacement(h, "lenses-prompt");
+    } finally {
+      if (prevClip) Object.defineProperty(navigator, "clipboard", prevClip);
+      else delete navigator.clipboard;
+    }
+  },
 };

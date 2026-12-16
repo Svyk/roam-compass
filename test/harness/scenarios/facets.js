@@ -261,4 +261,111 @@ export const SCENARIOS = {
       h.assert(h.count(`.compass-node[data-zone="${zone}"]`) >= 1, `Compass ${zone} nodes are back`);
     }
   },
+
+  "facets-prompt": async (h) => {
+    await h.open("p-alpha");
+    await h.features("views").set("facets", "roles");
+    await h.wait(200);
+    h.features("facets").openPresetEditor();
+    await h.wait(80);
+
+    let clipWritten = "";
+    let clipRead = "";
+    let clipRefuse = false;
+    const prevClip = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    Object.defineProperty(navigator, "clipboard", {
+      configurable: true,
+      value: {
+        async writeText(text) { clipWritten = String(text ?? ""); },
+        async readText() {
+          if (clipRefuse) throw new Error("Clipboard denied");
+          return clipRead;
+        },
+      },
+    });
+
+    try {
+      // 1. Copy prompt puts ready Facets schema + examples + graph context on clipboard.
+      h.click(".compass-facets-copy-prompt");
+      await h.wait(60);
+      h.assert(clipWritten.includes('"source"') && clipWritten.includes('"categories"') && clipWritten.includes("JSON only"), "copied preset prompt includes schema and JSON-only rule");
+      h.assert(clipWritten.includes("Parent") && clipWritten.includes("Task"), "copied preset prompt includes session words and types");
+
+      // 2. Paste valid fenced JSON -> shows preview, saves nothing until Add.
+      const validPreset = {
+        id: "work-lanes",
+        name: "Work lanes",
+        help: "Group neighbors by Status::",
+        source: "attribute",
+        attribute: "Status",
+        layout: "horizontal",
+        categories: [
+          { id: "doing", label: "Doing", values: ["Doing"], color: "teal" },
+          { id: "done", label: "Done", values: ["Done"], color: "green" },
+        ],
+      };
+      clipRead = `\`\`\`json\n${JSON.stringify(validPreset, null, 2)}\n\`\`\``;
+      h.click(".compass-facets-paste");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-facets-paste-panel:not([hidden])")), "Facets paste preview opens");
+      h.equal(h.text(".compass-facets-preview-name"), "Work lanes", "preview shows preset name");
+      h.assert(h.text('.compass-facets-paste-panel [data-preview="matches"]').includes("Status::"), "preview shows what preset matches");
+      h.assert(h.text('.compass-facets-paste-panel [data-preview="does"]').includes("Horizontal layout"), "preview shows what preset does");
+      h.equal((h.harness.extensionAPI.settings.get(SETTING_IDS.facetsPresets) ?? []).length, 0, "nothing saved before clicking Add");
+
+      h.click(".compass-facets-paste-add");
+      await h.wait(150);
+      h.equal((h.harness.extensionAPI.settings.get(SETTING_IDS.facetsPresets) ?? []).length, 1, "Add persists pasted preset");
+      h.equal(h.features("views").current().preset, "work-lanes", "added preset becomes active");
+
+      // 3. Paste invalid JSON -> lists plain-word errors, Add disabled, nothing saved.
+      clipRead = '{"id":"BAD ID","name":"","source":"bogus"}';
+      h.click(".compass-facets-paste");
+      await h.wait(80);
+      h.assert(h.qa(".compass-facets-paste-panel .compass-facets-error").length >= 2, "invalid preset lists validation errors");
+      h.equal(h.q(".compass-facets-paste-add")?.disabled, true, "Add disabled on invalid preset");
+      h.click(".compass-facets-paste-cancel");
+      await h.wait(60);
+
+      // 4. Name clash -> Replace and Keep both.
+      clipRead = JSON.stringify({ ...validPreset, layout: "circular" });
+      h.click(".compass-facets-paste");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-facets-preview-clash")), "clash notice shown for duplicate preset");
+      h.assert(Boolean(h.q(".compass-facets-paste-replace")) && Boolean(h.q(".compass-facets-paste-keep-both")), "Replace and Keep both offered");
+      h.click(".compass-facets-paste-keep-both");
+      await h.wait(150);
+      h.equal((h.harness.extensionAPI.settings.get(SETTING_IDS.facetsPresets) ?? []).length, 2, "Keep both keeps two custom presets");
+
+      h.click(".compass-facets-paste");
+      await h.wait(80);
+      h.click(".compass-facets-paste-replace");
+      await h.wait(150);
+      const afterReplace = h.harness.extensionAPI.settings.get(SETTING_IDS.facetsPresets) ?? [];
+      h.equal(afterReplace.length, 2, "Replace keeps count at 2");
+      h.equal(afterReplace[0]?.layout, "circular", "Replace updates existing preset");
+
+      // 5. Clipboard refused -> shows textarea fallback with live preview.
+      clipRefuse = true;
+      h.click(".compass-facets-paste");
+      await h.wait(80);
+      h.assert(Boolean(h.q(".compass-facets-paste-input")), "refused clipboard shows fallback textarea");
+      h.type(".compass-facets-paste-input", JSON.stringify({
+        id: "focus-quads",
+        name: "Focus quads",
+        source: "role",
+        layout: "circular",
+        categories: [
+          { id: "up", label: "Upstream", values: ["parent"], color: "blue" },
+          { id: "down", label: "Downstream", values: ["child"], color: "teal" },
+        ],
+      }));
+      await h.wait(60);
+      h.equal(h.text(".compass-facets-preview-name"), "Focus quads", "typing into fallback textarea renders live preview");
+      h.q(".compass-facets-paste-input")?.blur?.();
+    } finally {
+      if (prevClip) Object.defineProperty(navigator, "clipboard", prevClip);
+      else delete navigator.clipboard;
+    }
+  },
 };
