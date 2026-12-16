@@ -1,3 +1,4 @@
+import { matchesKeyword } from "./count.js";
 import { isReadOnlyAttribute } from "./neighborhood.js";
 import { parseAttribute, tailShape, tokenMatches } from "./text.js";
 
@@ -32,14 +33,6 @@ function chipKeeps(node, flags) {
   return false;
 }
 
-function keywordHits(node, keyword) {
-  const needle = String(keyword ?? "").trim().toLowerCase();
-  if (!needle) return true;
-  const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
-  const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
-  return title.includes(needle) || alias.includes(needle);
-}
-
 // Uids hidden by a chip or by the keyword. Every chip on and an empty keyword hides nothing.
 export function hiddenUids(nodes, opts = {}) {
   const flags = {
@@ -52,7 +45,7 @@ export function hiddenUids(nodes, opts = {}) {
   const hidden = [];
   for (const node of nodes) {
     if (!node || typeof node !== "object") continue;
-    if (!chipKeeps(node, flags) || !keywordHits(node, opts.keyword ?? "")) hidden.push(node.uid);
+    if (!chipKeeps(node, flags) || !matchesKeyword(node, opts.keyword ?? "")) hidden.push(node.uid);
   }
   return hidden;
 }

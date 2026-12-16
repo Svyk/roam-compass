@@ -295,7 +295,8 @@ export function parseTypeStyles(raw) {
   return { version: 1, types };
 }
 
-function readStylesFromSettings(settings) {
+// The one reader of compass-type-styles: node cards, the Types tab, Facets and the Mind Map all go through it.
+export function readStylesFromSettings(settings) {
   if (!settings || typeof settings !== "object") return DEFAULT_TYPE_STYLES;
   const raw = settings.typeStyles ?? settings["compass-type-styles"];
   if (!raw) return DEFAULT_TYPE_STYLES;

@@ -1,6 +1,7 @@
 import { deriveEntityAssertions, isProxyAttribute } from "./attrs.js";
 import { HUES, isHue } from "./hues.js";
-import { NODE, SIBLING } from "./layout.js";
+import { filterByKeyword, formatCount, stackSummary } from "./count.js";
+import { cardMetrics } from "./layout.js";
 import { inverseRole, isDrawingLike, isNotRelation, linkRefs, modelSettings, roleOf, ZONE_OF } from "./neighborhood.js";
 import { parseAttribute, tailShape, taskState, tokenMatches } from "./text.js";
 
@@ -24,11 +25,9 @@ export const STACK_SIDES = Object.freeze(["north", "south", "west", "east", "sib
 export const DEFAULT_NORTH_COLS = 3;
 export const DEFAULT_SOUTH_COLS = 4;
 export const STACK_HEADER_H = 26;
+export const STACK_NOTE_H = 16;
 export const STACK_PAD_X = 14;
 export const STACK_PAD_Y = 8;
-export const STACK_COL_GAP = 14;
-export const STACK_ROW_GAP = 12;
-export const STACK_SIBLING_GAP = 8;
 
 export const SIDE_SIZE_LIMITS = Object.freeze({
   north: Object.freeze({ min: 1, max: 8, axis: "columns", fallback: DEFAULT_NORTH_COLS }),
@@ -197,24 +196,29 @@ export function clearHiddenHere(data, centerUid) {
   return { version: 1, centers: nextCenters };
 }
 
-export function stackDimensions(side, { maxPerZone = 12, sideSizes = null } = {}) {
+// Step 4 and 6 of the layout pipeline (src/model/layout.js). The cards, gaps and default columns come
+// from the layout options, so a stacked side looks like an unstacked one. A side size replaces the
+// columns (north, south) or the visible rows (the others) of its own side only.
+export function stackDimensions(side, { maxPerZone = 12, sideSizes = null, layout = null, note = false } = {}) {
   const cap = Number.isFinite(Number(maxPerZone)) && Number(maxPerZone) >= 1
     ? Math.floor(Number(maxPerZone))
     : 12;
   const parsedSizes = sideSizes?.sides ? sideSizes.sides : parseSideSizes(sideSizes).sides;
   const custom = parsedSizes?.[side];
   const isHorizontalBand = side === "north" || side === "south";
-  const card = side === "siblings" ? SIBLING : NODE;
-  const gap = side === "siblings" ? STACK_SIBLING_GAP : STACK_ROW_GAP;
+  const cards = cardMetrics(layout ?? {});
+  const card = side === "siblings" ? cards.sibling : cards.node;
+  const gap = side === "siblings" ? cards.siblingGap : cards.rowGap;
+  const colGap = cards.colGap;
 
   let cols;
   let visRows;
   if (isHorizontalBand) {
-    const defaultCols = side === "north" ? DEFAULT_NORTH_COLS : DEFAULT_SOUTH_COLS;
+    const layoutCols = side === "north" ? cards.norm.northColumns : cards.norm.southColumns;
     cols = Number.isFinite(custom)
       ? Math.min(SIDE_SIZE_LIMITS[side].max, Math.max(SIDE_SIZE_LIMITS[side].min, Math.round(custom)))
-      : defaultCols;
-    visRows = Math.max(1, Math.ceil(cap / defaultCols));
+      : layoutCols;
+    visRows = Math.max(1, Math.ceil(cap / layoutCols));
   } else {
     cols = 1;
     visRows = Number.isFinite(custom)
@@ -222,12 +226,13 @@ export function stackDimensions(side, { maxPerZone = 12, sideSizes = null } = {}
       : Math.min(SIDE_SIZE_LIMITS[side].max, Math.max(SIDE_SIZE_LIMITS[side].min, cap));
   }
 
-  const colStride = card.w + STACK_COL_GAP;
+  const colStride = card.w + colGap;
   const rowStride = card.h + gap;
-  const viewportW = cols * card.w + Math.max(0, cols - 1) * STACK_COL_GAP;
+  const viewportW = cols * card.w + Math.max(0, cols - 1) * colGap;
   const viewportH = visRows * card.h + Math.max(0, visRows - 1) * gap;
   const frameW = viewportW + STACK_PAD_X * 2;
-  const frameH = STACK_HEADER_H + viewportH + STACK_PAD_Y * 2;
+  const headerH = STACK_HEADER_H + (note ? STACK_NOTE_H : 0);
+  const frameH = headerH + viewportH + STACK_PAD_Y * 2;
 
   return {
     side,
@@ -238,10 +243,10 @@ export function stackDimensions(side, { maxPerZone = 12, sideSizes = null } = {}
     cardW: card.w,
     cardH: card.h,
     gap,
-    colGap: STACK_COL_GAP,
+    colGap,
     rowStride,
     colStride,
-    headerH: STACK_HEADER_H,
+    headerH,
     padX: STACK_PAD_X,
     padY: STACK_PAD_Y,
     viewportW,
@@ -252,16 +257,20 @@ export function stackDimensions(side, { maxPerZone = 12, sideSizes = null } = {}
 }
 
 export function filterSideNodes(nodes, query) {
-  const list = Array.isArray(nodes) ? nodes : [];
-  const needle = String(query ?? "").trim().toLowerCase();
-  if (!needle) return list;
-  return list.filter((node) => {
-    if (!node || typeof node !== "object") return false;
-    const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
-    const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
-    const label = typeof node.label === "string" ? node.label.toLowerCase() : "";
-    return title.includes(needle) || alias.includes(needle) || label.includes(needle);
-  });
+  return filterByKeyword(nodes, query);
+}
+
+// On a stacked side each distinct edge word shows once, at the first card that has it.
+export function firstWordOwners(nodes) {
+  const seen = new Set();
+  const owners = new Set();
+  for (const node of Array.isArray(nodes) ? nodes : []) {
+    const word = typeof node?.label === "string" ? node.label : "";
+    if (!word || seen.has(word)) continue;
+    seen.add(word);
+    owners.add(node.uid);
+  }
+  return owners;
 }
 
 export function visibleWindow({ total = 0, cols = 1, viewportH = 120, cardH = 34, gap = 12, scrollTop = 0, overscan = 1 } = {}) {
@@ -303,19 +312,10 @@ export function visibleWindow({ total = 0, cols = 1, viewportH = 120, cardH = 34
   };
 }
 
-function formatNum(value) {
-  const n = Math.max(0, Math.floor(Number(value) || 0));
-  return n.toLocaleString("en-US");
-}
+const formatNum = formatCount;
 
 export function stackHeaderText({ capacity = 0, total = 0, filteredTotal = total, filtering = false } = {}) {
-  const tot = Math.max(0, Math.floor(Number(total) || 0));
-  if (filtering) {
-    const matched = Math.max(0, Math.floor(Number(filteredTotal) || 0));
-    return `${formatNum(matched)} of ${formatNum(tot)} match`;
-  }
-  const shown = Math.min(Math.max(0, Math.floor(Number(capacity) || 0)), tot);
-  return `${formatNum(shown)} of ${formatNum(tot)}`;
+  return stackSummary({ shown: capacity, total, matched: filteredTotal, filtering });
 }
 
 // Precedence: relationship Style lens > word color (8 hue tokens only) > side hue.
@@ -346,6 +346,29 @@ export function edgeColorPrecedence({ side = "south", wordHue = "", lensEdge = "
     side: safeSide,
     value: `var(--compass-side-${safeSide})`,
   };
+}
+
+// Sides that hold neighbors read from backlinks: a plain mention, or a typed relation that points at the center.
+export function backlinkSides(hood) {
+  const sides = new Set();
+  const lists = hood?.allByZone ? Object.values(hood.allByZone) : [hood?.nodes ?? []];
+  for (const list of lists) {
+    for (const node of list ?? []) {
+      const fromBacklink = (node?.evidence ?? []).some(
+        (item) => item?.kind === "mention" || (item?.kind === "typed" && item?.direction === "in"),
+      );
+      if (fromBacklink && node.zone) sides.add(node.zone);
+    }
+  }
+  return sides;
+}
+
+// Set when the center has more backlinks than the pull returned. Sides in `sides` hold only what was read.
+export function backlinkCapInfo(snapshot, hood, cap) {
+  if (!snapshot || snapshot.backlinkCount !== cap) return null;
+  const text = formatHubTotal(snapshot.backlinkCount, snapshot.backlinkTotal);
+  if (!text) return null;
+  return { text, sides: backlinkSides(hood) };
 }
 
 export function formatHubTotal(loaded, total) {
@@ -412,7 +435,7 @@ function shouldKeepCountEntity(entity, settings) {
 }
 
 // Counts neighbors per side from one lightweight pull (no neighborhood build, no extra queries).
-export function neighborCountsFromPull(pulled, uid, rawSettings = {}) {
+export function neighborCountsFromPull(pulled, uid, rawSettings = {}, hidden = null) {
   const zero = { north: 0, south: 0, west: 0, east: 0 };
   if (!pulled || typeof pulled !== "object" || typeof uid !== "string" || !uid) return zero;
   const settings = modelSettings(rawSettings);
@@ -590,6 +613,7 @@ export function neighborCountsFromPull(pulled, uid, rawSettings = {}) {
   const counts = { north: 0, south: 0, west: 0, east: 0 };
   for (const [nUid, items] of evidence) {
     const entity = entities.get(nUid);
+    if (hidden?.has?.(nUid)) continue;
     if (!shouldKeepCountEntity(entity, settings)) continue;
     const top = Math.max(...items.map((item) => STRENGTH[item.kind] ?? 0));
     let strongest = items.filter((item) => (STRENGTH[item.kind] ?? 0) === top);
@@ -604,4 +628,4 @@ export function neighborCountsFromPull(pulled, uid, rawSettings = {}) {
   return counts;
 }
 
-export { HUES };
+export { HUES, formatCount };

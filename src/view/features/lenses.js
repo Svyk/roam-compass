@@ -1,3 +1,4 @@
+import { formatCount } from "../../model/count.js";
 import { hiddenUids as quickFilterHiddenUids } from "../../model/batch7.js";
 import { VISIBILITY_SWITCHES, edgeColorPrecedence } from "../../model/busy.js";
 import { isHue } from "../../model/hues.js";
@@ -352,20 +353,10 @@ export function createLenses(ctx) {
     return typeFilter(facts, selected);
   }
 
-  function hiddenHereSet() {
-    const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current ?? "";
-    const list = ctx.features?.get?.("busy")?.hiddenForCenter?.(centerUid) ?? [];
-    return new Set(list);
-  }
-
   function hiddenFor(nodes) {
     const list = Array.isArray(nodes) ? nodes : [];
     if (!list.length) return new Set();
     const out = new Set(quickFilterHiddenUids(list, ctx.state.lens));
-    const hh = hiddenHereSet();
-    for (const node of list) {
-      if (node?.uid && hh.has(node.uid)) out.add(node.uid);
-    }
     const facts = ctx.facts(list);
     for (const uid of activeTypeHidden(facts)) out.add(uid);
     const { hidden } = evaluateLenses(lenses, facts);
@@ -511,7 +502,7 @@ export function createLenses(ctx) {
     const busy = ctx.features?.get?.("busy");
     const entries = typeof busy?.hiddenEntriesForCenter === "function" ? busy.hiddenEntriesForCenter() : [];
     hiddenHereSec.hidden = entries.length === 0;
-    hiddenHereHeading.textContent = `Hidden here (${entries.length})`;
+    hiddenHereHeading.textContent = `Hidden here (${formatCount(entries.length)})`;
     hiddenHereList.replaceChildren();
     for (const entry of entries) {
       const row = ctx.el("div", "compass-hh-item");
@@ -556,9 +547,9 @@ export function createLenses(ctx) {
       const active = !excludedTypes.has(entry.type);
       btn.setAttribute("aria-pressed", active ? "true" : "false");
       btn.setAttribute("aria-label", `Type: ${labelText}`);
-      btn.title = `${labelText} (${entry.count})`;
+      btn.title = `${labelText} (${formatCount(entry.count)})`;
       const nameSpan = ctx.el("span", "compass-qf-type-label", labelText);
-      const countSpan = ctx.el("span", "compass-qf-count", String(entry.count));
+      const countSpan = ctx.el("span", "compass-qf-count", formatCount(entry.count));
       btn.append(nameSpan, countSpan);
       btn.addEventListener("click", () => {
         if (excludedTypes.has(entry.type)) excludedTypes.delete(entry.type);
@@ -1366,9 +1357,8 @@ export function createLenses(ctx) {
     unfilteredNodes = [...hood.nodes];
     if (!ctx.state.settings?.filterReflow) return hood;
     const hidden = hiddenFor(hood.nodes);
-    const hh = hiddenHereSet();
     const allZones = hood.allByZone;
-    const extraHidden = new Set([...hidden, ...hh]);
+    const extraHidden = new Set(hidden);
     if (allZones) {
       for (const list of Object.values(allZones)) {
         for (const uid of quickFilterHiddenUids(list ?? [], ctx.state.lens)) extraHidden.add(uid);
@@ -1403,7 +1393,6 @@ export function createLenses(ctx) {
     const centerUid = ctx.state.hood?.center?.uid ?? ctx.state.current;
     const hidden = new Set(quickFilterHiddenUids(neighbors, ctx.state.lens));
     for (const uid of extraHidden) hidden.add(uid);
-    for (const uid of hiddenHereSet()) hidden.add(uid);
     for (const uid of activeTypeHidden(facts)) hidden.add(uid);
     const evaluated = evaluateLenses(lenses, facts);
     for (const uid of evaluated.hidden) hidden.add(uid);

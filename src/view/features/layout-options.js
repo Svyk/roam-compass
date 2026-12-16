@@ -1,9 +1,11 @@
+import { formatCount } from "../../model/count.js";
 import { hiddenUids as baseHiddenUids } from "../../model/batch7.js";
 import { groupNodes } from "../../model/group.js";
 import {
   DENSITY_OPTIONS,
   EDGE_STYLES,
   LAYOUT_DEFAULTS,
+  layoutFromSettings,
   normalizeLayoutOptions,
 } from "../../model/layout.js";
 import { buildNeighborhood } from "../../model/neighborhood.js";
@@ -32,19 +34,8 @@ function isExpandableNeighbor(node) {
   return true;
 }
 
-function readLayoutFromSettings(settings) {
-  return normalizeLayoutOptions({
-    density: settings?.layoutDensity,
-    northColumns: settings?.layoutNorthColumns,
-    southColumns: settings?.layoutSouthColumns,
-    nodeWidth: settings?.layoutNodeWidth,
-    wrapLabels: settings?.layoutWrap,
-    edges: settings?.layoutEdges,
-  });
-}
-
 export function createLayoutOptions(ctx) {
-  const initial = readLayoutFromSettings(ctx?.state?.settings);
+  const initial = layoutFromSettings(ctx?.state?.settings);
   let groupOn = Boolean(ctx?.state?.settings?.group);
   let expandedOn = Boolean(ctx?.state?.settings?.expanded);
   let flipOn = Boolean(ctx?.state?.settings?.flip);
@@ -84,6 +75,7 @@ export function createLayoutOptions(ctx) {
   let southValEl = null;
   let southDecBtn = null;
   let southIncBtn = null;
+  let sizesEl = null;
   let widthValEl = null;
   let widthRange = null;
   let wrapToggleBtn = null;
@@ -116,12 +108,16 @@ export function createLayoutOptions(ctx) {
     for (const [opt, btn] of edgeBtns) {
       btn.setAttribute("aria-pressed", edgesStyle === opt ? "true" : "false");
     }
-    if (northValEl) northValEl.textContent = String(northColumns);
-    if (northDecBtn) northDecBtn.disabled = northColumns <= 1;
-    if (northIncBtn) northIncBtn.disabled = northColumns >= 6;
-    if (southValEl) southValEl.textContent = String(southColumns);
-    if (southDecBtn) southDecBtn.disabled = southColumns <= 1;
-    if (southIncBtn) southIncBtn.disabled = southColumns >= 8;
+    const sideSizes = ctx?.features?.get?.("busy")?.sideSizes?.() ?? {};
+    const northSize = sideSizes.north;
+    const southSize = sideSizes.south;
+    if (northValEl) northValEl.textContent = String(northSize ?? northColumns);
+    if (northDecBtn) northDecBtn.disabled = northSize != null || northColumns <= 1;
+    if (northIncBtn) northIncBtn.disabled = northSize != null || northColumns >= 6;
+    if (southValEl) southValEl.textContent = String(southSize ?? southColumns);
+    if (southDecBtn) southDecBtn.disabled = southSize != null || southColumns <= 1;
+    if (southIncBtn) southIncBtn.disabled = southSize != null || southColumns >= 8;
+    syncSideSizes(sideSizes);
     if (widthValEl) widthValEl.textContent = `${nodeWidth}px`;
     if (widthRange && Number(widthRange.value) !== nodeWidth) widthRange.value = String(nodeWidth);
 
@@ -151,6 +147,28 @@ export function createLayoutOptions(ctx) {
       btn.disabled = Boolean(isDefault[key]);
     }
     if (resetAllBtn) resetAllBtn.disabled = !hasNonDefaultLayoutOption();
+  }
+
+  function syncSideSizes(sizes) {
+    if (!sizesEl) return;
+    sizesEl.textContent = "";
+    const names = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
+    let any = false;
+    for (const side of ["north", "south", "west", "east", "siblings"]) {
+      if (sizes[side] == null) continue;
+      any = true;
+      const unit = side === "north" || side === "south" ? "columns" : "rows";
+      const row = ctx.el("div", "compass-layout-size-row");
+      row.dataset.side = side;
+      const reset = ctx.button("compass-layout-size-reset", "Reset", `Reset ${names[side].toLowerCase()} size`);
+      ctx?.lifecycle?.event?.(reset, "click", () => {
+        const busy = ctx?.features?.get?.("busy");
+        Promise.resolve(busy?.resetSideSize?.(side)).then(() => syncLayoutPanel());
+      });
+      row.append(ctx.el("span", "compass-layout-label", `${names[side]} set on the map: ${sizes[side]} ${unit}`), reset);
+      sizesEl.append(row);
+    }
+    sizesEl.hidden = !any;
   }
 
   function closeLayoutPanel({ restoreFocus = false } = {}) {
@@ -281,6 +299,10 @@ export function createLayoutOptions(ctx) {
     southCtrl.append(southRight);
     list.append(southCtrl);
 
+    sizesEl = ctx.el("div", "compass-layout-sizes");
+    sizesEl.hidden = true;
+    list.append(sizesEl);
+
     // 4. Node width
     const widthCtrl = ctx.el("div", "compass-layout-control");
     widthCtrl.dataset.control = "nodeWidth";
@@ -410,7 +432,7 @@ export function createLayoutOptions(ctx) {
   function onSettings(settings) {
     childrenCache.clear();
     if (!settings || saving > 0) return;
-    const next = readLayoutFromSettings(settings);
+    const next = layoutFromSettings(settings);
     groupOn = Boolean(settings.group);
     expandedOn = Boolean(settings.expanded);
     flipOn = Boolean(settings.flip);
@@ -745,7 +767,7 @@ export function createLayoutOptions(ctx) {
             subs.append(row);
           }
           if (children.length > SUB_CAP) {
-            subs.append(ctx.el("div", "compass-sub-more", `+${children.length - SUB_CAP} more`));
+            subs.append(ctx.el("div", "compass-sub-more", `+${formatCount(children.length - SUB_CAP)} more`));
           }
           element.append(subs);
         }

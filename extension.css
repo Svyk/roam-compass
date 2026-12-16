@@ -112,7 +112,9 @@
   }
 }
 
-.compass-root .compass-panel {
+.compass-root .compass-panel,
+.compass-word-picker.compass-panel,
+.compass-roam-toast.compass-panel {
   box-sizing: border-box;
   padding: 12px;
   border: 1px solid var(--compass-line);
@@ -123,7 +125,8 @@
   animation: compass-panel-in 120ms ease-out;
 }
 
-.compass-root .compass-panel[hidden] {
+.compass-root .compass-panel[hidden],
+.compass-word-picker.compass-panel[hidden] {
   display: none;
 }
 
@@ -1304,7 +1307,8 @@
   }
   .compass-root .compass-panel,
   .compass-root .compass-edge-tip,
-  .compass-word-picker.compass-panel {
+  .compass-word-picker.compass-panel,
+  .compass-roam-toast.compass-panel {
     animation: none;
   }
 }
@@ -1927,62 +1931,6 @@
   background: color-mix(in srgb, var(--compass-ink) 2.5%, var(--compass-paper));
 }
 
-.compass-root .compass-stack-head {
-  position: absolute;
-  top: 0;
-  right: 8px;
-  left: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  height: 26px;
-}
-
-.compass-root .compass-stack-count {
-  max-width: 100%;
-  padding: 1px 6px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  color: var(--compass-muted);
-  background: transparent;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.compass-root .compass-stack-count:hover {
-  border-color: var(--compass-faint);
-  color: var(--compass-ink);
-  background: var(--compass-paper);
-}
-
-.compass-root .compass-stack-count.compass-stack-filtered {
-  border-color: color-mix(in srgb, var(--compass-accent) 40%, transparent);
-  color: var(--compass-accent);
-  background: color-mix(in srgb, var(--compass-accent) 10%, var(--compass-paper));
-}
-
-.compass-root .compass-stack-count[hidden],
-.compass-root .compass-stack-filter[hidden] {
-  display: none;
-}
-
-.compass-root .compass-stack-filter {
-  width: 100%;
-  height: 22px;
-  box-sizing: border-box;
-  padding: 1px 6px;
-  border: 1px solid var(--compass-accent);
-  border-radius: 5px;
-  color: var(--compass-ink);
-  background: var(--compass-paper);
-  font: inherit;
-  font-size: 11.5px;
-}
-
 .compass-root .compass-stack-viewport {
   position: absolute;
   overflow: hidden;
@@ -2134,6 +2082,25 @@
   .compass-root .compass-stack-resize::after {
     transition: none;
   }
+}
+
+/* Honest total on a stacked side that holds only what was read from a hub's backlinks */
+.compass-root .compass-stack-note {
+  position: absolute;
+  top: 24px;
+  right: 8px;
+  left: 8px;
+  padding: 0 6px;
+  overflow: hidden;
+  color: var(--compass-muted);
+  font-size: 10.5px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compass-root .compass-stack-note[hidden] {
+  display: none;
 }
 
 /* calendar */
@@ -3722,45 +3689,6 @@
   padding: 4px 10px 2px 12px;
 }
 
-.compass-root .compass-stack-head {
-  flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 4px;
-  pointer-events: auto;
-}
-
-.compass-root .compass-stack-head-btn {
-  padding: 1px 6px;
-  border-color: transparent;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--compass-ink) 9%, var(--compass-paper));
-  color: var(--compass-muted);
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.3;
-  white-space: nowrap;
-}
-
-.compass-root .compass-stack-head-btn:hover {
-  border-color: var(--compass-line);
-  color: var(--compass-ink);
-  background: var(--compass-hover);
-}
-
-.compass-root .compass-stack-filter {
-  width: 112px;
-  height: 22px;
-  box-sizing: border-box;
-  padding: 1px 6px;
-  border: 1px solid var(--compass-accent);
-  border-radius: 5px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  font-size: 11.5px;
-  font-weight: 400;
-}
-
 .compass-root .compass-stack-list {
   flex: 1 1 auto;
   min-height: 0;
@@ -4659,6 +4587,31 @@
   padding-left: 0;
 }
 
+.compass-root .compass-layout-sizes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compass-root .compass-layout-sizes[hidden] {
+  display: none;
+}
+
+.compass-root .compass-layout-size-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-layout-size-reset {
+  flex: none;
+  padding: 2px 8px;
+  border-color: var(--compass-faint);
+  font-size: 11.5px;
+}
+
 /* lenses */
 .compass-root .compass-node.compass-lensed:not(.compass-node-center) {
   background-color: var(--compass-lens-fill, var(--compass-paper));
@@ -5338,10 +5291,16 @@
 }
 
 /* Node and edge menus: icon column, one rule between groups */
+.compass-root .compass-menu {
+  width: max-content;
+  max-width: min(420px, calc(100% - 16px));
+}
+
 .compass-root .compass-menu-item {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 4px 10px;
   white-space: nowrap;
 }
 
@@ -6135,6 +6094,81 @@
   white-space: nowrap;
   text-overflow: ellipsis;
   opacity: 0.65;
+}
+
+/* The one header for crowded sides and Facets categories */
+.compass-root .compass-stack-head {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  pointer-events: auto;
+}
+
+.compass-root .compass-stack > .compass-stack-head {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  display: flex;
+}
+
+.compass-root .compass-stack-count {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--compass-muted);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compass-root .compass-stack-count:hover {
+  border-color: var(--compass-faint);
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+}
+
+.compass-root .compass-stack-count.compass-stack-filtered {
+  border-color: color-mix(in srgb, var(--compass-accent) 40%, transparent);
+  color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 10%, var(--compass-paper));
+}
+
+.compass-root .compass-stack-count[hidden],
+.compass-root .compass-stack-filter[hidden] {
+  display: none;
+}
+
+.compass-root .compass-stack-filter {
+  width: 100%;
+  min-width: 96px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--compass-accent);
+  border-radius: 5px;
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.compass-root .compass-region-label .compass-stack-head {
+  height: auto;
+  margin-left: 6px;
+}
+
+.compass-root .compass-region-label .compass-stack-filter {
+  width: 112px;
+  min-width: 0;
 }
 
 /* trail */
@@ -7065,24 +7099,7 @@
 /* ---- Types tab table & icon picker ---- */
 
 .compass-root .compass-types-row {
-  height: 34px;
-}
-
-.compass-root .compass-types-row td {
-  height: 34px;
-  box-sizing: border-box;
-  padding: 4px 8px;
-  border-bottom: 1px solid var(--compass-faint);
-  vertical-align: middle;
-  white-space: nowrap;
-}
-
-.compass-root .compass-types-tbody tr:last-child td {
-  border-bottom: none;
-}
-
-.compass-root .compass-types-row:hover td {
-  background: var(--compass-hover);
+  cursor: default;
 }
 
 .compass-root .compass-types-row-builtin td {
@@ -7154,11 +7171,6 @@
   height: 26px;
   padding: 0 8px;
   font-size: 12px;
-}
-
-.compass-root .compass-types-icon-label {
-  color: var(--compass-ink);
-  font-size: 11.5px;
 }
 
 .compass-root .compass-types-swatches {
@@ -7394,14 +7406,6 @@
   display: flex;
   flex-direction: column;
   gap: 8px;
-  padding: 12px;
-  box-sizing: border-box;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: var(--compass-shadow);
-  animation: compass-panel-in 120ms ease-out;
   font-family: inherit;
   font-size: 13px;
 }
@@ -7514,7 +7518,7 @@
   opacity: 0.72;
 }
 
-.compass-roam-toast {
+.compass-roam-toast.compass-panel {
   --compass-ink: #182026;
   --compass-paper: #ffffff;
   --compass-line: color-mix(in srgb, var(--compass-ink) 32%, transparent);
@@ -7523,16 +7527,12 @@
   bottom: 20px;
   right: 20px;
   padding: 8px 12px;
-  border: 1px solid var(--compass-line);
-  border-radius: 8px;
-  background: var(--compass-paper);
-  color: var(--compass-ink);
-  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
+  --compass-shadow: 0 6px 18px rgba(0, 0, 0, 0.2);
   font-family: inherit;
   font-size: 13px;
 }
 
-.compass-roam-toast[data-tone="dark"] {
+.compass-roam-toast.compass-panel[data-tone="dark"] {
   --compass-ink: #f5f8fa;
   --compass-paper: #182026;
 }

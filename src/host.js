@@ -2197,12 +2197,12 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
   }
 
   // Content and mentions numbers are capped presence marks (0 or 1), not true counts.
-  function neighborCounts(uid, modelSettings) {
+  function neighborCounts(uid, modelSettings, hidden = null) {
     if (typeof uid !== "string" || !uid) return { north: 0, south: 0, west: 0, east: 0 };
     const api = currentApi()?.data;
     if (typeof api?.pull !== "function") return { north: 0, south: 0, west: 0, east: 0 };
     const pulled = pull(api, NEIGHBOR_COUNTS_PULL, uid);
-    return neighborCountsFromPull(pulled, uid, modelSettings);
+    return neighborCountsFromPull(pulled, uid, modelSettings, hidden);
   }
 
   function dayStates(uids) {

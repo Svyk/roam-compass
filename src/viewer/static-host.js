@@ -489,12 +489,12 @@ export function createStaticHost(pack) {
   }
 
   // Neighbor counts per side, built from the packed pages only.
-  function neighborCounts(uid, modelSettings) {
+  function neighborCounts(uid, modelSettings, hidden = null) {
     const counts = { north: 0, south: 0, west: 0, east: 0 };
     if (typeof uid !== "string" || !pagesByUid.has(uid)) return counts;
     const snap = snapshot(uid, modelSettings);
     if (!snap || snap.missing) return counts;
-    const hood = buildNeighborhood(snap, modelSettings);
+    const hood = buildNeighborhood(snap, modelSettings, { hidden });
     for (const side of COUNT_SIDES) counts[side] = (hood.allByZone?.[side] ?? []).length;
     return counts;
   }

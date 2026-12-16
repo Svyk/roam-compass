@@ -1,9 +1,13 @@
+import { formatCount } from "../../model/count.js";
 import { BACKLINK_PULL_CAP } from "../../host.js";
 import {
+  STACK_HEADER_H,
   STACK_SIDES,
   addHiddenHere,
+  backlinkCapInfo,
   clearHiddenHere,
   filterSideNodes,
+  firstWordOwners,
   formatHubTotal,
   hiddenUidsForCenter,
   parseHiddenHere,
@@ -17,9 +21,11 @@ import {
   stackHeaderText,
   visibleWindow,
 } from "../../model/busy.js";
+import { layoutFromSettings } from "../../model/layout.js";
 import { edgeSideFor, edgeTooltipText, isHue } from "../../model/types.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
+import { createStackHead } from "../stack-head.js";
 
 const COUNT_DELAY_MS = 400;
 const SIDE_NAME = { north: "Parents", south: "Children", west: "Friends", east: "Challengers", siblings: "Siblings" };
@@ -33,11 +39,15 @@ export function createBusy(ctx) {
     return {
       name: "busy",
       hiddenForCenter: () => [],
+      hiddenHereSet: () => new Set(),
+      capInfo: () => null,
       hiddenEntriesForCenter: () => [],
       hideHere: async () => {},
       unhideHere: async () => {},
       unhideAllHere: async () => {},
       nodeByUid: () => null,
+      sideSizes: () => ({}),
+      resetSideSize: async () => {},
       stackInfo: () => null,
       clearCountsCache() {},
     };
@@ -98,6 +108,10 @@ export function createBusy(ctx) {
     return hiddenUidsForCenter(hiddenHere, centerUid);
   }
 
+  function hiddenHereSet(centerUid = currentCenterUid()) {
+    return new Set(hiddenForCenter(centerUid));
+  }
+
   function nodeByUid(uid) {
     if (!uid) return null;
     const hood = ctx.state?.hood ?? lastHood;
@@ -150,7 +164,8 @@ export function createBusy(ctx) {
     } finally {
       savingCount -= 1;
     }
-    if (ctx.state.settings?.filterReflow) ctx.rebuild();
+    countCache.clear();
+    ctx.rebuild();
     ctx.render();
   }
 
@@ -227,16 +242,32 @@ export function createBusy(ctx) {
     const el = ctx.el("div", `compass-stack compass-stack-${side}`);
     el.dataset.side = side;
 
-    const headEl = ctx.el("div", "compass-stack-head");
-    const headBtn = ctx.button("compass-stack-count", "", `Filter ${SIDE_NAME[side] || side}`);
-    headBtn.dataset.side = side;
-    const filterInput = ctx.el("input", "compass-stack-filter");
-    filterInput.type = "search";
-    filterInput.autocomplete = "off";
-    filterInput.placeholder = `Filter ${SIDE_NAME[side]?.toLowerCase() || side}`;
-    filterInput.setAttribute("aria-label", `Filter ${SIDE_NAME[side] || side}`);
-    filterInput.hidden = true;
-    headEl.append(headBtn, filterInput);
+    const head = createStackHead(ctx, {
+      name: SIDE_NAME[side] || side,
+      onInput(value) {
+        const st = getSideState(side);
+        st.filter = value;
+        st.scrollTop = 0;
+        renderStackWindow(side);
+      },
+      onOpen() {
+        getSideState(side).filterOpen = true;
+      },
+      onClose() {
+        getSideState(side).filterOpen = false;
+        syncHeaderLabel(side);
+      },
+      onClear() {
+        const st = getSideState(side);
+        st.filter = "";
+        st.filterOpen = false;
+        st.scrollTop = 0;
+        renderStackWindow(side);
+      },
+    });
+    const headEl = head.el;
+    const headBtn = head.button;
+    const filterInput = head.input;
 
     const viewportEl = ctx.el("div", "compass-stack-viewport");
     const scrollTrackEl = ctx.el("div", "compass-stack-scrollbar");
@@ -253,7 +284,9 @@ export function createBusy(ctx) {
     resizeEl.setAttribute("role", "separator");
     resizeEl.setAttribute("aria-label", `Resize ${SIDE_NAME[side] || side} stack`);
 
-    el.append(headEl, viewportEl, scrollTrackEl, resizeEl);
+    const noteEl = ctx.el("div", "compass-stack-note");
+    noteEl.hidden = true;
+    el.append(headEl, noteEl, viewportEl, scrollTrackEl, resizeEl);
     ctx.dom.world.append(el);
 
     const clipId = `compass-stack-clip-${side}`;
@@ -265,35 +298,6 @@ export function createBusy(ctx) {
     const edgeGroupEl = ctx.svg("g", `compass-stack-edges compass-stack-edges-${side}`);
     edgeGroupEl.dataset.side = side;
     edgeGroupEl.setAttribute("clip-path", `url(#${clipId})`);
-
-    headBtn.addEventListener("click", (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-      openSideFilter(side);
-    });
-
-    filterInput.addEventListener("input", () => {
-      const st = getSideState(side);
-      st.filter = filterInput.value;
-      st.scrollTop = 0;
-      renderStackWindow(side);
-    });
-
-    filterInput.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        event.preventDefault();
-        event.stopPropagation();
-        clearAndCloseSideFilter(side);
-      } else if (event.key === "Enter") {
-        event.preventDefault();
-        event.stopPropagation();
-        closeSideFilterInput(side);
-      }
-    });
-
-    filterInput.addEventListener("blur", () => {
-      closeSideFilterInput(side);
-    });
 
     resizeEl.addEventListener("pointerdown", (event) => {
       if (event.button !== 0) return;
@@ -326,9 +330,11 @@ export function createBusy(ctx) {
     entry = {
       side,
       el,
+      head,
       headEl,
       headBtn,
       filterInput,
+      noteEl,
       viewportEl,
       scrollTrackEl,
       scrollThumbEl,
@@ -346,28 +352,6 @@ export function createBusy(ctx) {
     return entry;
   }
 
-  function openSideFilter(side) {
-    const entry = stackDom.get(side);
-    if (!entry) return;
-    const st = getSideState(side);
-    st.filterOpen = true;
-    entry.headBtn.hidden = true;
-    entry.filterInput.hidden = false;
-    entry.filterInput.value = st.filter;
-    entry.filterInput.focus({ preventScroll: true });
-    entry.filterInput.select?.();
-  }
-
-  function closeSideFilterInput(side) {
-    const entry = stackDom.get(side);
-    if (!entry) return;
-    const st = getSideState(side);
-    st.filterOpen = false;
-    entry.filterInput.hidden = true;
-    entry.headBtn.hidden = false;
-    syncHeaderLabel(side);
-  }
-
   function clearAndCloseSideFilter(side) {
     const entry = stackDom.get(side);
     if (!entry) return;
@@ -375,9 +359,8 @@ export function createBusy(ctx) {
     st.filter = "";
     st.filterOpen = false;
     st.scrollTop = 0;
+    entry.head.update({ open: false, value: "" });
     entry.filterInput.value = "";
-    entry.filterInput.hidden = true;
-    entry.headBtn.hidden = false;
     renderStackWindow(side);
     entry.headBtn.focus?.({ preventScroll: true });
   }
@@ -488,6 +471,8 @@ export function createBusy(ctx) {
       });
     }
 
+    // A stacked side shows each distinct edge word once, at the first card in view that has it.
+    const wordOwners = firstWordOwners(visibleCards.map((item) => item.node));
     for (const { node, box } of visibleCards) {
       if (box.y + box.h / 2 <= vp.top || box.y - box.h / 2 >= vp.bottom) continue;
       if (side === "siblings") continue;
@@ -521,7 +506,7 @@ export function createBusy(ctx) {
       const line = ctx.svg("path", "compass-edge-line");
       line.setAttribute("d", shape.d);
       group.append(hit, line);
-      if (node.label) {
+      if (node.label && wordOwners.has(node.uid)) {
         const shownLabel = node.label.length > 48 ? `${node.label.slice(0, 47)}…` : node.label;
         const labelEl = ctx.svg("text", "compass-edge-label");
         labelEl.setAttribute("x", String(shape.mid[0]));
@@ -644,11 +629,13 @@ export function createBusy(ctx) {
     );
   }
 
+  // Set when the center has more backlinks than Compass read. `sides` are the sides that hold only what was read.
+  function capInfo() {
+    return backlinkCapInfo(ctx.state?.snapshot, ctx.state?.hood ?? lastHood, BACKLINK_PULL_CAP);
+  }
+
   function renderHubTotal(geometry) {
-    const snap = ctx.state?.snapshot;
-    const text = snap?.backlinkCount === BACKLINK_PULL_CAP
-      ? formatHubTotal(snap.backlinkCount, snap.backlinkTotal)
-      : "";
+    const text = capInfo()?.text ?? "";
     if (!text || !geometry?.center) {
       if (hubTotalEl) {
         hubTotalEl.remove();
@@ -723,7 +710,7 @@ export function createBusy(ctx) {
     const wrap = ctx.el("span", "compass-node-counts");
     wrap.setAttribute("aria-hidden", "true");
     for (const [side, n] of pairs) {
-      const badge = ctx.el("span", `compass-nc compass-nc-${side}`, String(n));
+      const badge = ctx.el("span", `compass-nc compass-nc-${side}`, formatCount(n));
       badge.dataset.side = side;
       wrap.append(badge);
     }
@@ -737,7 +724,7 @@ export function createBusy(ctx) {
     if (!counts) {
       if (typeof ctx.host?.neighborCounts !== "function") return;
       try {
-        counts = ctx.host.neighborCounts(uid, ctx.state.settings?.model);
+        counts = ctx.host.neighborCounts(uid, ctx.state.settings?.model, hiddenHereSet(uid));
       } catch (error) {
         console.error("[compass] neighbor counts", error);
         return;
@@ -898,6 +885,8 @@ export function createBusy(ctx) {
     const hood = ctx.state?.hood;
     if (!hood?.allByZone || ctx.state.settings?.group) return options;
     const maxPerZone = hood.settings?.maxPerZone ?? 12;
+    const layout = layoutFromSettings(ctx.state.settings);
+    const cap = capInfo();
     const stacks = {};
     let any = false;
     for (const side of STACK_SIDES) {
@@ -907,7 +896,7 @@ export function createBusy(ctx) {
       const st = sideState.get(side);
       const hasFilter = Boolean(st?.filter || st?.filterOpen);
       const hasCustom = sideSizes.sides?.[side] != null;
-      const dims = stackDimensions(side, { maxPerZone, sideSizes });
+      const dims = stackDimensions(side, { maxPerZone, sideSizes, layout, note: Boolean(cap?.sides.has(side)) });
       if (members.length > dims.capacity || members.length > maxPerZone || hasFilter || (hasCustom && members.length > maxPerZone)) {
         stacks[side] = dims;
         any = true;
@@ -915,15 +904,6 @@ export function createBusy(ctx) {
     }
     if (!any) return options;
     return { ...options, stacks };
-  }
-
-  function hiddenUids(uids, hood) {
-    const centerUid = hood?.center?.uid || ctx.state?.current || "";
-    const extra = hiddenForCenter(centerUid);
-    if (!extra.length) return Array.isArray(uids) ? uids : [];
-    const out = new Set(Array.isArray(uids) ? uids : []);
-    for (const uid of extra) out.add(uid);
-    return [...out];
   }
 
   function afterRender({ hood, geometry, view, hidden } = {}) {
@@ -955,11 +935,10 @@ export function createBusy(ctx) {
       entry.scrollTrackEl.style.top = `${spec.headerH + spec.padY}px`;
       entry.scrollTrackEl.style.height = `${spec.viewportH}px`;
       const st = getSideState(side);
-      entry.headBtn.hidden = st.filterOpen;
-      entry.filterInput.hidden = !st.filterOpen;
-      if (st.filterOpen && entry.filterInput.value !== st.filter) {
-        entry.filterInput.value = st.filter;
-      }
+      entry.head.update({ open: st.filterOpen, value: st.filter });
+      const note = spec.headerH > STACK_HEADER_H ? (capInfo()?.text ?? "") : "";
+      entry.noteEl.textContent = note;
+      entry.noteEl.hidden = !note;
       renderStackWindow(side);
     }
 
@@ -1092,6 +1071,8 @@ export function createBusy(ctx) {
   return {
     name: "busy",
     hiddenForCenter,
+    hiddenHereSet,
+    capInfo,
     hiddenEntriesForCenter,
     hideHere,
     unhideHere,
@@ -1099,12 +1080,13 @@ export function createBusy(ctx) {
     nodeByUid,
     stackInfo,
     clearCountsCache() { countCache.clear(); },
+    sideSizes: () => ({ ...(sideSizes.sides ?? {}) }),
+    resetSideSize: (side) => persistSideSizes(resetSideSize(sideSizes, side)),
     onSettings,
     onNavigate,
     onClose,
     clearView,
     layoutOptions,
-    hiddenUids,
     afterRender,
     onWheel,
     onKey,

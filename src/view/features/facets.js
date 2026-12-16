@@ -25,6 +25,7 @@ import {
   planFacetSet,
   planFacetUndo,
 } from "../../model/facet-write.js";
+import { formatCount, stackSummary } from "../../model/count.js";
 import { HUES } from "../../model/hues.js";
 import { headerHeight } from "../../model/layout.js";
 import {
@@ -36,6 +37,7 @@ import {
 import { SETTING_IDS } from "../../settings.js";
 import { copyText, readClipboardText } from "../clipboard.js";
 import { fillLabel } from "../label.js";
+import { createStackHead } from "../stack-head.js";
 
 const FOCUSABLE_SELECTOR = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]';
 const AUTO_SOURCES = new Set(["attribute", "type", "kind"]);
@@ -2158,73 +2160,49 @@ export function createFacets(ctx) {
       const nameSpan = ctx.el("span", "compass-region-name", reg.label);
 
       if (isStack) {
-        const stackHead = ctx.el("div", "compass-stack-head");
         const stackList = ctx.el("div", "compass-stack-list");
         stackList.style.setProperty("--compass-stack-cols", String(reg.cols || 1));
 
-        const formatStackSummary = (matchedCount) => {
-          const shownCount = activeQuery.trim() ? matchedCount : Math.min(reg.fitCount || matchedCount, regTotal);
-          return `${shownCount} of ${regTotal}`;
-        };
-
-        if (openFilterRegion === reg.id) {
-          const filterInput = ctx.el("input", "compass-stack-filter");
-          filterInput.type = "search";
-          filterInput.value = activeQuery;
-          filterInput.placeholder = "Filter…";
-          filterInput.setAttribute("aria-label", `Filter ${reg.label}`);
-          filterInput.addEventListener("pointerdown", (event) => event.stopPropagation());
-          filterInput.addEventListener("input", () => {
-            categoryFilters.set(reg.id, filterInput.value);
-            const matchedCount = populateStackCards(
-              stackList,
-              { ...reg, allUids: regAllUids },
-              renderInfo,
-            );
-            stackHead.dataset.summary = `${matchedCount} of ${regTotal}`;
-          });
-          filterInput.addEventListener("keydown", (event) => {
-            if (event.key === "Escape") {
-              event.preventDefault();
-              event.stopPropagation();
-              categoryFilters.delete(reg.id);
-              openFilterRegion = null;
-              ctx?.render?.();
-            }
-          });
-          filterInput.addEventListener("blur", () => {
-            if (!filterInput.value.trim() && openFilterRegion === reg.id) {
-              categoryFilters.delete(reg.id);
-              openFilterRegion = null;
-              ctx?.render?.();
-            }
-          });
-          stackHead.append(filterInput);
-          focusFilterInput = filterInput;
-        } else {
-          const headBtn = ctx.button(
-            "compass-stack-head-btn",
-            formatStackSummary(reg.count),
-            `Filter ${reg.label}`,
-          );
-          headBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
-          headBtn.addEventListener("click", (event) => {
-            event.preventDefault();
-            event.stopPropagation();
+        const stackHead = createStackHead(ctx, {
+          name: reg.label,
+          summary: stackSummary({
+            shown: reg.fitCount || reg.count,
+            total: regTotal,
+            matched: reg.count,
+            filtering: Boolean(activeQuery.trim()),
+          }),
+          filtering: Boolean(activeQuery.trim()),
+          open: openFilterRegion === reg.id,
+          value: activeQuery,
+          onInput(value) {
+            categoryFilters.set(reg.id, value);
+            populateStackCards(stackList, { ...reg, allUids: regAllUids }, renderInfo);
+          },
+          onOpen() {
             openFilterRegion = reg.id;
             ctx?.render?.();
-          });
-          stackHead.append(headBtn);
-        }
+          },
+          onClose() {
+            if (openFilterRegion !== reg.id) return;
+            openFilterRegion = null;
+            ctx?.render?.();
+          },
+          onClear() {
+            categoryFilters.delete(reg.id);
+            openFilterRegion = null;
+            ctx?.render?.();
+          },
+        });
+        if (openFilterRegion === reg.id) focusFilterInput = stackHead.input;
 
-        labelEl.append(nameSpan, stackHead);
+        labelEl.append(nameSpan, stackHead.el);
         regEl.append(labelEl);
 
         populateStackCards(stackList, { ...reg, allUids: regAllUids }, renderInfo);
         for (const uid of reg.uids ?? []) recordDrawn(nodeByUid.get(uid));
         regEl.append(stackList);
       } else {
-        const countSpan = ctx.el("span", "compass-region-count", String(reg.count));
+        const countSpan = ctx.el("span", "compass-region-count", formatCount(reg.count));
         labelEl.append(nameSpan, " ", countSpan);
         regEl.append(labelEl);
       }
@@ -2299,7 +2277,7 @@ export function createFacets(ctx) {
     }
 
     for (const slot of geo.more) {
-      const moreBtn = ctx.button("compass-facet-more", `+${slot.count} more`, `Show ${slot.count} more`);
+      const moreBtn = ctx.button("compass-facet-more", `+${formatCount(slot.count)} more`, `Show ${formatCount(slot.count)} more`);
       moreBtn.dataset.region = slot.regionId;
       moreBtn.addEventListener("pointerdown", (event) => {
         event.stopPropagation();

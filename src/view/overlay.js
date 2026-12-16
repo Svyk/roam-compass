@@ -3,6 +3,7 @@ import { attributeForRole, buildNeighborhood, createPlexusOpener, DROP_ROLE, dra
 import { boardPlan, cardPlan, connectionEdges, openArgs, showBoardPlan } from "../model/boards.js";
 import { layout, sideAt } from "../model/layout.js";
 import { arrangeMenu } from "../model/menu.js";
+import { formatCount } from "../model/count.js";
 import { rankDrawings } from "../model/related.js";
 import { crossEdges, hiddenUids, isEmptyPage, urlGroups } from "../model/batch7.js";
 import { factsFor } from "../model/facts.js";
@@ -905,6 +906,11 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     return Boolean(current && zone && expandedFor(current).has(zone));
   }
 
+  // The one answer to "is this hidden here": the Hide here list of one center (feature busy).
+  function hiddenHere(centerUid) {
+    return features.get("busy")?.hiddenHereSet?.(centerUid) ?? new Set();
+  }
+
   function rowsFor(uid) {
     if (!openRows.has(uid)) openRows.set(uid, new Set());
     return openRows.get(uid);
@@ -987,6 +993,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       regionLabel: plexusRegionLabels(plexus()),
       boards,
       cards,
+      hidden: hiddenHere(current),
       ...(preEmptyCounts ? { emptyCounts: preEmptyCounts } : {}),
     });
     const refreshEmptyCounts = (nodes) => {
@@ -1718,6 +1725,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
   }
 
   function renderZoneCounts(hidden) {
+    const capInfo = features.get("busy")?.capInfo?.() ?? null;
     for (const side of ["north", "south", "west", "east", "siblings"]) {
       const members = !settings?.group && hood.allByZone?.[side]
         ? hood.allByZone[side]
@@ -1726,11 +1734,13 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       const total = members.length;
       const shown = members.filter((node) => !hidden.has(node.uid)).length;
       const name = SIDE_NAME[side];
+      const loadedOnly = capInfo?.sides.has(side) ? " loaded" : "";
+      label.title = loadedOnly ? capInfo.text : "";
       label.hidden = side === "siblings" && total === 0;
       label.classList.toggle("compass-zone-count-empty", total === 0);
       if (total === 0) label.textContent = name;
-      else if (shown === total) label.textContent = `${name} ${total}`;
-      else label.textContent = `${name} ${shown} of ${total}`;
+      else if (shown === total) label.textContent = `${name} ${formatCount(total)}${loadedOnly}`;
+      else label.textContent = `${name} ${formatCount(shown)} of ${formatCount(total)}${loadedOnly}`;
     }
   }
 
@@ -2152,7 +2162,8 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
         chipEls.set(chip.zone, element);
       }
       const info = hood.overflow[chip.zone];
-      element.textContent = info.shown < info.total ? `Show all ${info.total}` : "Show fewer";
+      const loaded = features.get("busy")?.capInfo?.()?.sides.has(chip.zone) ? " loaded" : "";
+      element.textContent = info.shown < info.total ? `Show all ${formatCount(info.total)}${loaded}` : "Show fewer";
       element.style.transform = `translate(${chip.x}px, ${chip.y}px) translate(-50%, -50%)`;
     }
     for (const [zone, element] of chipEls) {
@@ -3572,6 +3583,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     facts,
     cachedFacts,
     sessionAttrs: () => sessionPageAttrs,
+    hiddenHere,
   });
   for (const create of FEATURES) features.add(create(ctx));
 

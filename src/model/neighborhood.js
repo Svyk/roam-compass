@@ -858,6 +858,15 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     nodes.push(...siblings.values());
   }
 
+  // Hide here: a neighbor on the center's hidden list is not built at all, so no side, count,
+  // "Show all", category or map further on can show it.
+  const hiddenHere = options.hidden instanceof Set ? options.hidden : new Set(options.hidden ?? []);
+  if (hiddenHere.size) {
+    for (let index = nodes.length - 1; index >= 0; index -= 1) {
+      if (hiddenHere.has(nodes[index].uid)) nodes.splice(index, 1);
+    }
+  }
+
   const overflow = {};
   const kept = [];
   const allByZone = {};
@@ -876,6 +885,11 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
     const beforeKept = new Set(kept.map((node) => node.uid));
     appendExtras(kept, options.boards, "west", "friend", "board", settings.maxPerZone, centerUid);
     appendExtras(kept, options.cards, "south", "child", "card", settings.maxPerZone, centerUid);
+    if (hiddenHere.size) {
+      for (let index = kept.length - 1; index >= 0; index -= 1) {
+        if (hiddenHere.has(kept[index].uid)) kept.splice(index, 1);
+      }
+    }
     for (const node of kept) {
       if (beforeKept.has(node.uid)) continue;
       const bucket = allByZone[node.zone];

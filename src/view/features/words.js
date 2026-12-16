@@ -5,7 +5,7 @@ import {
   TYPE_ICONS,
   cleanTypeName,
   mergeTypeRows,
-  parseTypeStyles,
+  readStylesFromSettings,
   serializeTypeStyles,
   setTypeStyle,
   summarizeSessionTypes,
@@ -270,7 +270,7 @@ export function createWords(ctx) {
     typesHeadRow.append(th);
   }
   typesThead.append(typesHeadRow);
-  const typesTbody = ctx.el("tbody", "compass-types-tbody");
+  const typesTbody = ctx.el("tbody", "compass-words-tbody compass-types-tbody");
   typesTable.append(typesThead, typesTbody);
   const typesEmptyEl = ctx.el("p", "compass-words-empty", "No matching types.");
   typesEmptyEl.hidden = true;
@@ -381,12 +381,7 @@ export function createWords(ctx) {
   }
 
   function currentTypeStyles() {
-    const api = ctx?.extensionAPI?.settings;
-    if (typeof api?.get === "function") {
-      const raw = api.get(SETTING_IDS.typeStyles);
-      if (raw != null) return parseTypeStyles(raw);
-    }
-    return parseTypeStyles(ctx?.state?.settings?.typeStyles);
+    return readStylesFromSettings(ctx?.state?.settings);
   }
 
   function sessionTypeSummary() {
@@ -930,7 +925,7 @@ export function createWords(ctx) {
     typesTable.hidden = totalShown === 0;
 
     for (const item of builtins) {
-      const tr = ctx.el("tr", "compass-types-row compass-types-row-builtin");
+      const tr = ctx.el("tr", "compass-words-row compass-types-row compass-types-row-builtin");
       tr.dataset.builtinType = item.id;
 
       const tdName = ctx.el("td", "compass-types-col-name");
@@ -950,7 +945,8 @@ export function createWords(ctx) {
       const iconPreview = typeof ctx.iconSpan === "function"
         ? ctx.iconSpan(item.icon, "compass-type-icon")
         : ctx.el("span", `bp3-icon bp3-icon-${item.icon} compass-type-icon`);
-      roIcon.append(iconPreview, ctx.el("span", "", item.icon));
+      roIcon.title = item.icon;
+      roIcon.append(iconPreview);
       tdIcon.append(roIcon);
 
       const tdColor = ctx.el("td", "compass-types-col-color");
@@ -961,7 +957,7 @@ export function createWords(ctx) {
     }
 
     for (const row of userRows) {
-      const tr = ctx.el("tr", "compass-types-row");
+      const tr = ctx.el("tr", "compass-words-row compass-types-row");
       tr.dataset.type = row.name;
       tr.dataset.typeKey = row.key;
 
@@ -980,12 +976,13 @@ export function createWords(ctx) {
 
       const tdIcon = ctx.el("td", "compass-types-col-icon");
       const iconBtn = ctx.button("compass-types-icon-btn", "", `Choose icon for ${row.name}`);
+      iconBtn.title = `Icon: ${row.icon || "default"}`;
       iconBtn.dataset.type = row.name;
       const btnIcon = typeof ctx.iconSpan === "function"
         ? ctx.iconSpan(row.effectiveIcon, "compass-type-icon")
         : ctx.el("span", `bp3-icon bp3-icon-${row.effectiveIcon} compass-type-icon`);
       ctx.applyHue?.(btnIcon, row.effectiveHue);
-      iconBtn.append(btnIcon, ctx.el("span", "compass-types-icon-label", row.icon || "Default"));
+      iconBtn.append(btnIcon);
       iconBtn.addEventListener("click", (event) => {
         event.stopPropagation();
         openIconPopover(row, iconBtn);

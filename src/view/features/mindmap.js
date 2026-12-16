@@ -13,6 +13,7 @@ import {
   treeOutline,
 } from "../../model/mindmap.js";
 import { buildNeighborhood, plexusRegionLabels } from "../../model/neighborhood.js";
+import { formatCount } from "../../model/count.js";
 import { edgeSideFor } from "../../model/types.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
@@ -182,6 +183,7 @@ export function createMindMap(ctx) {
         const sub = buildNeighborhood(snap, modelSettings, {
           expanded: EXPANDED_ALL,
           regionLabel: plexusRegionLabels(plexusApi()),
+          hidden: ctx.hiddenHere?.(uid),
         });
         entry.all = sub.nodes;
         for (const node of sub.nodes) {
@@ -408,7 +410,7 @@ export function createMindMap(ctx) {
     element.className = "compass-mm-more";
     element.dataset.key = item.key;
     element.dataset.parentKey = item.parentKey ?? "";
-    const text = `+${item.hidden} more`;
+    const text = `+${formatCount(item.hidden)} more`;
     if (element.textContent !== text) element.textContent = text;
     placeElement(element, item);
   }
@@ -438,9 +440,13 @@ export function createMindMap(ctx) {
       }
     }
     const visibleSet = new Set(visibleUids);
+    const isHiddenBetween = (a, b) => Boolean(ctx.hiddenHere?.(a)?.has(b) || ctx.hiddenHere?.(b)?.has(a));
+    for (let index = out.length - 1; index >= 0; index -= 1) {
+      if (isHiddenBetween(out[index].source, out[index].target)) out.splice(index, 1);
+    }
     const addFromNodes = (ownerUid, nodes) => {
       for (const node of nodes ?? []) {
-        if (!node?.uid || node.uid === ownerUid || !visibleSet.has(node.uid)) continue;
+        if (!node?.uid || node.uid === ownerUid || !visibleSet.has(node.uid) || isHiddenBetween(ownerUid, node.uid)) continue;
         if (node.style === "typed") {
           const typedEv = node.evidence?.find?.((ev) => ev?.kind === "typed");
           out.push({
@@ -482,6 +488,7 @@ export function createMindMap(ctx) {
       let fullHood = buildNeighborhood(ctx.state.snapshot, settings?.model, {
         expanded: EXPANDED_ALL,
         regionLabel: plexusRegionLabels(plexusApi()),
+        hidden: ctx.hiddenHere?.(rootUid),
       });
       if (ctx.features?.pipe) fullHood = ctx.features.pipe("transformHood", fullHood);
       rootNodes = fullHood.nodes;
@@ -585,7 +592,7 @@ export function createMindMap(ctx) {
         crossEdgesEl.append(group);
       }
       if (cross.truncated && crossNoteEl) {
-        crossNoteEl.textContent = `${cross.cap} of ${cross.total} cross-links shown`;
+        crossNoteEl.textContent = `${formatCount(cross.cap)} of ${formatCount(cross.total)} cross-links shown`;
         crossNoteEl.hidden = false;
       }
     }

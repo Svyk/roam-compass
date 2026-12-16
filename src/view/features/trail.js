@@ -1,3 +1,4 @@
+import { formatCount } from "../../model/count.js";
 import { factsFor } from "../../model/facts.js";
 import { sideAt } from "../../model/layout.js";
 import { createTrail as createTrailModel, formatRelativeTime } from "../../model/trail.js";
@@ -7,7 +8,7 @@ const STRIP_BUILD_CAP = 24;
 const STRIP_LIVE_TTL_MS = 30_000;
 
 function visitCountLabel(count) {
-  return `${count} ${count === 1 ? "visit" : "visits"}`;
+  return `${formatCount(count)} ${count === 1 ? "visit" : "visits"}`;
 }
 
 function isAltShortcut(event, letter, code) {
@@ -168,9 +169,9 @@ export function createTrail(ctx) {
       for (let i = keep; i < built.length; i += 1) {
         built[i].remove();
       }
-      stripMore.textContent = `+${overflow}`;
-      stripMore.title = `Show all ${unique.length} visited pages`;
-      stripMore.setAttribute("aria-label", `Show ${overflow} more pages in Footprints`);
+      stripMore.textContent = `+${formatCount(overflow)}`;
+      stripMore.title = `Show all ${formatCount(unique.length)} visited pages`;
+      stripMore.setAttribute("aria-label", `Show ${formatCount(overflow)} more pages in Footprints`);
       stripMore.hidden = false;
     }
   }

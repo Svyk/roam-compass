@@ -49,6 +49,59 @@ export function normalizeLayoutOptions(raw = {}) {
   return { density, northColumns, southColumns, nodeWidth, wrapLabels, edges };
 }
 
+// Layout pipeline. Settings compose in this fixed order; a step reads only what the steps before it
+// settled, and none of them overrides an earlier one except where it says so.
+//   1. defaults          LAYOUT_DEFAULTS
+//   2. layout options    density, parent and child columns, node width, wrap, edges (compass-layout-* settings),
+//                        read by layoutFromSettings and clamped by normalizeLayoutOptions
+//   3. card metrics      cardMetrics(options): card size and gaps from density, node width and wrap. One set,
+//                        used by an unstacked side and by a stacked side alike
+//   4. side sizes        compass-side-sizes: columns for the north and south sides, visible rows for the
+//                        others. A side size replaces the layout columns for that side only, and the Layout
+//                        popover shows it with a Reset
+//   5. visibility        the Show switches and the Hide here list thin the neighbors before any geometry
+//   6. stacks            a side with more neighbors than step 4 shows becomes a stack, built from the cards of step 3
+//   7. layout()          places the sides, stacks and chips
+export const LAYOUT_PIPELINE = Object.freeze([
+  "defaults",
+  "layout-options",
+  "card-metrics",
+  "side-sizes",
+  "visibility",
+  "stacks",
+  "layout",
+]);
+
+export function layoutFromSettings(settings) {
+  return normalizeLayoutOptions({
+    density: settings?.layoutDensity,
+    northColumns: settings?.layoutNorthColumns,
+    southColumns: settings?.layoutSouthColumns,
+    nodeWidth: settings?.layoutNodeWidth,
+    wrapLabels: settings?.layoutWrap,
+    edges: settings?.layoutEdges,
+  });
+}
+
+export function cardMetrics(options = {}) {
+  const norm = normalizeLayoutOptions(options);
+  const metrics = DENSITY_METRICS[norm.density];
+  const nodeW = norm.nodeWidth;
+  return {
+    norm,
+    node: { w: nodeW, h: norm.wrapLabels ? metrics.wrapH : metrics.nodeH },
+    sibling: {
+      w: Math.max(120, Math.round(nodeW * (SIBLING.w / NODE.w))),
+      h: norm.wrapLabels ? metrics.siblingWrapH : metrics.siblingH,
+    },
+    colGap: metrics.colGap,
+    rowGap: metrics.rowGap,
+    siblingGap: metrics.siblingGap,
+    vGap: metrics.vGap,
+    hGap: metrics.hGap,
+  };
+}
+
 function nodeHeight(uid, baseH, sub) {
   const count = sub?.[uid];
   return typeof count === "number" && Number.isFinite(count) && count > 0
@@ -176,19 +229,13 @@ export function layout(neighborhood, options = {}) {
   const sub = options.sub && typeof options.sub === "object" ? options.sub : null;
   const stackSpecs = options.stacks && typeof options.stacks === "object" ? options.stacks : null;
   const hasStack = (name) => Boolean(stackSpecs && stackSpecs[name]);
-  const norm = normalizeLayoutOptions(options);
-  const metrics = DENSITY_METRICS[norm.density];
-  const colGap = metrics.colGap;
-  const rowGap = metrics.rowGap;
-  const vGap = metrics.vGap;
-  const hGap = metrics.hGap;
-  const nodeW = norm.nodeWidth;
-  const nodeH = norm.wrapLabels ? metrics.wrapH : metrics.nodeH;
-  const nodeSize = { w: nodeW, h: nodeH };
-  const siblingW = Math.max(120, Math.round(nodeW * (SIBLING.w / NODE.w)));
-  const siblingH = norm.wrapLabels ? metrics.siblingWrapH : metrics.siblingH;
-  const siblingSize = { w: siblingW, h: siblingH };
-  const siblingGap = metrics.siblingGap;
+  const cards = cardMetrics(options);
+  const norm = cards.norm;
+  const { colGap, rowGap, vGap, hGap, siblingGap } = cards;
+  const nodeW = cards.node.w;
+  const nodeH = cards.node.h;
+  const nodeSize = cards.node;
+  const siblingSize = cards.sibling;
 
   const zone = (name) => (hasStack(name) ? [] : nodes.filter((node) => node.zone === name));
   const north = zone("north");

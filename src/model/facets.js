@@ -1,3 +1,4 @@
+import { matchesKeyword } from "./count.js";
 import { matchConditions } from "./facts.js";
 import { HUES, isHue } from "./hues.js";
 
@@ -2016,14 +2017,7 @@ export function neighborAttributeNames(facts) {
 }
 
 export function filterNodesByKeyword(uids, nodeByUid, keyword) {
-  const needle = String(keyword ?? "").trim().toLowerCase();
   const list = Array.isArray(uids) ? uids : [];
-  if (!needle) return list;
-  return list.filter((uid) => {
-    const node = nodeByUid instanceof Map ? nodeByUid.get(uid) : nodeByUid?.[uid];
-    if (!node) return false;
-    const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
-    const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
-    return title.includes(needle) || alias.includes(needle);
-  });
+  if (!String(keyword ?? "").trim()) return list;
+  return list.filter((uid) => matchesKeyword(nodeByUid instanceof Map ? nodeByUid.get(uid) : nodeByUid?.[uid], keyword));
 }

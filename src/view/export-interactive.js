@@ -1,6 +1,7 @@
 // 5-step Interactive Map (HTML) export panel.
 
 import { typeOf } from "../model/facts.js";
+import { formatCount } from "../model/count.js";
 import {
   MAX_PACK_PAGES,
   assembleHtml,
@@ -225,7 +226,7 @@ export function openInteractiveExportDialog({
           if (!entry.mentionOnly) nonMentionReached.add(entry.uid);
           else if (!nonMentionReached.has(entry.uid)) mentionOnlyUids.add(entry.uid);
           if ((i + 1) % YIELD_BATCH === 0) {
-            progressText = `Collecting… ${snapshots.size} pages`;
+            progressText = `Collecting… ${formatCount(snapshots.size)} pages`;
             updateProgressUi();
             await yieldTurn();
           }
@@ -272,7 +273,7 @@ export function openInteractiveExportDialog({
             }
           }
           if (processed % YIELD_BATCH === 0) {
-            progressText = `Collecting… ${snapshots.size} pages`;
+            progressText = `Collecting… ${formatCount(snapshots.size)} pages`;
             updateProgressUi();
             await yieldTurn();
           }
@@ -308,7 +309,7 @@ export function openInteractiveExportDialog({
               }
             }
             if (capped) break;
-            progressText = `Collecting… ${snapshots.size} pages`;
+            progressText = `Collecting… ${formatCount(snapshots.size)} pages`;
             updateProgressUi();
             await yieldTurn();
           }
@@ -351,7 +352,7 @@ export function openInteractiveExportDialog({
 
       progressText = capped
         ? `Stopped at the ${MAX_PACK_PAGES.toLocaleString("en-US")}-page limit.`
-        : `Collected ${candidates.length} ${candidates.length === 1 ? "page" : "pages"}.`;
+        : `Collected ${formatCount(candidates.length)} ${candidates.length === 1 ? "page" : "pages"}.`;
 
       wiz = reduceExportWizard(wiz, {
         type: "set-candidates",
@@ -430,7 +431,7 @@ export function openInteractiveExportDialog({
       const blob = new Blob([html], { type: "text/html;charset=utf-8" });
       const ok = saveBlob(blob, filename);
       const count = pack.pages.length;
-      const savedText = `Saved. The file holds ${count} ${count === 1 ? "page" : "pages"} and makes no network requests.`;
+      const savedText = `Saved. The file holds ${formatCount(count)} ${count === 1 ? "page" : "pages"} and makes no network requests.`;
 
       lastSaved = { html, filename, pack };
       if (typeof onSaved === "function") onSaved(lastSaved);
@@ -615,10 +616,10 @@ export function openInteractiveExportDialog({
 
     const countsBar = el("div", "compass-export-review-counts");
     countsBar.append(
-      el("span", "compass-export-review-total", `${summary.totalSelected} of ${summary.totalVisible} selected`),
+      el("span", "compass-export-review-total", `${formatCount(summary.totalSelected)} of ${formatCount(summary.totalVisible)} selected`),
     );
     for (const item of summary.typeCounts) {
-      countsBar.append(el("span", "compass-export-type-pill", `${item.type}: ${item.count}`));
+      countsBar.append(el("span", "compass-export-type-pill", `${item.type}: ${formatCount(item.count)}`));
     }
     wrap.append(countsBar);
 
@@ -806,7 +807,7 @@ export function openInteractiveExportDialog({
     const filename = exportFilename(wiz.readerTitle);
     const list = el("ul", "compass-export-save-summary");
     list.append(
-      el("li", "", `Pages: ${count}`),
+      el("li", "", `Pages: ${formatCount(count)}`),
       el("li", "", `File name: ${filename}`),
       el("li", "", `Starting view: ${wiz.readerView === "mindmap" ? "Mind Map" : wiz.readerView === "facets" ? "Facets" : "Compass"}`),
       el("li", "", `Theme: ${wiz.readerTheme === "auto" ? "Automatic" : wiz.readerTheme === "dark" ? "Dark" : "Light"}`),
@@ -839,7 +840,7 @@ export function openInteractiveExportDialog({
     const count = selectedExportCount(wiz);
     metaEl.textContent = wiz.collecting
       ? "Collecting…"
-      : `${count} ${count === 1 ? "page" : "pages"}`;
+      : `${formatCount(count)} ${count === 1 ? "page" : "pages"}`;
 
     for (const [num, btn] of stepButtons) {
       btn.setAttribute("aria-selected", num === wiz.step ? "true" : "false");
