@@ -10,10 +10,14 @@ import {
   CHILD_PRESENCE_PULL,
   createHost,
   DAY_STATE_PULL,
+  DRAWING_ON_PAGE_PULL,
   DRAWING_REF_PULL,
   entityOf,
+  EXCALIDRAW_FALLBACK_PULL,
   INCOMING_ATTR_PULL,
   OUTLINE_PULL,
+  PREFIX_QUERY,
+  prefixPages,
   REFS_TEXT_PULL,
 } from "../src/host.js";
 import { createLifecycle } from "../src/lifecycle.js";
@@ -118,6 +122,160 @@ test("no query string anywhere in src/ contains a collection binding in :in", ()
     }
   }
   assert.deepEqual(violations, [], `Found list-input datalog queries in src/: ${JSON.stringify(violations)}`);
+});
+
+const QUERY_REGISTER_RULE =
+  "In Roam's datalog engine, any pattern clause joining on a variable with two or more values scans the entire attribute index (~22 ms per clause). "
+  + "Stop hot-path queries at the first multi-row clause to return entity ids and read other fields via pull_many, or register a user-started scan in QUERY_REGISTER.";
+
+const QUERY_REGISTER = [
+  {
+    file: "src/extension-tools.js",
+    name: "compass_get_neighborhood",
+    kind: "single",
+    hostFn: "compass_get_neighborhood",
+    query: "[:find ?uid . :in $ ?title :where [?p :node/title ?title] [?p :block/uid ?uid]]",
+  },
+  {
+    file: "src/host.js",
+    name: "PROXY_ATTRS_QUERY",
+    kind: "single",
+    hostFn: "proxyAttributeNames",
+    query: "[:find ?title :where [?p :attr/proxy true] [?p :node/title ?title]]",
+  },
+  {
+    file: "src/host.js",
+    name: "PREFIX_QUERY",
+    kind: "ends-at-filter",
+    hostFn: "prefixPages",
+    query: `[:find ?page ?title
+ :in $ ?prefix
+ :where
+  [?page :node/title ?title]
+  [(clojure.string/starts-with? ?title ?prefix)]]`,
+  },
+  {
+    file: "src/host.js",
+    name: "TITLES_QUERY",
+    kind: "user-scan",
+    hostFn: "titles",
+    query: "[:find ?uid ?title :where [?page :node/title ?title] [?page :block/uid ?uid]]",
+  },
+  {
+    file: "src/host.js",
+    name: "RECENT_PAGES_QUERY",
+    kind: "user-scan",
+    hostFn: "recents",
+    query: "[:find ?uid ?title ?edit ?create :where [?e :node/title ?title] [?e :block/uid ?uid] [?e :edit/time ?edit] [?e :create/time ?create]]",
+  },
+  {
+    file: "src/host.js",
+    name: "RECENT_DRAWINGS_QUERY",
+    kind: "user-scan",
+    hostFn: "recents",
+    query: '[:find ?uid ?edit :where [?b :block/uid ?uid] [?b :block/string ?s] [(clojure.string/includes? ?s "excalidraw")] [?b :edit/time ?edit]]',
+  },
+  {
+    file: "src/host.js",
+    name: "ATTRIBUTE_USAGE_QUERY",
+    kind: "user-scan",
+    hostFn: "attributeUsage",
+    query: `[:find ?title (count ?b)
+ :where [?b :block/refs ?p]
+        [?p :node/title ?title]
+        [?b :block/string ?s]
+        [(str ?title "::") ?prefix]
+        [(clojure.string/starts-with? ?s ?prefix)]]`,
+  },
+];
+
+function extractFunctionBody(source, fnName) {
+  const re = new RegExp(`(?:export\\s+)?(?:async\\s+)?function\\s+${fnName}\\s*\\(`);
+  const match = re.exec(source);
+  assert.ok(match, `expected function ${fnName} to exist`);
+  const braceStart = source.indexOf("{", match.index + match[0].length);
+  assert.ok(braceStart > 0, `expected body for function ${fnName}`);
+  let depth = 0;
+  for (let i = braceStart; i < source.length; i += 1) {
+    const ch = source[i];
+    if (ch === "{") depth += 1;
+    else if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) return source.slice(braceStart, i + 1);
+    }
+  }
+  throw new Error(`Unclosed function body for ${fnName}`);
+}
+
+test("every :find query in src/ is registered with its class, text, and reachability bounds", () => {
+  const found = [];
+  for (const file of walkJsFiles(SRC_DIR)) {
+    const rel = relative(ROOT_DIR, file);
+    const source = readFileSync(file, "utf8");
+    for (const literal of extractStringLiterals(source)) {
+      if (literal.includes(":find")) found.push({ file: rel, query: literal });
+    }
+  }
+
+  const remaining = new Map(QUERY_REGISTER.map((entry) => [`${entry.file}::${entry.query}`, entry]));
+  for (const item of found) {
+    const key = `${item.file}::${item.query}`;
+    const entry = remaining.get(key);
+    assert.ok(
+      entry,
+      `Unregistered or modified :find query in ${item.file}: ${JSON.stringify(item.query)}\n${QUERY_REGISTER_RULE}`,
+    );
+    remaining.delete(key);
+  }
+  assert.equal(
+    remaining.size,
+    0,
+    `Stale entries in QUERY_REGISTER no longer present in src/: ${[...remaining.values()].map((e) => e.name).join(", ")}\n${QUERY_REGISTER_RULE}`,
+  );
+
+  const hostSource = readFileSync(join(SRC_DIR, "host.js"), "utf8");
+  const overlaySource = readFileSync(join(SRC_DIR, "view/overlay.js"), "utf8");
+  const hotBodies = [
+    ["src/host.js:snapshot", extractFunctionBody(hostSource, "snapshot")],
+    ["src/host.js:daysOf", extractFunctionBody(hostSource, "daysOf")],
+    ["src/host.js:dayStates", extractFunctionBody(hostSource, "dayStates")],
+    ["src/host.js:nearestDay", extractFunctionBody(hostSource, "nearestDay")],
+    ["src/host.js:childCounts", extractFunctionBody(hostSource, "childCounts")],
+    ["src/host.js:crossRows", extractFunctionBody(hostSource, "crossRows")],
+    ["src/host.js:drawingRows", extractFunctionBody(hostSource, "drawingRows")],
+    ["src/host.js:pageAttributes", extractFunctionBody(hostSource, "pageAttributes")],
+    ["src/view/overlay.js:scheduleReload", extractFunctionBody(overlaySource, "scheduleReload")],
+    ["src/view/overlay.js:load", extractFunctionBody(overlaySource, "load")],
+  ];
+
+  for (const entry of QUERY_REGISTER) {
+    assert.ok(
+      entry.kind === "single" || entry.kind === "ends-at-filter" || entry.kind === "user-scan",
+      `unknown query class ${entry.kind} for ${entry.name}`,
+    );
+    assert.equal(hasCollectionBindingInQuery(entry.query), false, `${entry.name} must not bind a collection`);
+    if (entry.kind === "ends-at-filter") {
+      // Must have no pattern clause ([?var :attr ...]) after the predicate filter [(...)].
+      const predEnd = entry.query.lastIndexOf(")]");
+      assert.ok(predEnd > 0, `${entry.name} (ends-at-filter) must contain a filter predicate`);
+      const afterPred = entry.query.slice(predEnd + 2);
+      assert.equal(
+        /\[\s*\?[a-zA-Z0-9_-]+\s+:[a-zA-Z0-9_/-]+/.test(afterPred),
+        false,
+        `${entry.name} has a pattern clause after its filter predicate.\n${QUERY_REGISTER_RULE}`,
+      );
+    }
+    if (entry.kind === "user-scan") {
+      const fnCallRe = new RegExp(`\\b${entry.hostFn}\\s*\\(`);
+      for (const [loc, body] of hotBodies) {
+        assert.equal(
+          fnCallRe.test(body),
+          false,
+          `user-scan function ${entry.hostFn} (${entry.name}) must not be called from hot path ${loc}.\n${QUERY_REGISTER_RULE}`,
+        );
+      }
+    }
+  }
 });
 
 // ---- 2. Fixture strict pull & pull_many semantics ----
@@ -899,4 +1057,180 @@ test("aliasesOf returns {} gracefully when pull_many throws", async () => {
   } finally {
     await lifecycle.dispose();
   }
+});
+
+// ---- 6. Numeric entity ids in fixture, prefixPages, findDrawingBlock, and drawingRows >1000 fallback ----
+
+test("fixture pull_many accepts numeric entity ids and [:node/title title] lookup refs and rejects invalid ids", () => {
+  const graph = createGraph(new Date(2026, 11, 15));
+  const api = createFakeRoamApi(graph, { harcs: false });
+
+  const prefixRows = api.data.q(PREFIX_QUERY, "Project Alpha/");
+  assert.equal(prefixRows.length, 1);
+  const [notesEid, notesTitle] = prefixRows[0];
+  assert.equal(typeof notesEid, "number");
+  assert.equal(notesTitle, "Project Alpha/Notes");
+
+  const pulled = api.data.pull_many(
+    "[:block/uid :node/title :edit/time :create/time]",
+    [notesEid, 999999, [":node/title", "Project Alpha"], [":node/title", "No Such Page"]],
+  );
+  assert.equal(pulled.length, 4);
+  assert.equal(pulled[0][":block/uid"], "p-alpha-notes");
+  assert.equal(pulled[0][":node/title"], "Project Alpha/Notes");
+  assert.equal(pulled[1], null);
+  assert.equal(pulled[2][":block/uid"], "p-alpha");
+  assert.equal(pulled[2][":node/title"], "Project Alpha");
+  assert.equal(pulled[3], null);
+
+  for (const badId of [0, -5, 1.5, Number.NaN]) {
+    assert.throws(() => api.data.pull("[:block/uid]", badId), `invalid numeric eid ${badId} must throw`);
+  }
+});
+
+test("prefixPages matches zero, one, and many namespace children, filters grandchildren, and caps at 200 before pull_many", () => {
+  const graph = createGraph(new Date(2026, 11, 15));
+  // Add an unsorted set of >200 direct children plus grandchildren under "BigNS/"
+  for (let i = 205; i >= 1; i -= 1) {
+    const label = String(i).padStart(3, "0");
+    graph.addPage(`BigNS/Item ${label}`, { uid: `p-bigns-${label}` });
+  }
+  graph.addPage("BigNS/Item 001/Deep", { uid: "p-bigns-deep" });
+
+  const api = createFakeRoamApi(graph, { harcs: false });
+
+  // Zero matches: 1 query, 0 pull_many
+  api.resetCounts();
+  assert.deepEqual(prefixPages(api.data, "NoMatches/"), []);
+  assert.deepEqual(api.counts, { q: 1, pull: 0, pull_many: 0 });
+
+  // One match: Project Alpha/Notes with exact shape
+  api.resetCounts();
+  const one = prefixPages(api.data, "Project Alpha/");
+  assert.deepEqual(api.counts, { q: 1, pull: 0, pull_many: 1 });
+  assert.equal(one.length, 1);
+  assert.equal(one[0].uid, "p-alpha-notes");
+  assert.equal(one[0].title, "Project Alpha/Notes");
+  assert.equal(Number.isFinite(one[0].editTime), true);
+  assert.equal(Number.isFinite(one[0].createTime), true);
+
+  // Many matches (>200): grandchildren excluded, sorted by title, capped at 200 BEFORE pull_many
+  let pulledCount = 0;
+  const origPullMany = api.data.pull_many;
+  const wrappedData = {
+    ...api.data,
+    pull_many(pattern, eids) {
+      pulledCount = eids.length;
+      return origPullMany(pattern, eids);
+    },
+  };
+  api.resetCounts();
+  const many = prefixPages(wrappedData, "BigNS/");
+  assert.deepEqual(api.counts, { q: 1, pull: 0, pull_many: 1 });
+  assert.equal(pulledCount, 200, "NAMESPACE_CAP (200) must be applied before pull_many");
+  assert.equal(many.length, 200);
+  assert.equal(many[0].title, "BigNS/Item 001");
+  assert.equal(many[199].title, "BigNS/Item 200");
+  assert.equal(many.some((p) => p.title.includes("/Deep")), false);
+});
+
+test("findDrawingBlock reads Drawings/<title> via one pull and zero queries", () => {
+  const graph = createGraph(new Date(2026, 11, 15));
+  const pDraw = graph.addPage("Drawings/System", { uid: "p-draw-sys" });
+  graph.addBlock(pDraw, "{{[[plexus-region]] main}}", { uid: "b-sys-reg" });
+  graph.addBlock(pDraw, "{{[[excalidraw]]}} system map", { uid: "b-sys-draw" });
+  const pPlain = graph.addPage("Drawings/Plain", { uid: "p-draw-plain" });
+  graph.addBlock(pPlain, "Just notes", { uid: "b-plain-note" });
+
+  const host = createFakeHost(graph, { harcs: false });
+
+  host.roamApi.resetCounts();
+  assert.equal(host.findDrawingBlock("System"), "b-sys-draw");
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 0 });
+
+  host.roamApi.resetCounts();
+  assert.equal(host.findDrawingBlock("Plain"), null);
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 0 });
+
+  host.roamApi.resetCounts();
+  assert.equal(host.findDrawingBlock("Missing"), null);
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 0 });
+});
+
+test("drawingRows finds drawings past the 1,000-backlink cap with exactly one fallback pull across all capped uids", () => {
+  const graph = createGraph(new Date(2026, 11, 15));
+  graph.addPage("excalidraw", { uid: "p-excalidraw" });
+  const hub1 = graph.addPage("Big Hub One", { uid: "p-bighub-1" });
+  const hub2 = graph.addPage("Big Hub Two", { uid: "p-bighub-2" });
+
+  // Add 1,000 non-drawing backlinks to BOTH hub1 and hub2 so both hit Roam's 1,000 pull cap.
+  const bulk1 = [];
+  const bulk2 = [];
+  for (let i = 0; i < 1000; i += 1) {
+    bulk1.push({
+      uid: `b-h1-${i}`,
+      string: `Note ${i} on [[Big Hub One]]`,
+      order: i,
+      editTime: 1_700_000_000_000,
+      createTime: 1_700_000_000_000,
+      children: [],
+    });
+    bulk2.push({
+      uid: `b-h2-${i}`,
+      string: `Note ${i} on [[Big Hub Two]]`,
+      order: i,
+      editTime: 1_700_000_000_000,
+      createTime: 1_700_000_000_000,
+      children: [],
+    });
+  }
+  graph.pages.push(
+    { uid: "p-bulk-h1", title: "Bulk H1", editTime: 1_700_000_000_000, createTime: 1_700_000_000_000, children: bulk1 },
+    { uid: "p-bulk-h2", title: "Bulk H2", editTime: 1_700_000_000_000, createTime: 1_700_000_000_000, children: bulk2 },
+  );
+
+  // Add drawings AFTER the 1,000 prose backlinks (links #1,001 and #1,002)
+  const pDrawings = graph.addPage("Drawings/Late", { uid: "p-draw-late" });
+  graph.addBlock(pDrawings, "{{[[excalidraw]]}} [[Big Hub One]]", { uid: "b-draw-1001" });
+  graph.addBlock(pDrawings, "{{[[excalidraw]]}} [[Big Hub One]] [[Big Hub Two]]", { uid: "b-draw-1002" });
+  // A non-drawing block referencing excalidraw? No, string has "excalidraw" so test a plain block without it:
+  graph.addBlock(pDrawings, "Plain link [[Big Hub One]] [[Big Hub Two]]", { uid: "b-not-draw" });
+
+  const host = createFakeHost(graph, { harcs: false });
+  host.roamApi.resetCounts();
+  const rows = host.drawingRows(hub1, [hub2]);
+
+  // Exactly 1 pull_many + 1 fallback pull for excalidraw (NOT 1 per capped uid!), 0 queries.
+  assert.deepEqual(host.roamApi.counts, { q: 0, pull: 1, pull_many: 1 });
+  const r1 = rows.find((r) => r.uid === "b-draw-1001");
+  const r2 = rows.find((r) => r.uid === "b-draw-1002");
+  assert.ok(r1, "drawing at link #1,001 must be found via excalidraw fallback");
+  assert.ok(r2, "drawing at link #1,002 must be found via excalidraw fallback");
+  assert.deepEqual(r1.refs, [hub1]);
+  assert.deepEqual([...r2.refs].sort(), [hub1, hub2]);
+  assert.equal(rows.find((r) => r.uid === "b-not-draw"), undefined);
+
+  // When the excalidraw page does not exist, fallback returns no extra rows cleanly.
+  const noExcalGraph = createGraph(new Date(2026, 11, 15));
+  const capped = noExcalGraph.addPage("Capped No Excal", { uid: "p-capped-no-excal" });
+  const bulk = [];
+  for (let i = 0; i < 1005; i += 1) {
+    bulk.push({
+      uid: `b-ne-${i}`,
+      string: `Note ${i} [[Capped No Excal]]`,
+      order: i,
+      editTime: 1_700_000_000_000,
+      createTime: 1_700_000_000_000,
+      children: [],
+    });
+  }
+  noExcalGraph.pages.push({ uid: "p-bulk-ne", title: "Bulk NE", editTime: 1_700_000_000_000, createTime: 1_700_000_000_000, children: bulk });
+  const noExcalHost = createFakeHost(noExcalGraph, { harcs: false });
+  noExcalHost.roamApi.resetCounts();
+  assert.deepEqual(noExcalHost.drawingRows(capped, []), []);
+  assert.deepEqual(noExcalHost.roamApi.counts, { q: 0, pull: 1, pull_many: 1 });
+
+  // Confirm constants have expected pull patterns
+  assert.equal(DRAWING_ON_PAGE_PULL, "[{:block/children [:block/uid :block/string :block/order]}]");
+  assert.equal(EXCALIDRAW_FALLBACK_PULL, "[{(:block/_refs :limit nil) [:block/uid :block/string :edit/time {:block/refs [:block/uid]}]}]");
 });

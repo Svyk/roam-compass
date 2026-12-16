@@ -61,21 +61,20 @@ const MAX_PROXY_DEPTH = 16;
 
 const TITLES_QUERY = "[:find ?uid ?title :where [?page :node/title ?title] [?page :block/uid ?uid]]";
 export const DRAWING_REF_PULL = "[:block/uid {:block/_refs [:block/uid :block/string :edit/time]}]";
-const PREFIX_QUERY = `[:find ?uid ?title ?edit ?create
+export const EXCALIDRAW_FALLBACK_PULL = "[{(:block/_refs :limit nil) [:block/uid :block/string :edit/time {:block/refs [:block/uid]}]}]";
+const PULL_DEFAULT_LIMIT = 1000;
+export const PREFIX_QUERY = `[:find ?page ?title
  :in $ ?prefix
  :where
   [?page :node/title ?title]
-  [(clojure.string/starts-with? ?title ?prefix)]
-  [?page :block/uid ?uid]
-  [?page :edit/time ?edit]
-  [?page :create/time ?create]]`;
+  [(clojure.string/starts-with? ?title ?prefix)]]`;
 export const ALIAS_PULL = "[:block/uid {:block/children [:block/string :block/order]}]";
 export const CHILD_PRESENCE_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]}]";
 export const DAY_STATE_PULL = "[:block/uid {(:block/children :limit 1) [:block/uid]} {(:block/_refs :limit 1) [:block/uid]}]";
 const PAGE_META_PULL = "[:block/uid :node/title :edit/time :create/time]";
 const NEAREST_WINDOW_DAYS = 31;
 const NEAREST_MAX_WINDOWS = 12;
-const DRAWING_ON_PAGE_QUERY = "[:find ?uid ?s :in $ ?title :where [?p :node/title ?title] [?p :block/children ?b] [?b :block/uid ?uid] [?b :block/string ?s]]";
+export const DRAWING_ON_PAGE_PULL = "[{:block/children [:block/uid :block/string :block/order]}]";
 export const ATTR_BLOCK_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order]}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 const SOURCE_BLOCK_PULL = "[:block/uid :block/string :block/order {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order {:block/children [:block/uid]}]}]";
 const RECENT_PAGES_QUERY = "[:find ?uid ?title ?edit ?create :where [?e :node/title ?title] [?e :block/uid ?uid] [?e :edit/time ?edit] [?e :create/time ?create]]";
@@ -357,8 +356,8 @@ function pull(data, pattern, uid) {
   }
 }
 
-function prefixPages(data, prefix) {
-  if (!data.q || !prefix) return [];
+export function prefixPages(data, prefix) {
+  if (!data?.q || !prefix) return [];
   let rows = [];
   try {
     rows = data.q(PREFIX_QUERY, prefix) ?? [];
@@ -367,20 +366,44 @@ function prefixPages(data, prefix) {
     return [];
   }
   if (!Array.isArray(rows)) return [];
-  const pages = [];
+  const candidates = [];
   for (const row of rows) {
     if (!Array.isArray(row)) continue;
-    const [uid, title, edit, create] = row;
-    if (typeof uid !== "string" || typeof title !== "string") continue;
+    const [eid, title] = row;
+    if (typeof eid !== "number" || !Number.isFinite(eid) || typeof title !== "string") continue;
     const rest = title.slice(prefix.length);
     if (!rest || rest.includes("/")) continue;
-    const page = { uid, title };
-    if (Number.isFinite(edit)) page.editTime = edit;
-    if (Number.isFinite(create)) page.createTime = create;
+    candidates.push({ eid, title });
+  }
+  if (!candidates.length) return [];
+  candidates.sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
+  const capped = candidates.slice(0, NAMESPACE_CAP);
+  let pulled = [];
+  if (typeof data.pull_many === "function") {
+    try {
+      pulled = data.pull_many(PAGE_META_PULL, capped.map((item) => item.eid)) ?? [];
+    } catch (error) {
+      console.error("[compass] namespace pull_many failed", error);
+      return [];
+    }
+  } else if (typeof data.pull === "function") {
+    try {
+      pulled = capped.map((item) => data.pull(PAGE_META_PULL, item.eid) ?? null);
+    } catch (error) {
+      console.error("[compass] namespace pull failed", error);
+      return [];
+    }
+  } else {
+    return [];
+  }
+  const pages = [];
+  for (const raw of pulled) {
+    const page = entityOf(raw);
+    if (!page?.uid || typeof page.title !== "string") continue;
     pages.push(page);
   }
   pages.sort((a, b) => (a.title < b.title ? -1 : a.title > b.title ? 1 : 0));
-  return pages.slice(0, NAMESPACE_CAP);
+  return pages;
 }
 
 function pageByTitle(data, title) {
@@ -2060,18 +2083,19 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
 
   function findDrawingBlock(title) {
     const api = currentApi()?.data;
-    if (typeof title !== "string" || !title.trim() || typeof api?.q !== "function") return null;
-    let rows = [];
+    if (typeof title !== "string" || !title.trim() || typeof api?.pull !== "function") return null;
+    let pulled = null;
     try {
-      rows = api.q(DRAWING_ON_PAGE_QUERY, `Drawings/${title}`) ?? [];
+      pulled = api.pull(DRAWING_ON_PAGE_PULL, [":node/title", `Drawings/${title}`]);
     } catch (error) {
       console.error("[compass] drawing lookup", error);
       return null;
     }
-    if (!Array.isArray(rows)) return null;
-    for (const row of rows) {
-      if (!Array.isArray(row)) continue;
-      const [uid, string] = row;
+    const children = [...asList(pulled?.[":block/children"])]
+      .sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+    for (const child of children) {
+      const uid = child?.[":block/uid"];
+      const string = child?.[":block/string"];
       if (typeof uid === "string" && uid && isDrawingBlockString(string)) return uid;
     }
     return null;
@@ -2248,23 +2272,44 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     if (!wants.length) return [];
     const pulled = pullMany(api, DRAWING_REF_PULL, wants);
     const byUid = new Map();
+    const record = (block, want) => {
+      const uid = block?.[":block/uid"];
+      const string = block?.[":block/string"];
+      if (typeof uid !== "string" || !uid || uid === centreUid) return;
+      if (typeof string !== "string" || !string.includes("excalidraw")) return;
+      let item = byUid.get(uid);
+      if (!item) {
+        if (byUid.size >= 80) return;
+        item = { uid, refs: [], editTime: Number(block[":edit/time"]) || 0, title: uid };
+        byUid.set(uid, item);
+      }
+      if (!item.refs.includes(want)) item.refs.push(want);
+      const edit = Number(block[":edit/time"]) || 0;
+      if (edit > item.editTime) item.editTime = edit;
+    };
+    const cappedWants = new Set();
     for (const want of wants) {
       const raw = pulled.get(want);
       if (!raw) continue;
-      for (const block of asList(raw[":block/_refs"])) {
-        const uid = block?.[":block/uid"];
-        const string = block?.[":block/string"];
-        if (typeof uid !== "string" || !uid || uid === centreUid) continue;
-        if (typeof string !== "string" || !string.includes("excalidraw")) continue;
-        let item = byUid.get(uid);
-        if (!item) {
-          if (byUid.size >= 80) continue;
-          item = { uid, refs: [], editTime: Number(block[":edit/time"]) || 0, title: uid };
-          byUid.set(uid, item);
+      const refs = asList(raw[":block/_refs"]);
+      if (refs.length >= PULL_DEFAULT_LIMIT) cappedWants.add(want);
+      for (const block of refs) record(block, want);
+    }
+    if (cappedWants.size > 0 && typeof api?.pull === "function") {
+      let excalPage = null;
+      try {
+        excalPage = api.pull(EXCALIDRAW_FALLBACK_PULL, [":node/title", "excalidraw"]);
+      } catch (error) {
+        console.error("[compass] related drawings fallback", error);
+        excalPage = null;
+      }
+      for (const block of asList(excalPage?.[":block/_refs"])) {
+        for (const ref of asList(block?.[":block/refs"])) {
+          const refUid = ref?.[":block/uid"];
+          if (typeof refUid === "string" && cappedWants.has(refUid)) {
+            record(block, refUid);
+          }
         }
-        if (!item.refs.includes(want)) item.refs.push(want);
-        const edit = Number(block[":edit/time"]) || 0;
-        if (edit > item.editTime) item.editTime = edit;
       }
     }
     return [...byUid.values()];

@@ -4,7 +4,7 @@ import test from "node:test";
 
 import { createLifecycle } from "../src/lifecycle.js";
 import { CROSS_PULL } from "../src/model/batch7.js";
-import { CHILD_PRESENCE_PULL, createHost } from "../src/host.js";
+import { CHILD_PRESENCE_PULL, createHost, DRAWING_ON_PAGE_PULL } from "../src/host.js";
 import { DEFAULTS, readCompassSettings } from "../src/settings.js";
 
 function install(data) {
@@ -77,20 +77,28 @@ test("crossRows pulls CROSS_PULL over lookup refs and returns direct-child refer
   }
 });
 
-test("findDrawingBlock skips a region and returns the drawing", () => {
+test("findDrawingBlock skips a region and returns the drawing via pull", () => {
+  let qCalls = 0;
   install({
-    q: (query, title) => {
-      assert.equal(title, "Drawings/T");
-      assert.equal(query.includes(":node/title"), true);
-      return [
-        ["region-1", "{{[[plexus-region]] frame"],
-        ["draw-1", "{{[[excalidraw]]}}"],
-      ];
+    q: () => {
+      qCalls += 1;
+      return [];
+    },
+    pull: (pattern, ref) => {
+      assert.equal(pattern, DRAWING_ON_PAGE_PULL);
+      assert.deepEqual(ref, [":node/title", "Drawings/T"]);
+      return {
+        ":block/children": [
+          { ":block/uid": "region-1", ":block/string": "{{[[plexus-region]] frame", ":block/order": 0 },
+          { ":block/uid": "draw-1", ":block/string": "{{[[excalidraw]]}}", ":block/order": 1 },
+        ],
+      };
     },
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {
     assert.equal(host.findDrawingBlock("T"), "draw-1");
+    assert.equal(qCalls, 0);
   } finally {
     delete globalThis.roamAlphaAPI;
   }
@@ -98,7 +106,11 @@ test("findDrawingBlock skips a region and returns the drawing", () => {
 
 test("findDrawingBlock returns null for a normal block", () => {
   install({
-    q: () => [["note-1", "just a note"]],
+    pull: () => ({
+      ":block/children": [
+        { ":block/uid": "note-1", ":block/string": "just a note", ":block/order": 0 },
+      ],
+    }),
   });
   const host = createHost({ lifecycle: createLifecycle() });
   try {

@@ -417,11 +417,17 @@ function buildGraphIndex(graph, includeHarcs = false) {
   const pagesByUid = new Map();
   const pagesByTitle = new Map();
   const blocksByUid = new Map();
+  const eidByUid = new Map();
+  const entitiesByEid = new Map();
   const proxyTitles = new Set(["roam/meta"]);
+  let nextEid = 1;
 
   for (const page of graph.pages ?? []) {
     if (!page?.uid) continue;
     pagesByUid.set(page.uid, page);
+    const pageEid = nextEid++;
+    eidByUid.set(page.uid, pageEid);
+    entitiesByEid.set(pageEid, { _type: "page", page });
     if (typeof page.title === "string") {
       pagesByTitle.set(page.title, page);
       if (page.proxy === true) proxyTitles.add(page.title);
@@ -430,7 +436,11 @@ function buildGraphIndex(graph, includeHarcs = false) {
       const sorted = [...(children ?? [])].sort(byOrder);
       for (const block of sorted) {
         if (!block?.uid) continue;
-        blocksByUid.set(block.uid, { block, parent, page });
+        const hit = { block, parent, page };
+        blocksByUid.set(block.uid, hit);
+        const blockEid = nextEid++;
+        eidByUid.set(block.uid, blockEid);
+        entitiesByEid.set(blockEid, { _type: "block", ...hit });
         walk(block.children, block);
       }
     };
@@ -482,6 +492,10 @@ function buildGraphIndex(graph, includeHarcs = false) {
     if (parsedAttr) {
       const attrPage = pagesByTitle.get(parsedAttr.name);
       if (attrPage) addRef(pageRef(attrPage));
+    }
+    if ((hit.block.string ?? "").includes("{{[[excalidraw]]}}")) {
+      const excalPage = pagesByTitle.get("excalidraw");
+      if (excalPage) addRef(pageRef(excalPage));
     }
     for (const token of scanRefs(hit.block.string ?? "")) {
       addRef(resolveTokenEntity(token));
@@ -669,6 +683,8 @@ function buildGraphIndex(graph, includeHarcs = false) {
     pagesByUid,
     pagesByTitle,
     blocksByUid,
+    eidByUid,
+    entitiesByEid,
     proxyTitles,
     refsByBlockUid,
     backlinksByTargetUid,
@@ -830,6 +846,12 @@ function parsePullPattern(pattern) {
 }
 
 function resolveLookupRef(eid, index) {
+  if (typeof eid === "number") {
+    if (!Number.isInteger(eid) || eid <= 0) {
+      throw new Error(`Unsupported entity id: ${String(eid)}`);
+    }
+    return index.entitiesByEid.get(eid) ?? null;
+  }
   let attr = null;
   let value = null;
   if (Array.isArray(eid) && eid.length === 2) {
@@ -1061,9 +1083,11 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
     if (text.includes("starts-with?") && args.length >= 1) {
       const prefix = String(args[0] ?? "");
       const rows = [];
+      const wantsEid = text.includes("?page ?title") && !text.includes("?uid");
       for (const page of graph.pages ?? []) {
         if (typeof page?.title === "string" && page.title.startsWith(prefix)) {
-          rows.push([page.uid, page.title, page.editTime, page.createTime]);
+          if (wantsEid) rows.push([index.eidByUid.get(page.uid), page.title]);
+          else rows.push([page.uid, page.title, page.editTime, page.createTime]);
         }
       }
       return rows;
