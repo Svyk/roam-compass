@@ -35,7 +35,7 @@ function mountReaderIframe(html) {
   };
 }
 
-async function runExportWizard(h, { excludeUid = "p-risk", readerTheme = "light", includeText = true } = {}) {
+async function runExportWizard(h, { excludeUid = "p-risk", readerTheme = "light", includeText = true, scope = null } = {}) {
   await h.open("p-alpha");
 
   const exp = h.features("export");
@@ -44,6 +44,14 @@ async function runExportWizard(h, { excludeUid = "p-risk", readerTheme = "light"
 
   await waitFor(() => h.q('.compass-export-dialog-interactive[role="dialog"]') && !h.q(".compass-export-cancel-collect"));
   await h.wait(60);
+
+  if (scope) {
+    // The Map scope follows what is drawn, so a page hidden here is not collected; Steps reaches it.
+    h.click(`[data-scope-mode="${scope}"]`);
+    await h.wait(60);
+    await waitFor(() => !h.q(".compass-export-cancel-collect"));
+    await h.wait(60);
+  }
 
   const exportBtn = () => h.q(".compass-export-save-html");
   const nextBtn = () => h.q(".compass-export-next");
@@ -391,25 +399,26 @@ async function assertReaderCapabilities(h, frame, reader, saved, expected) {
   h.equal(doc.querySelectorAll(".compass-hub-total").length, 0, "reader draws no hub total line");
   h.equal(JSON.stringify(reader.pack).includes("backlinkTotal"), false, "pack carries no backlink total");
   const model = ctx.state.settings.model;
+  const hiddenFor = (uid) => new Set(ctx.state.settings.hiddenHere?.centers?.[uid] ?? []);
   const countNode = nodes
     .filter((el) => !el.classList.contains("compass-node-center") && el.dataset.kind !== "group" && el.isConnected)
-    .find((el) => Object.values(host.neighborCounts(el.dataset.uid, model)).some((n) => n > 0));
+    .find((el) => Object.values(host.neighborCounts(el.dataset.uid, model, hiddenFor(el.dataset.uid))).some((n) => n > 0));
   h.assert(Boolean(countNode), "reader has a node whose neighbors the pack can count");
   const southUid = countNode.dataset.uid;
   countNode.dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, clientX: 10, clientY: 10 }));
   await h.wait(480);
   const badges = [...countNode.querySelectorAll(".compass-node-counts .compass-nc")];
-  const hostCounts = host.neighborCounts(southUid, model);
+  const hostCounts = host.neighborCounts(southUid, model, hiddenFor(southUid));
   h.assert(badges.length > 0, "hovering a node shows counts from the pack");
   for (const badge of badges) {
-    h.equal(Number(badge.textContent), hostCounts[badge.dataset.side], `${badge.dataset.side} count comes from the pack`);
+    h.equal(Number(badge.textContent), hostCounts[badge.dataset.side], `${badge.dataset.side} count comes from the pack (${southUid} ${JSON.stringify(hostCounts)} ${badge.textContent})`);
   }
   countNode.dispatchEvent(new win.PointerEvent("pointerout", { bubbles: true, relatedTarget: stage }));
   reader.overlay.focusUid(southUid);
   await h.wait(150);
   for (const side of ["north", "south", "west", "east"]) {
     const drawn = (ctx.state.hood.allByZone?.[side] ?? []).length;
-    h.equal(hostCounts[side], drawn, `count for ${side} equals the neighbors the pack draws when that page is centered`);
+    h.equal(hostCounts[side], drawn, `${southUid} ${(ctx.state.hood.allByZone?.[side] ?? []).map((n) => n.uid)} count for ${side} equals the neighbors the pack draws when that page is centered`);
   }
   reader.overlay.focusUid("p-alpha");
   await h.wait(150);
@@ -491,6 +500,7 @@ export const SCENARIOS = {
       excludeUid: "p-risk",
       readerTheme: isDark ? "dark" : "light",
       includeText: true,
+      scope: "steps",
     });
 
     const probe = "<script>window.__compassReaderErrors=[];(function(){var e=console.error;console.error=function(){window.__compassReaderErrors.push([].map.call(arguments,String).join(' '));e.apply(console,arguments)};window.addEventListener('error',function(x){window.__compassReaderErrors.push('error: '+x.message)});window.addEventListener('unhandledrejection',function(x){window.__compassReaderErrors.push('rejection: '+x.reason)})})();</script>";
