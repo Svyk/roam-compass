@@ -804,11 +804,11 @@ function parsePullPattern(pattern) {
             }
           }
           if (tokens[pos] === "...") {
-            if (limit !== undefined) {
+            if (limit !== undefined && limit !== null) {
               throw new Error(`Unsupported limit on recursive pull "${key}" in pattern: ${pattern}`);
             }
             pos += 1;
-            entries.push({ kind: "recurse", key });
+            entries.push({ kind: "recurse", key, limit });
           } else if (tokens[pos] === "[") {
             entries.push({ kind: "join", key, limit, spec: parseVector() });
           } else {
@@ -962,7 +962,7 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
       const targets = readRelation(ent, entry.key, index);
       if (Array.isArray(targets) && targets.length) {
         const mapped = [];
-        for (const target of sliceLimit(targets, undefined)) {
+        for (const target of sliceLimit(targets, entry.limit)) {
           const uid = readScalar(target, ":block/uid");
           if (uid && visited.has(uid)) continue;
           const nextVisited = new Set(visited);

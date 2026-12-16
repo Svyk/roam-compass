@@ -32,7 +32,7 @@ export const CENTER_PULL = `[:block/uid :node/title :edit/time :create/time :blo
    {:block/page [:block/uid :node/title :edit/time :create/time]}
    {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_LEAF_PULL}]}]}]`;
 
-export const OUTLINE_PULL = `[:block/uid :block/string :block/order :edit/time :create/time {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_TEXT_PULL}]} {:block/children ...}]`;
+export const OUTLINE_PULL = `[:block/uid :block/string :block/order :edit/time :create/time {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_TEXT_PULL}]} {(:block/children :limit nil) ...}]`;
 
 export const PEER_PULL = `[:block/uid
  {:harc/_v [{:harc/a [:node/title]} {:harc/a-source [:block/uid]} {:harc/e [:block/uid :node/title :block/string ${REFS_TEXT_PULL}]}]}
@@ -64,7 +64,7 @@ const PARENT_UID_PULL = "[:block/uid {:block/_children [:block/uid]}]";
 const ATTR_PARENT_LIGHT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time ${REFS_TEXT_PULL} {:block/_children [:block/uid]}]`;
 const ATTR_PARENT_PULL = `[:block/uid :node/title :block/string :block/order :edit/time :create/time {:block/refs [:block/uid :node/title :edit/time :create/time :block/string ${REFS_TEXT_PULL}]} {:block/_children [:block/uid]}]`;
 const INCOMING_REFS_PULL = `{:block/refs [:block/uid :node/title :block/string ${REFS_LEAF_PULL}]}`;
-export const INCOMING_ATTR_PULL = `[:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {:block/_children [:block/uid]} {:block/children [:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {(:block/children :limit 1) [:block/uid]}]}]`;
+export const INCOMING_ATTR_PULL = `[:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {:block/_children [:block/uid]} {(:block/children :limit nil) [:block/uid :block/string :block/order ${INCOMING_REFS_PULL} {(:block/children :limit 1) [:block/uid]}]}]`;
 const PAGE_ATTR_REFS_PULL = "{:block/refs [:block/uid :node/title :block/string {:block/refs [:block/uid :block/string]}]}";
 const DERIVED_CAP = 500;
 const MAX_PROXY_DEPTH = 16;

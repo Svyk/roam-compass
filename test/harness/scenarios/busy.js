@@ -137,8 +137,17 @@ export const SCENARIOS = {
       `west header reads 12 of 300 (got "${h.text('.compass-stack[data-side="west"] .compass-stack-count')}")`,
     );
     h.assert(
-      h.text('.compass-stack[data-side="south"] .compass-stack-count').includes("12 of 1,00"),
-      `south header reads the 1,000 children one pull returns, 12 of 1,00x (got "${h.text('.compass-stack[data-side="south"] .compass-stack-count')}")`,
+      h.text('.compass-stack[data-side="south"] .compass-stack-count').includes("12 of 3,003"),
+      `south header reads all 3,003 children, not the 1,000 one plain pull returns (got "${h.text('.compass-stack[data-side="south"] .compass-stack-count')}")`,
+    );
+
+    h.assert(
+      h.qa(".compass-zone-count").some((el) => /Children\s*3,003/.test(el.textContent)),
+      `the Children count reads 3,003 (got ${h.qa(".compass-zone-count").map((el) => el.textContent).join("|")})`,
+    );
+    h.assert(
+      h.qa(".compass-zone-count").every((el) => !el.textContent.endsWith(" loaded")),
+      "no side reads loaded while the backlinks are under the pull cap",
     );
 
     const initialNodeCount = h.count(".compass-node");
