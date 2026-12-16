@@ -972,6 +972,7 @@ export function createBusy(ctx) {
 
   function onWheel(event) {
     if (!isCompassView() || stackDom.size === 0) return false;
+    if (ctx.features?.get?.("peek")?.contains?.(event.target)) return false;
     const side = stackAtPoint(event);
     if (!side) return false;
     event.preventDefault();

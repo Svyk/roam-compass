@@ -84,6 +84,16 @@ Compass only ever edits the one `Name::` block behind an edge. Before writing it
 - A block with nested content other than relation labels is never deleted. Compass opens it for you instead.
 - Dragging a plain link or a mention never rewrites prose; Compass opens the block that makes the link.
 
+## Peek: read and edit on the map
+
+Open any page or block in a floating Roam editor card without leaving the map (available when Roam's `ui.components` API is present; hidden otherwise).
+
+- **Open.** Click the small open button on a hovered or selected page or block node, press `Space` on a selected node (when no type-to-select phrase is in progress), click **Peek** on the center card, or choose **Peek** from a node's context menu. Drawings and boards do not offer Peek.
+- **Move, resize and pin.** The card opens beside its node without covering it, defaults to 420 × 480 px (never larger than the overlay minus 24 px), and stays inside the overlay when dragged by its header, resized from the bottom-right corner, or when the overlay resizes. Size and position are remembered for the session. The header shows the node's type icon, plain title, **Keep open** (keeps the card across center changes), **Center this**, **Open in sidebar**, and **Close**.
+- **Keyboard and editing.** While focus is inside the card, Compass handles no typing, navigation, shortcut, wheel, or pan events; everything goes straight to Roam. In an editor, the first `Esc` belongs to Roam and the second `Esc` closes the card (never Compass), returning focus to the map. Edits refresh the map 600 ms after the last input.
+- **Open block from "Why is this here?".** When a Peek card is open, clicking **Open block** on a source block opens it zoomed inside the card; when no card is open, it opens in the right sidebar as before.
+- **Node menu additions.** Page and block menus add **Peek**, **Copy link** (`[[Title]]` for pages, `((uid))` for blocks), **Rename…** (inline rename on non-daily pages; refuses empty or existing titles and checks that the title updated), and **Wander from here** (centers that node and starts Wander). Deleting a page is not offered.
+
 ## Mind Map
 
 - Children are whatever Compass calls a child, so both views agree.
@@ -168,7 +178,8 @@ Selection is the focused node. Arrows move it without changing the center.
 | Arrow keys | Move the selection across the map |
 | Alt+Arrow | Jump to the area in that direction |
 | Alt+0 | Select the center |
-| Enter or Space | Center the selected node |
+| Enter | Center the selected node |
+| Space | Peek at the selected node (outside a type-to-select phrase) |
 | Shift+Enter | Open it in the sidebar |
 | Ctrl/Cmd+Enter | Open it in the main window |
 | Type letters | Select a visible node by name; Tab and Shift+Tab cycle matches |

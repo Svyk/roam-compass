@@ -426,5 +426,29 @@ export const SCENARIOS = {
       h.harness.host.roamApi.data.pull = rawPull;
       h.harness.host.roamApi.data.q = rawQ;
     }
+
+    // 12. A wheel or key inside the peek card never reaches the crowded stack.
+    await h.open(hubUid);
+    await h.wait(100);
+    const peekSource = h.q('.compass-node[data-uid="p-busy-chal"]');
+    peekSource.focus();
+    h.click(peekSource.querySelector(".compass-node-peek"));
+    await h.wait(20);
+    h.assert(Boolean(h.q(".compass-peek:not([hidden])")), "peek card opens beside the busy map");
+    const busyFeature = h.harness.overlay.ctx.features.get("busy");
+    const peekBody = h.q(".compass-peek-body");
+    const stackRect = h.rect('.compass-stack[data-side="south"]');
+    const wheelEvent = new WheelEvent("wheel", {
+      bubbles: true,
+      cancelable: true,
+      deltaY: 600,
+      clientX: stackRect.left + stackRect.width / 2,
+      clientY: stackRect.top + stackRect.height / 2,
+    });
+    Object.defineProperty(wheelEvent, "target", { value: peekBody });
+    h.equal(busyFeature.onWheel(wheelEvent), false, "busy onWheel ignores a wheel whose target is inside the peek card");
+    const peekKey = new KeyboardEvent("keydown", { key: "PageDown", bubbles: true, cancelable: true });
+    Object.defineProperty(peekKey, "target", { value: peekBody });
+    h.equal(h.harness.overlay.ctx.features.any("onKey", peekKey), false, "no feature onKey runs for a key inside the peek card");
   },
 };

@@ -2447,6 +2447,115 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     }
   }
 
+  function renamePage(uid, nextTitle) {
+    if (typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "missing" });
+    if (parseDayUid(uid)) return Promise.resolve({ ok: false, reason: "daily" });
+    const clean = typeof nextTitle === "string" ? nextTitle.trim() : "";
+    if (!clean) return Promise.resolve({ ok: false, reason: "empty" });
+    if (hasForbiddenToken(clean)) return Promise.resolve({ ok: false, reason: "forbidden" });
+    const task = () => withLock(`compass:${currentGraphName()}:${uid}`, async () => {
+      try {
+        const api = currentApi()?.data;
+        if (typeof api?.pull !== "function") return { ok: false, reason: "unavailable" };
+        const current = pull(api, PAGE_META_PULL, uid);
+        if (!current || typeof current[":node/title"] !== "string") return { ok: false, reason: "missing" };
+        if (isReadOnlyAttribute(current[":node/title"]) || isReadOnlyAttribute(clean)) {
+          return { ok: false, reason: "reserved" };
+        }
+        if (current[":node/title"] === clean) return { ok: true, unchanged: true, title: clean };
+        const existing = pageByTitle(api, clean);
+        if (existing && existing.uid !== uid) return { ok: false, reason: "exists" };
+        const update = api?.page?.update;
+        if (typeof update !== "function") return { ok: false, reason: "unavailable" };
+        await update({ page: { uid, title: clean } });
+        const after = pull(api, PAGE_META_PULL, uid);
+        const actual = typeof after?.[":node/title"] === "string" ? after[":node/title"] : null;
+        if (actual !== clean) return { ok: false, reason: "unverified", title: actual ?? current[":node/title"] };
+        return { ok: true, title: actual };
+      } catch (error) {
+        console.error("[compass] rename page", error);
+        return { ok: false, reason: "failed" };
+      }
+    });
+    const run = queue.then(task, task).catch((error) => {
+      console.error("[compass] rename page", error);
+      return { ok: false, reason: "failed" };
+    });
+    queue = run.then(() => undefined, () => undefined);
+    return run;
+  }
+
+  function canMount() {
+    const components = currentApi()?.ui?.components;
+    return typeof components?.renderPage === "function"
+      && typeof components?.renderBlock === "function"
+      && typeof components?.unmountNode === "function";
+  }
+
+  function mountPage(el, uid) {
+    if (!canMount()) return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el || typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = currentApi().ui.components.renderPage({ uid, el, "hide-mentions?": true });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] mount page", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          },
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] mount page", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
+
+  function mountBlock(el, uid) {
+    if (!canMount()) return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el || typeof uid !== "string" || !uid) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = currentApi().ui.components.renderBlock({ uid, el, "zoom-path?": true });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] mount block", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          },
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] mount block", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
+
+  function unmount(el) {
+    const components = currentApi()?.ui?.components;
+    if (typeof components?.unmountNode !== "function") return Promise.resolve({ ok: false, reason: "unavailable" });
+    if (!el) return Promise.resolve({ ok: false, reason: "invalid" });
+    try {
+      const result = components.unmountNode({ el });
+      if (result && typeof result.then === "function") {
+        return result.then(
+          () => ({ ok: true }),
+          (error) => {
+            console.error("[compass] unmount", error);
+            return { ok: false, reason: error?.message ? String(error.message) : "failed" };
+          },
+        );
+      }
+      return Promise.resolve({ ok: true });
+    } catch (error) {
+      console.error("[compass] unmount", error);
+      return Promise.resolve({ ok: false, reason: error?.message ? String(error.message) : "failed" });
+    }
+  }
+
   function dailyPage(date) {
     let target = date instanceof Date ? date : new Date(date ?? Date.now());
     if (Number.isNaN(target.getTime())) target = new Date();
@@ -2805,6 +2914,11 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     entity,
     pageByTitle: findPageByTitle,
     createPage,
+    renamePage,
+    canMount,
+    mountPage,
+    mountBlock,
+    unmount,
     dailyPage,
     pageAttributes,
     blockStrings,

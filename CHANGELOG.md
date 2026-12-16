@@ -30,6 +30,9 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 - Relation word colors applied to edge labels as well as lines, and relationship-scoped Style lenses coloring matching edge lines and labels with precedence Lens > Word > Side.
 - Neighbor counts on the four sides of a neighbor card after a 400 ms hover or on selection (single lightweight pull, session-cached, zero layout shift).
 - Honest hub backlink total line under the center card (`Showing 1,000 of N links to this page`) when the center hits Roam's 1,000-backlink pull cap, queried once per center with a scalar count query and cached for the session.
+- **Peek card** (`peek` feature): floating, draggable, resizable Roam editor (`renderPage` / `renderBlock` / `unmountNode`) opening beside a page or block node from a hover/selection node button, the center card's `Peek` button, `Space` on the selected node (when no type-to-select phrase is active), or the node menu **Peek** entry. Includes header type icon, plain title, **Keep open** pin toggle, **Center this**, **Open in sidebar**, **Close**, overlay clamping, session size/position memory, explicit keyboard/wheel/pointer ownership with two-step `Esc` from editors, 600 ms debounced map refresh on edit, and balanced mount/unmount across replace, close, Compass close, and unload.
+- **Why is this here?** routes **Open block** into an open Peek card (zoomed with `zoom-path?`) and falls back to the right sidebar when no Peek card is open.
+- **Node menu additions**: **Rename…** (inline rename on non-daily page nodes with empty, duplicate, and daily-page refusals plus read-back verification), **Copy link** (`[[Title]]` or `((uid))` with "Copied" confirmation), and **Wander from here**.
 
 ### Changed
 

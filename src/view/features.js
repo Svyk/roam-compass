@@ -37,6 +37,11 @@ export function createFeatures() {
     },
 
     any(hook, ...args) {
+      if (hook === "onKey" && args[0]) {
+        const peek = items.find((feature) => feature.name === "peek");
+        const disposition = peek?.guardKey?.(args[0]);
+        if (disposition && disposition !== "outside") return false;
+      }
       for (const feature of items) {
         if (call(feature, hook, args) === true) return true;
       }

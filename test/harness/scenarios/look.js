@@ -136,10 +136,8 @@ export const SCENARIOS = {
     h.equal(h.q(".compass-node-center .compass-type-chip")?.dataset.hue, compassHues.projectCenter, "resetting type styles restores deterministic Project hue");
     h.equal(h.q('.compass-node[data-uid="p-task-1"]')?.dataset.hue, compassHues.task1, "resetting type styles restores deterministic Task hue");
 
-    // 3. Center card: type chip + Outline button visible on hover, Peek hidden when feature absent.
+    // 3. Center card: type chip + Outline & Peek buttons on hover.
     h.equal(h.text(".compass-node-center .compass-type-name"), "Project", "center card shows Project type chip");
-    const peekHidden = h.q(".compass-center-peek");
-    h.assert(Boolean(peekHidden && peekHidden.hidden), "Peek button is hidden when peek feature is absent");
     const outlineBtn = h.q(".compass-center-outline");
     h.assert(Boolean(outlineBtn && !outlineBtn.hidden), "Center Outline button exists");
 
@@ -150,17 +148,14 @@ export const SCENARIOS = {
     await h.wait(120);
     h.equal(h.count(".compass-row"), 0, "Center Outline button collapses outline rows");
 
-    const peekCalls = [];
-    h.harness.overlay.features.add({
-      name: "peek",
-      open(center) { peekCalls.push(center?.uid); },
-    });
-    h.harness.overlay.ctx.render();
-    await h.wait(60);
     const peekShown = h.q(".compass-center-peek");
     h.assert(Boolean(peekShown && !peekShown.hidden), "Peek button appears when peek feature is registered");
     h.click(peekShown);
-    h.equal(peekCalls[0], "p-alpha", "clicking Peek calls features.get('peek').open(center)");
+    await h.wait(40);
+    h.assert(Boolean(h.features("peek")?.isOpen?.()), "clicking center Peek opens the peek card");
+    h.equal(h.text(".compass-peek-title"), "Project Alpha", "clicking center Peek opens center page");
+    await h.features("peek")?.close?.();
+    await h.wait(40);
 
     // 4. Node cards: built-in periodic icons, 8px radius, empty hatch, descender & CJK vertical clearance.
     const taskOne = h.q('.compass-node[data-uid="p-task-1"]');
@@ -262,7 +257,9 @@ export const SCENARIOS = {
       g.addBlock("p-alpha", `Primary Responsibility:: [[Long Child ${i}]]`, {});
     }
     seedLookGraph(h);
-    h.harness.overlay.features.add({ name: "peek", open() {} });
+    if (!h.harness.overlay.features.get("peek")) {
+      h.harness.overlay.features.add({ name: "peek", open() {} });
+    }
     await h.open("p-alpha");
     await h.wait(120);
 
