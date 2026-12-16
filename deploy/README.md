@@ -238,7 +238,7 @@ Compass works with Roam Plexus (regions and tools for Roam's Excalidraw drawings
 
 ### Plexus Diagram boards
 
-- Boards that hold this page sit on the west with a thumbnail, labelled On board. Boards that live on this page are labelled Board on this page. Click a board to show its cards. Right-click a card and choose Open on board to open that board and pulse the card.
+- Boards that hold this page sit on the west with a thumbnail, labelled On board. Boards that live on this page are labelled Board on this page. Boards appear a moment after the map is drawn. Click a board to show its cards. Right-click a card and choose Open on board to open that board and pulse the card.
 - A board's menu lists its saved views. Choose one to open the board framed on that view.
 - **Add to board…** on any page or block node, or the center, puts that page on a board you pick. A board that already holds it is marked.
 - **Send map to board…** (More, or right-click the canvas, in the Compass view) puts the center and its neighbors on a board in the same arrangement. With Plexus Diagram's board API (Plexus Diagram after 3.41.0) the cards go in a new section titled after the center, with arrows labelled by relation, as one undo step for the cards and one for the arrows. With an older Plexus Diagram, Compass places loose cards, one undo step each, up to 20.

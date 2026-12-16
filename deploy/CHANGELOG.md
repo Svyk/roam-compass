@@ -4,6 +4,12 @@ All notable changes to this project follow [Keep a Changelog](https://keepachang
 
 ## [Unreleased]
 
+## [1.3.1] - 2026-12-15
+
+### Fixed
+
+- The map no longer waits for board lookups before it is drawn. Boards for the page appear a moment after the map, and expanding, hiding or coming back to a page reuses the result.
+
 ## [1.3.0] - 2026-12-15
 
 ### Added
