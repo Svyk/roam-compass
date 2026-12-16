@@ -1,3 +1,4 @@
+import { formatCount } from "./count.js";
 import { HUES, HUE_SET, isHue } from "./hues.js";
 import { isDrawingLike } from "./neighborhood.js";
 import { parsePeriodTitle } from "./periodic.js";
@@ -392,7 +393,7 @@ export function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {})
     const uniqueSources = new Set(typed.map((item) => item.sourceUid).filter(Boolean));
     const count = uniqueSources.size || typed.length || 1;
     const noun = count === 1 ? "block" : "blocks";
-    return `${word} · declared on ${owner} · ${count} ${noun}`;
+    return `${word} · declared on ${owner} · ${formatCount(count)} ${noun}`;
   }
 
   if (node.style === "link") {
@@ -425,7 +426,7 @@ export function edgeTooltipText(node, { centerTitle = "", titleOf = null } = {})
   }
   if (node.kind === "group") {
     const count = Number(node.count) || 0;
-    return `${node.title} · ${count} ${count === 1 ? "page" : "pages"}`;
+    return `${node.title} · ${formatCount(count)} ${count === 1 ? "page" : "pages"}`;
   }
   if (node.style === "board" || node.style === "card") {
     return node.label || (node.style === "board" ? "On board" : "Board card");

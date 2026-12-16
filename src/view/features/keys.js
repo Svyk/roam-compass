@@ -1,4 +1,4 @@
-import { SHORTCUTS, cycle, jump, matches, step } from "../../model/keynav.js";
+import { cycle, jump, matches, shortcutsFor, step } from "../../model/keynav.js";
 import { normalizeView } from "../../model/views.js";
 import { SETTING_IDS } from "../../settings.js";
 
@@ -14,13 +14,22 @@ const HELP_GROUPS = Object.freeze(["Move and select", "Actions"]);
 const GUIDE_LINE_2_NORMAL = "Parents sit above it, children below, friends on the left, challengers on the right, siblings on the far right.";
 const GUIDE_LINE_2_FLIPPED = "Parents sit above it, children below, friends on the right, challengers on the left, siblings on the far left.";
 const GUIDE_LINES = Object.freeze([
-  "The card in the middle is the page or block you are looking at.",
-  GUIDE_LINE_2_NORMAL,
-  "Click a neighbor to make it the center. Double-click to open it in the sidebar.",
-  "Use + on a side to link a page there. Drag a solid-bordered node to another side to change its relation.",
-  "Drag a block from the sidebar or the page onto the map to center it.",
-  "Esc closes Compass.",
+  Object.freeze({ text: "The card in the middle is the page or block you are looking at." }),
+  Object.freeze({ text: GUIDE_LINE_2_NORMAL }),
+  Object.freeze({
+    text: "Click a neighbor to make it the center. Double-click to open it in the sidebar.",
+    needs: "sidebar",
+    without: "Click a neighbor to make it the center.",
+  }),
+  Object.freeze({
+    text: "Use + on a side to link a page there. Drag a solid-bordered node to another side to change its relation.",
+    needs: "write",
+  }),
+  Object.freeze({ text: "Drag a block from the sidebar or the page onto the map to center it.", needs: "write" }),
+  Object.freeze({ text: "Esc closes Compass.", needs: "closable" }),
 ]);
+
+const OWN_KEYS_PANEL = ".compass-panel:not(.compass-menu):not(.compass-details):not(.compass-results):not(.compass-related):not(.compass-peek)";
 
 function escapeSelector(value) {
   if (typeof globalThis.CSS?.escape === "function") return globalThis.CSS.escape(value);
@@ -115,8 +124,18 @@ export function createKeys(ctx) {
     const guideSection = ctx.el("section", "compass-help-group compass-help-guide");
     guideSection.append(ctx.el("h3", "compass-help-group-title", "The map"));
     const guideList = ctx.el("ol", "compass-help-guide-list");
+    const can = ctx.host?.can ?? {};
+    const standalone = Boolean(ctx.dom.root.classList?.contains?.("compass-standalone"));
     for (let i = 0; i < GUIDE_LINES.length; i += 1) {
-      const li = ctx.el("li", "compass-help-guide-item", GUIDE_LINES[i]);
+      const line = GUIDE_LINES[i];
+      let text = line.text;
+      if (line.needs === "closable") {
+        if (standalone) continue;
+      } else if (line.needs && can[line.needs] === false) {
+        if (!line.without) continue;
+        text = line.without;
+      }
+      const li = ctx.el("li", "compass-help-guide-item", text);
       if (i === 1) guideLine2 = li;
       guideList.append(li);
     }
@@ -127,7 +146,7 @@ export function createKeys(ctx) {
       const group = ctx.el("section", "compass-help-group");
       group.append(ctx.el("h3", "compass-help-group-title", groupName));
       const rows = ctx.el("div", "compass-help-rows");
-      for (const item of SHORTCUTS) {
+      for (const item of shortcutsFor(can, { standalone })) {
         if (item.group !== groupName) continue;
         const row = ctx.el("div", "compass-help-row");
         row.append(
@@ -409,6 +428,8 @@ export function createKeys(ctx) {
       }
       return true;
     }
+
+    if (!event.altKey && !event.ctrlKey && !event.metaKey && event.target?.closest?.(OWN_KEYS_PANEL)) return false;
 
     if ((event.ctrlKey || event.metaKey) && !event.altKey) {
       if (!event.shiftKey && event.key === "Enter") {

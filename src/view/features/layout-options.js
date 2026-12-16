@@ -662,7 +662,9 @@ export function createLayoutOptions(ctx) {
       }
       childrenCache.set(uid, raw);
     }
-    return centerUid ? raw.filter((child) => child.uid !== centerUid) : raw;
+    if (!centerUid) return raw;
+    const hiddenOnCenter = ctx?.hiddenHere?.(centerUid);
+    return raw.filter((child) => child.uid !== centerUid && !hiddenOnCenter?.has(child.uid));
   }
 
   function layoutOptions(options) {
@@ -738,7 +740,7 @@ export function createLayoutOptions(ctx) {
         const titleEl = element.querySelector(".compass-node-title");
         if (titleEl) titleEl.textContent = node.title;
         if (!element.querySelector(".compass-group-count")) {
-          element.append(ctx.el("span", "compass-group-count", String(node.count)));
+          element.append(ctx.el("span", "compass-group-count", formatCount(node.count)));
         }
         const memberTitles = (node.members ?? [])
           .slice(0, 8)

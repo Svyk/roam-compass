@@ -549,7 +549,7 @@ export function createCalendar(ctx) {
         return true;
       }
       if (isOpen()) {
-        if (event.key === "Tab") return false;
+        if (event.key === "Tab" || event.key === "Enter" || event.key === " ") return false;
         return true;
       }
       return false;

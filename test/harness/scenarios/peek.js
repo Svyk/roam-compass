@@ -413,6 +413,20 @@ export const SCENARIOS = {
     h.equal(JSON.stringify(layersOpen()), JSON.stringify({ peek: false, menu: false, panel: false, overlay: false }), "4th Escape closes the overlay");
     await h.open("p-alpha");
 
+    // With focus outside the card, an open menu closes first and the card stays.
+    await h.features("peek").open({ uid: "p-task-2", kind: "page", title: "Task Two" });
+    h.q(".compass-stage").focus();
+    h.contextmenu('.compass-node[data-uid="p-task-1"]');
+    await h.wait(20);
+    h.assert(Boolean(h.q(".compass-menu:not([hidden])")) && h.features("peek").isOpen(), "menu and peek card are both open");
+    h.q(".compass-stage").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true }));
+    await h.wait(20);
+    h.assert(!h.q(".compass-menu:not([hidden])"), "Escape outside the card closes the menu first");
+    h.assert(h.features("peek").isOpen(), "the peek card stays while the menu closes");
+    h.q(".compass-stage").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true }));
+    await h.wait(20);
+    h.assert(!h.features("peek").isOpen(), "the next Escape closes the card");
+
     // A type picker opened from the node menu closes with one Escape and leaves Compass open.
     h.contextmenu('.compass-node[data-uid="p-task-1"]');
     const setTypeItem = h.qa(".compass-menu:not([hidden]) .compass-menu-item").find((el) => h.text(el) === "Set type…");

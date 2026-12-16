@@ -211,6 +211,33 @@ export const SCENARIOS = {
       "1 of 300 match",
       "filtered header reads 1 of 300 match",
     );
+    // An applied filter that is no longer focused ranks after panels: Esc closes the open panel first.
+    h.key("c", { altKey: true });
+    await h.wait(50);
+    h.assert(Boolean(h.q(".compass-calendar-pop:not([hidden])")), "Alt+C opens the calendar behind an applied filter");
+    h.q(".compass-stage").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true }));
+    await h.wait(40);
+    h.assert(!h.q(".compass-calendar-pop:not([hidden])"), "Esc closes the calendar first");
+    h.equal(
+      h.text('.compass-stack[data-side="west"] .compass-stack-count'),
+      "1 of 300 match",
+      "the applied filter stays while a panel closes",
+    );
+    h.q(".compass-stage").dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true, composed: true }));
+    await h.wait(40);
+    h.equal(
+      h.text('.compass-stack[data-side="west"] .compass-stack-count'),
+      "12 of 300",
+      "with nothing else open Esc clears the applied filter",
+    );
+    h.q('.compass-stack[data-side="west"] .compass-stack-count').click();
+    await h.wait(30);
+    h.type(h.q('.compass-stack[data-side="west"] .compass-stack-filter:not([hidden])'), "beacon");
+    await h.wait(40);
+    h.q('.compass-stack[data-side="west"] .compass-stack-filter')?.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }),
+    );
+    await h.wait(30);
     h.click('.compass-stack[data-side="west"] .compass-stack-count');
     await h.wait(30);
     h.q('.compass-stack[data-side="west"] .compass-stack-filter')?.dispatchEvent(

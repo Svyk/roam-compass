@@ -333,6 +333,7 @@ export function createDrawings(ctx) {
     }
     const existing = new Set(Array.isArray(hood.nodes) ? hood.nodes.map((node) => node.uid) : []);
     existing.add(center.uid);
+    for (const uid of ctx.hiddenHere?.(center.uid) ?? []) existing.add(uid);
     const added = [];
     for (const entry of entries) {
       if (added.length >= DRAWING_CAP) break;
