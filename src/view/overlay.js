@@ -304,7 +304,7 @@ export function isRoamBlockEditor(element) {
   return String(element.className ?? "").split(/\s+/).includes("rm-block-input");
 }
 
-export function mountOverlay({ extensionAPI, lifecycle, host }) {
+export function mountOverlay({ extensionAPI, lifecycle, host, standalone = false }) {
   const doc = globalThis.document;
   if (!doc?.body || typeof doc.createElement !== "function") {
     const view = {
@@ -330,13 +330,21 @@ export function mountOverlay({ extensionAPI, lifecycle, host }) {
       installCommands: () => registerCommands({ extensionAPI, lifecycle, host, view }),
     };
   }
-  return mountReal({ extensionAPI, lifecycle, host });
+  return mountReal({ extensionAPI, lifecycle, host, standalone });
 }
 
-function mountReal({ extensionAPI, lifecycle, host }) {
+function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
+  const canWrite = host?.can?.write !== false;
+  const canSidebar = host?.can?.sidebar !== false;
+  const canMount = host?.can?.mount !== false;
+  const canBoards = host?.can?.boards !== false;
+  const canDrawings = host?.can?.drawings !== false;
+  const canOutline = canWrite || host?.hasText !== false;
+
   const root = el("div", "compass-root");
+  if (standalone) root.classList.add("compass-standalone");
   root.hidden = true;
-  root.setAttribute("role", "dialog");
+  root.setAttribute("role", standalone ? "application" : "dialog");
   root.setAttribute("aria-label", "Compass");
 
   const bar = el("div", "compass-bar");
@@ -371,14 +379,18 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   labelsButton.setAttribute("aria-pressed", "true");
   const sidecarButton = iconButton("compass-sidecar compass-bar-foldable", "column-layout", "Keep center open in right sidebar");
   sidecarButton.setAttribute("aria-pressed", "true");
+  if (!canSidebar) sidecarButton.hidden = true;
   const sepCanvas = barSep(true);
   const pinButton = iconButton("compass-pin compass-bar-foldable", "pin", "Pin the center");
   pinButton.setAttribute("aria-pressed", "false");
+  if (!canWrite) pinButton.hidden = true;
   const outlineButton = iconButton("compass-outline compass-bar-foldable", "list", "Expand the center into its blocks");
   outlineButton.setAttribute("aria-pressed", "false");
+  if (!canOutline) outlineButton.hidden = true;
   const status = el("span", "compass-status");
   status.setAttribute("role", "status");
   const closeButton = iconButton("compass-close", "cross", "Close (Esc)");
+  if (standalone) closeButton.hidden = true;
   bar.append(
     backButton, forwardButton,
     barSep(false),
@@ -419,6 +431,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   for (const side of ["north", "south", "west", "east"]) {
     const add = iconButton(`compass-zone-add compass-zone-add-${side}`, "plus", ZONE_ADD_LABEL[side]);
     add.dataset.zone = side;
+    if (!canWrite) add.hidden = true;
     zoneAdds[side] = add;
     stage.append(add);
   }
@@ -429,6 +442,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     zoneCounts[side] = label;
     stage.append(label);
   }
+  const omittedNote = el("div", "compass-center-omitted");
+  omittedNote.hidden = true;
+  stage.append(omittedNote);
   stage.prepend(world);
 
   const menu = el("div", "compass-menu compass-panel");
@@ -506,11 +522,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   // One open can force the sidecar flag the next load already syncs. Not a new loop.
   let forceSidecar = false;
   const partUrls = new Set();
-  const rawOpenInMain = host.openInMain.bind(host);
-  host.openInMain = (uid, kind) => {
-    compassNavUntil = Date.now() + 800;
-    return rawOpenInMain(uid, kind);
-  };
+  const rawOpenInMain = typeof host?.openInMain === "function" ? host.openInMain.bind(host) : null;
+  if (rawOpenInMain) {
+    host.openInMain = (uid, kind) => {
+      compassNavUntil = Date.now() + 800;
+      return rawOpenInMain(uid, kind);
+    };
+  }
 
   function later(fn, ms) {
     const id = globalThis.setTimeout(() => {
@@ -561,6 +579,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   // ---- frame, theme, camera ----
 
   function sampleTheme() {
+    if (standalone) {
+      const explicit = document.documentElement.dataset.compassTheme;
+      if (explicit === "dark" || explicit === "light") {
+        root.dataset.tone = explicit;
+        return;
+      }
+    }
     const body = getComputedStyle(document.body);
     let paper = body.backgroundColor;
     if (!paper || paper === "transparent" || paper === "rgba(0, 0, 0, 0)") {
@@ -613,6 +638,16 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
 
   function placeFrame(force = true) {
+    if (standalone) {
+      if (force || lastInset !== 0) {
+        lastInset = 0;
+        root.style.right = "0px";
+      }
+      syncNarrow();
+      refitIfResized();
+      repositionAddPop();
+      return;
+    }
     syncFrameObservers();
     const sidebar = document.getElementById("right-sidebar");
     const viewport = globalThis.innerWidth || 0;
@@ -780,33 +815,33 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       },
       { id: "fit", title: "Fit to screen", hint: "", run: () => fit(true) },
       { id: "refresh", title: "Refresh", hint: "", run: () => load() },
-      { id: "pin", title: "Pin or unpin the center", hint: "", run: () => togglePin() },
-      { id: "outline", title: "Toggle outline", hint: "", run: () => toggleOutline() },
-      { id: "close", title: "Close Compass", hint: "Esc", run: () => close() },
+      ...(canWrite ? [{ id: "pin", title: "Pin or unpin the center", hint: "", run: () => togglePin() }] : []),
+      ...(canOutline ? [{ id: "outline", title: "Toggle outline", hint: "", run: () => toggleOutline() }] : []),
+      ...(!standalone ? [{ id: "close", title: "Close Compass", hint: "Esc", run: () => close() }] : []),
       { id: "labels", title: settings?.labels !== false ? "✓ Node labels" : "Node labels", hint: "", run: () => toggleLabels() },
-      { id: "sidecar", title: settings?.sidecar !== false ? "✓ Sidecar" : "Sidecar", hint: "", run: () => toggleSidecar() },
-      {
+      ...(canSidebar ? [{ id: "sidecar", title: settings?.sidecar !== false ? "✓ Sidecar" : "Sidecar", hint: "", run: () => toggleSidecar() }] : []),
+      ...(canSidebar ? [{
         id: "linked",
         title: "Show linked window",
         hint: "",
         run: () => {
-          if (current) void host.openInMain(current);
+          if (current) void host.openInMain?.(current);
         },
-      },
+      }] : []),
       {
         id: "cross",
         title: settings?.crossLinks ? "✓ Cross links" : "Cross links",
         hint: "",
         run: () => toggleCrossLinks(),
       },
-      {
+      ...(canDrawings ? [{
         id: "with-links",
         title: linksMode ? "✓ With links" : "With links",
         hint: "",
         run: () => { linksMode = !linksMode; },
-      },
+      }] : []),
     ];
-    if (plexus()?.isAvailable?.() === true) {
+    if (canDrawings && plexus()?.isAvailable?.() === true) {
       builtIn.push({ id: "send", title: "Send to drawing", hint: "", run: () => sendToDrawing() });
     }
     const palette = features.get("palette");
@@ -927,7 +962,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   function rebuild() {
     if (!snapshot || !settings) return;
-    const diagram = settings.boards === false ? null : diagramApi();
+    const diagram = canBoards && settings.boards !== false ? diagramApi() : null;
     const cap = Number(settings.model?.maxPerZone);
     const limit = Number.isFinite(cap) && cap > 0 ? cap : 12;
     let boards = [];
@@ -1014,13 +1049,17 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     render({ navigate });
     if (snapshot.missing) setStatus("Nothing in this graph has that uid.", true);
     const uid = current;
-    const sidecar = forceSidecar === true || settings.sidecar === true;
+    const sidecar = canSidebar && (forceSidecar === true || settings.sidecar === true);
     forceSidecar = false;
-    void host.syncSidecar(uid, sidecar)
-      .catch((error) => console.error("[compass] sidecar", error))
-      .then(() => {
-        placeFrame();
-      });
+    if (canSidebar && typeof host.syncSidecar === "function") {
+      void host.syncSidecar(uid, sidecar)
+        .catch((error) => console.error("[compass] sidecar", error))
+        .then(() => {
+          placeFrame();
+        });
+    } else {
+      placeFrame();
+    }
   }
 
   function scheduleReload() {
@@ -1097,7 +1136,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     current = uid;
     reveal({ targetView: options.targetView, wander: options.wander === true });
     features.each("onNavigate", { uid, previous, changed, record, follow: false });
-    host.watch(uid, scheduleReload);
+    if (typeof host.watch === "function") host.watch(uid, scheduleReload);
     load({ navigate: changed });
     updateButtons();
     if (document.activeElement === searchInput) {
@@ -1122,8 +1161,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   function close() {
     root.hidden = true;
-    host.unwatch();
-    host.releaseSidecar();
+    host.unwatch?.();
+    host.releaseSidecar?.();
     reloadTimer = cancel(reloadTimer);
     clickTimer = cancel(clickTimer);
     titleCache = null;
@@ -1152,7 +1191,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const changed = current !== uid;
     current = uid;
     features.each("onNavigate", { uid, previous, changed, record: false, follow: true });
-    host.watch(uid, scheduleReload);
+    if (typeof host.watch === "function") host.watch(uid, scheduleReload);
     const next = readSettings();
     if (!next) return;
     settings = next;
@@ -1193,6 +1232,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
 
   async function onHashChange() {
+    if (standalone || !canSidebar || typeof host.mainUid !== "function") return;
     const gen = ++followGen;
     const uid = uidFromHash(globalThis.location?.hash ?? "");
     if (!uid || followPaused()) return;
@@ -1253,7 +1293,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     else setStatus("Put the cursor in a block first.");
   }
 
-  const wordPicker = createWordPicker({ extensionAPI, host, lifecycle });
+  const wordPicker = canWrite ? createWordPicker({ extensionAPI, host, lifecycle }) : { open() { return false; } };
 
   async function openRelationWord(blockUid) {
     const info = blockUid ? host.blockInfo?.(blockUid) : null;
@@ -1279,6 +1319,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   // ---- rendering ----
 
   function centerTypeFromSnapshot() {
+    if (typeof snapshot?.center?.type === "string" && snapshot.center.type.trim()) {
+      return snapshot.center.type.trim();
+    }
     const target = String(settings?.typeAttribute || "Type").trim().toLowerCase();
     if (!target) return "";
     for (const harc of snapshot?.out ?? []) {
@@ -1332,7 +1375,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function nodeClass(node, isCenter) {
     const parts = ["compass-node"];
     if (isCenter) parts.push("compass-node-center");
-    if (!isCenter && node?.writable) parts.push("compass-writable");
+    if (!isCenter && canWrite && node?.writable) parts.push("compass-writable");
     return parts.join(" ");
   }
 
@@ -1355,13 +1398,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const actions = el("div", "compass-center-actions");
     const peekFeature = features.get("peek");
     const peekBtn = iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
-    peekBtn.hidden = !peekFeature || isDrawingLike(hood.center) || hood.center?.style === "board";
+    peekBtn.hidden = !peekFeature || !canMount || isDrawingLike(hood.center) || hood.center?.style === "board";
     peekBtn.addEventListener("click", (event) => {
       event.preventDefault();
       event.stopPropagation();
       features.get("peek")?.open?.(hood.center);
     });
     const outlineBtn = iconButton("compass-center-btn compass-center-outline", "list", "Toggle outline");
+    outlineBtn.hidden = !canOutline;
     outlineBtn.setAttribute("aria-pressed", settings?.outline ? "true" : "false");
     outlineBtn.addEventListener("click", (event) => {
       event.preventDefault();
@@ -1406,7 +1450,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       line.title = info?.text ?? "";
       element.append(line);
     }
-    if (geometry.more) {
+    if (geometry.more && canSidebar) {
       const more = el("div", "compass-row compass-row-more", "More blocks in the sidebar");
       more.style.top = `${box.h - 8 - 24}px`;
       element.append(more);
@@ -1455,9 +1499,11 @@ function mountReal({ extensionAPI, lifecycle, host }) {
 
   function attachThumb(element, node) {
     if (node?.style === "board") {
+      if (!canBoards) return;
       attachDiagramThumb(element, node);
       return;
     }
+    if (!canDrawings) return;
     const held = thumbUrls.get(node.uid);
     const api = plexus();
     if (!settings?.drawings || !isDrawingLike(node) || !api || typeof api.thumbnail !== "function") {
@@ -1578,6 +1624,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   }
 
   function drawLinkEdges(boxes) {
+    if (!canDrawings) return;
     const api = plexus();
     if (typeof api?.linksOf !== "function" || !current || !geometry) return;
     let rows = [];
@@ -1745,6 +1792,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function renderRelated() {
     related.replaceChildren();
     related.hidden = true;
+    if (!canDrawings) return;
     const api = plexus();
     if (!settings?.relatedDrawings || typeof api?.linksOf !== "function" || !current || typeof host.drawingRows !== "function") return;
     const refs = centreRefs();
@@ -1903,8 +1951,20 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     repullIfOpen();
   }
 
+  function renderOmittedNote() {
+    const n = Number(snapshot?.excludedLinks) || 0;
+    if (n > 0) {
+      omittedNote.textContent = n === 1 ? "1 link to a page not included" : `${n} links to pages not included`;
+      omittedNote.hidden = false;
+    } else {
+      omittedNote.textContent = "";
+      omittedNote.hidden = true;
+    }
+  }
+
   function render({ navigate = false } = {}) {
     if (!hood) return;
+    renderOmittedNote();
     const custom = features.first("renderView", { hood, settings, navigate });
     if (custom) {
       if (customView && customView !== custom.view) {
@@ -1995,7 +2055,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         const iconEl = iconSpan(info.icon, isTask ? "compass-node-icon compass-task-icon" : "compass-node-icon");
         const titleEl = fillLabel(el("span", "compass-node-title"), visible, hasAlias ? null : node.parts);
         element.replaceChildren(iconEl, titleEl);
-        if (emptyNode(node)) {
+        if (canSidebar && canWrite && emptyNode(node)) {
           const start = iconButton("compass-start", "edit", "Start writing");
           start.dataset.uid = node.uid;
           element.append(start);
@@ -2051,7 +2111,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     renderRelated();
     empty.hidden = hood.nodes.length > 0;
     if (!empty.hidden) {
-      empty.textContent = "Nothing is connected here yet. Write Name:: [[Page]] in this outline, or link a page, and it appears here.";
+      empty.textContent = canWrite
+        ? "Nothing is connected here yet. Write Name:: [[Page]] in this outline, or link a page, and it appears here."
+        : "No connected pages were included here.";
       empty.style.transform = `translate(-50%, ${geometry.center.h / 2 + 36}px)`;
     }
     updateButtons();
@@ -2330,9 +2392,13 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       const ic = iconSpan(info.icon, "compass-type-icon");
       applyHue(ic, info.hue);
       jump.append(ic, el("span", "compass-pin-jump-title", pin.title));
-      const remove = button("compass-pin-remove", "×", `Unpin ${pin.title}`);
-      remove.dataset.uid = pin.uid;
-      chip.append(jump, remove);
+      if (canWrite) {
+        const remove = button("compass-pin-remove", "×", `Unpin ${pin.title}`);
+        remove.dataset.uid = pin.uid;
+        chip.append(jump, remove);
+      } else {
+        chip.append(jump);
+      }
       pinRow.append(chip);
     }
     features.each("afterPins", { pinRow, pins });
@@ -2505,15 +2571,17 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const isCenter = uid === hood?.center?.uid;
     const entity = isCenter ? hood?.center : node;
     if (!isCenter) menuItem("Focus here", () => focusUid(uid));
-    addShowOnBoard(uid);
-    if (node?.style === "card" && openBoardUid && typeof diagramApi()?.open === "function") {
+    if (canBoards) addShowOnBoard(uid);
+    if (canBoards && node?.style === "card" && openBoardUid && typeof diagramApi()?.open === "function") {
       menuItem("Open on board", () => {
         const args = openArgs(openBoardUid, uid, false);
         openBoard(args.boardUid, { card: args.card, sidebar: args.sidebar });
       });
     }
-    menuItem("Open in sidebar", () => openSidebar(uid));
-    menuItem("Open in main window", () => openMain(uid));
+    if (canSidebar) {
+      menuItem("Open in sidebar", () => openSidebar(uid));
+      menuItem("Open in main window", () => openMain(uid));
+    }
     const linkText = linkTextForNode(entity ?? { uid, kind: nodeKind(uid), title: titleOf(uid) });
     if (linkText) {
       menuItem("Copy link", async () => {
@@ -2522,8 +2590,8 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       });
     }
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === uid);
-    if (nodeKind(uid) === "page" || isCenter) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
-    if (canRenameNode(entity, settings)) {
+    if (canWrite && (nodeKind(uid) === "page" || isCenter)) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
+    if (canWrite && canRenameNode(entity, settings)) {
       const renameOpener = button("compass-menu-item", "Rename…");
       renameOpener.setAttribute("role", "menuitem");
       renameOpener.addEventListener("click", (event) => {
@@ -2544,9 +2612,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         wanderFeature.start();
       });
     }
-    if (node && emptyNode(node)) menuItem("Start writing", () => openMain(uid));
+    if (canSidebar && canWrite && node && emptyNode(node)) menuItem("Start writing", () => openMain(uid));
     if (node) menuItem("Why is this here?", () => showDetails(uid, clientX, clientY));
-    if (node?.writable) {
+    if (canWrite && node?.writable) {
       for (const side of ["north", "south", "west", "east"]) {
         if (side === node.zone) continue;
         const attribute = targetAttribute(node, side);
@@ -2556,6 +2624,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     for (const extra of features.collect("nodeMenu", uid, node)) {
       if (extra?.title && typeof extra.run === "function") menuItem(extra.title, extra.run);
     }
+    if (menu.childElementCount === 0) return;
     placeFloating(menu, clientX, clientY);
     menu.querySelector("button")?.focus();
   }
@@ -2695,7 +2764,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const node = nodeByUid.get(uid);
     if (!node) return;
     details.append(el("p", "compass-details-title compass-panel-title", node.title));
-    details.append(el("p", "compass-details-side", `${SIDE_NAME[node.zone]}${node.writable ? " · drag to another side to rewrite" : ""}`));
+    details.append(el("p", "compass-details-side", `${SIDE_NAME[node.zone]}${canWrite && node.writable ? " · drag to another side to rewrite" : ""}`));
     const list = el("ul", "compass-details-list");
     const seen = new Set();
     for (const item of node.evidence) {
@@ -2713,7 +2782,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
           guard(openReplacement.run)();
         });
         entry.append(open);
-      } else if (item.sourceUid) {
+      } else if (canSidebar && item.sourceUid) {
         const open = button("compass-details-open", "Open block");
         open.addEventListener("click", () => { void openSidebar(item.sourceUid, "block"); });
         entry.append(open);
@@ -2731,11 +2800,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     details.append(list);
     const actions = el("div", "compass-details-actions compass-panel-actions");
-    const side = button("", "Open in sidebar");
-    side.addEventListener("click", () => { void openSidebar(uid); });
+    if (canSidebar) {
+      const side = button("", "Open in sidebar");
+      side.addEventListener("click", () => { void openSidebar(uid); });
+      actions.append(side);
+    }
     const focus = button("compass-btn-primary", "Focus here");
     focus.addEventListener("click", () => focusUid(uid));
-    actions.append(side, focus);
+    actions.append(focus);
     details.append(actions);
     placeFloating(details, clientX, clientY);
   }
@@ -2874,7 +2946,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (!stage.contains(target) || target.closest?.(".compass-chip, .compass-caret, .compass-row")) return;
     const element = target.closest?.(".compass-node");
     const directionalView = !root.dataset.view || root.dataset.view === "compass";
-    if (directionalView && element && !element.classList.contains("compass-node-center") && element.dataset.kind !== "group") {
+    if (canWrite && directionalView && element && !element.classList.contains("compass-node-center") && element.dataset.kind !== "group") {
       pointer = { type: "node", uid: element.dataset.uid, x: event.clientX, y: event.clientY, dragging: false };
       return;
     }
@@ -2970,12 +3042,14 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const target = event.target;
     const add = target.closest?.(".compass-zone-add");
     if (add) {
+      if (!canWrite) return;
       event.preventDefault();
       openZonePop(add.dataset.zone, undefined, undefined, add);
       return;
     }
     const start = target.closest?.(".compass-start");
     if (start) {
+      if (!canSidebar) return;
       event.preventDefault();
       event.stopPropagation();
       void openMain(start.dataset.uid);
@@ -2998,7 +3072,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       return;
     }
     if (target.closest?.(".compass-row-more")) {
-      void openSidebar(current);
+      if (canSidebar) void openSidebar(current);
       return;
     }
     const caret = target.closest?.(".compass-caret");
@@ -3029,7 +3103,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       return;
     }
     if (event.shiftKey) {
-      void openSidebar(uid, row ? "block" : nodeKind(uid));
+      if (canSidebar) void openSidebar(uid, row ? "block" : nodeKind(uid));
       return;
     }
     clickTimer = cancel(clickTimer);
@@ -3042,6 +3116,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
   function onStageDoubleClick(event) {
     clickTimer = cancel(clickTimer);
     if (features.any("onStageDoubleClick", event)) return;
+    if (!canSidebar) return;
     const target = event.target;
     if (target.closest?.(".compass-part, .compass-caret, .compass-chip, .compass-start, .compass-zone-add, .compass-center-actions, .compass-node-peek")) return;
     const row = target.closest?.(".compass-row[data-uid]");
@@ -3078,7 +3153,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     if (element.classList.contains("compass-row")) {
       hideFloating();
       menuItem("Focus here", () => focusUid(element.dataset.uid));
-      menuItem("Open in sidebar", () => openSidebar(element.dataset.uid, "block"));
+      if (canSidebar) menuItem("Open in sidebar", () => openSidebar(element.dataset.uid, "block"));
       placeFloating(menu, event.clientX, event.clientY);
       return;
     }
@@ -3168,7 +3243,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     const found = rankTitles(titleCache, text, 20);
     results.replaceChildren();
     activeResult = 0;
-    const canDraw = Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus());
+    const canDraw = canDrawings && Boolean(settings?.drawings ?? readSettings()?.drawings) && Boolean(plexus());
     if (!found.length) activeResult = -1;
     if (!found.length && !canDraw) results.append(el("div", "compass-result-none", "No page by that name"));
     const rowFacts = facts(found.map((row) => ({ uid: row.uid, kind: "page", title: row.title })));
@@ -3273,7 +3348,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
         addFeature.onEscape?.(event);
       } else if (!menu.hidden || !details.hidden || !results.hidden) hideFloating();
       else if (features.any("onEscape", event)) { /* consumed */ }
-      else close();
+      else if (!standalone) close();
       event.preventDefault();
       return;
     }
@@ -3310,8 +3385,9 @@ function mountReal({ extensionAPI, lifecycle, host }) {
       && (event.key === "Enter" || (event.key === " " && !event.shiftKey))
     ) {
       event.preventDefault();
-      if (event.shiftKey) void openSidebar(element.dataset.uid);
-      else if (!element.classList.contains("compass-node-center")) focusUid(element.dataset.uid);
+      if (event.shiftKey) {
+        if (canSidebar) void openSidebar(element.dataset.uid);
+      } else if (!element.classList.contains("compass-node-center")) focusUid(element.dataset.uid);
       return;
     }
     const focusedEdge = event.target.closest?.(".compass-edge");

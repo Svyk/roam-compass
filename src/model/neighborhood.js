@@ -720,6 +720,10 @@ export function buildNeighborhood(snapshot, rawSettings = {}, options = {}) {
         add(ref, { kind: "link", role: linkRole, sourceUid: block.uid });
       }
     });
+    for (const link of source.links ?? []) {
+      const target = link?.target ?? link;
+      if (target) add(target, { kind: "link", role: linkRole, sourceUid: link?.sourceUid ?? null });
+    }
   }
   if (settings.mentions) {
     for (const mention of source.mentions ?? []) {

@@ -36,7 +36,7 @@ function fullWrite(api) {
 }
 
 export function createBoards(ctx) {
-  if (!ctx?.dom?.root) return { name: "boards" };
+  if (!ctx?.dom?.root || ctx?.host?.can?.boards === false) return { name: "boards" };
 
   const { el, button, lifecycle, dom } = ctx;
   let diagram = null;

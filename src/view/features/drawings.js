@@ -50,7 +50,7 @@ function regionsFromDom(root) {
 }
 
 export function createDrawings(ctx) {
-  if (!ctx?.dom?.root || typeof ctx.el !== "function") {
+  if (!ctx?.dom?.root || typeof ctx.el !== "function" || ctx?.host?.can?.drawings === false) {
     return { name: "drawings" };
   }
 

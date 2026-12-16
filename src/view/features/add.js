@@ -65,7 +65,7 @@ export function createAdd(ctx) {
     && ctx?.lifecycle?.event,
   );
 
-  if (!hasDom) {
+  if (!hasDom || ctx?.host?.can?.write === false) {
     return {
       name: "add",
       open() {},

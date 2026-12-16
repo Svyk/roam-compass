@@ -215,3 +215,283 @@
 .compass-root .compass-export-primary:hover {
   background: color-mix(in srgb, var(--compass-accent) 22%, var(--compass-paper));
 }
+
+.compass-root .compass-export-dialog-interactive {
+  width: min(740px, 100%);
+  max-height: min(640px, 100%);
+}
+
+.compass-root .compass-export-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  border-bottom: 1px solid var(--compass-faint);
+  padding-bottom: 8px;
+}
+
+.compass-root .compass-export-step-btn {
+  padding: 4px 10px;
+  font-size: 12px;
+  border-radius: 5px;
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-export-step-btn.compass-export-step-active {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 14%, var(--compass-paper));
+  color: var(--compass-ink);
+  font-weight: 600;
+}
+
+.compass-root .compass-export-body {
+  flex: 1 1 auto;
+  min-height: 220px;
+  overflow: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.compass-root .compass-export-step-pane {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.compass-root .compass-export-field {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 6px;
+}
+
+.compass-root .compass-export-start-name {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--compass-ink);
+}
+
+.compass-root .compass-export-select,
+.compass-root .compass-export-reader-title,
+.compass-root .compass-export-review-filter {
+  box-sizing: border-box;
+  width: 100%;
+  max-width: 360px;
+  padding: 5px 8px;
+  border: 1px solid var(--compass-line);
+  border-radius: 5px;
+  background: var(--compass-paper);
+  color: var(--compass-ink);
+  font-size: 13px;
+}
+
+.compass-root .compass-export-progress-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 24px;
+  font-size: 12.5px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-export-check {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--compass-ink);
+  cursor: pointer;
+}
+
+.compass-root .compass-export-check-locked {
+  opacity: 0.8;
+  cursor: default;
+}
+
+.compass-root .compass-export-attr-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-top: 4px;
+}
+
+.compass-root .compass-export-attr-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.compass-root .compass-export-attr-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border: 1px solid var(--compass-line);
+  border-radius: 5px;
+  font-size: 12px;
+  cursor: pointer;
+  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+}
+
+.compass-root .compass-export-review-counts {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+}
+
+.compass-root .compass-export-review-total {
+  font-weight: 600;
+  margin-right: 4px;
+}
+
+.compass-root .compass-export-type-pill {
+  padding: 2px 7px;
+  border-radius: 99px;
+  border: 1px solid var(--compass-line);
+  background: color-mix(in srgb, var(--compass-ink) 4%, var(--compass-paper));
+  font-size: 11.5px;
+}
+
+.compass-root .compass-export-review-warnings {
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--compass-hue-amber, #b7791f) 45%, var(--compass-line));
+  background: color-mix(in srgb, var(--compass-hue-amber, #b7791f) 10%, var(--compass-paper));
+  opacity: 1;
+}
+
+.compass-root .compass-export-review-controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.compass-root .compass-export-review-filter {
+  flex: 1 1 200px;
+  max-width: none;
+}
+
+.compass-root .compass-export-review-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 240px;
+  overflow: auto;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  padding: 6px;
+  background: color-mix(in srgb, var(--compass-ink) 2%, var(--compass-paper));
+}
+
+.compass-root .compass-export-review-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 6px;
+  border-radius: 4px;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.compass-root .compass-export-review-row:hover {
+  background: var(--compass-hover);
+}
+
+.compass-root .compass-export-review-title {
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compass-root .compass-export-review-tags {
+  display: inline-flex;
+  gap: 4px;
+  flex: none;
+}
+
+.compass-root .compass-export-tag {
+  padding: 1px 6px;
+  border-radius: 4px;
+  font-size: 11px;
+  background: color-mix(in srgb, var(--compass-ink) 8%, var(--compass-paper));
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-export-tag-warn {
+  background: color-mix(in srgb, var(--compass-hue-amber, #b7791f) 18%, var(--compass-paper));
+  color: var(--compass-ink);
+}
+
+.compass-root .compass-export-save-summary {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 13px;
+}
+
+.compass-root .compass-export-hint {
+  margin: 0;
+  font-size: 12px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-export-saved-msg {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid color-mix(in srgb, var(--compass-hue-green, #2f855a) 45%, var(--compass-line));
+  background: color-mix(in srgb, var(--compass-hue-green, #2f855a) 12%, var(--compass-paper));
+  font-size: 13px;
+  font-weight: 500;
+}
+
+.compass-root .compass-export-error-msg {
+  margin: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--compass-error-accent);
+  background: color-mix(in srgb, var(--compass-error-accent) 12%, var(--compass-paper));
+  font-size: 13px;
+}
+
+.compass-root .compass-export-actions {
+  justify-content: space-between;
+}
+
+.compass-root .compass-export-actions-left,
+.compass-root .compass-export-actions-right {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.compass-root .compass-center-omitted {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 4;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--compass-faint);
+  background: color-mix(in srgb, var(--compass-paper) 92%, transparent);
+  font-size: 11.5px;
+  color: var(--compass-muted);
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.compass-root .compass-center-omitted[hidden],
+.compass-root .compass-bar button[hidden],
+.compass-root .compass-zone-add[hidden],
+.compass-root .compass-corner-btn[hidden] {
+  display: none;
+}

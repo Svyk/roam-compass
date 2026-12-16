@@ -10,6 +10,7 @@ import * as lensesModule from "./scenarios/lenses.js";
 import * as layoutModule from "./scenarios/layout.js";
 import * as keysModule from "./scenarios/keys.js";
 import * as exportModule from "./scenarios/export.js";
+import * as interactiveExportModule from "./scenarios/interactive-export.js";
 import * as editModule from "./scenarios/edit.js";
 import * as boardsModule from "./scenarios/boards.js";
 import * as drawingsModule from "./scenarios/drawings.js";
@@ -40,6 +41,7 @@ const SCENARIO_SOURCES = [
   ["test/harness/scenarios/layout.js", layoutModule],
   ["test/harness/scenarios/keys.js", keysModule],
   ["test/harness/scenarios/export.js", exportModule],
+  ["test/harness/scenarios/interactive-export.js", interactiveExportModule],
   ["test/harness/scenarios/edit.js", editModule],
   ["test/harness/scenarios/boards.js", boardsModule],
   ["test/harness/scenarios/drawings.js", drawingsModule],

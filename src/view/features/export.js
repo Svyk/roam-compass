@@ -2,6 +2,7 @@ import { hiddenUids } from "../../model/batch7.js";
 import { breadcrumbs, compassOutline, facetsOutline, treeOutline } from "../../model/outline-export.js";
 import { fitText, paintPlan } from "../../model/paint.js";
 import { copyBlob, copyText, saveBlob } from "../clipboard.js";
+import { openInteractiveExportDialog } from "../export-interactive.js";
 
 function safeFilename(title, ext) {
   const cleaned = String(title ?? "")
@@ -172,13 +173,17 @@ function canvasToPngBlob(canvas) {
 }
 
 export function createExport(ctx) {
-  if (!ctx?.dom?.root) {
+  if (!ctx?.dom?.root || ctx?.host?.can?.export === false) {
     return {
       name: "export",
       openOutline() {},
       openImage() {},
+      openInteractive() {},
       copyBreadcrumbs() {
         return Promise.resolve(false);
+      },
+      getLastInteractiveExport() {
+        return null;
       },
     };
   }
@@ -193,6 +198,8 @@ export function createExport(ctx) {
   lifecycle.node(backdrop, dom.root);
 
   let activeMode = null;
+  let activeInteractive = null;
+  let lastInteractiveExport = null;
   let returnFocusEl = null;
   let previewUrl = null;
   let renderToken = 0;
@@ -211,6 +218,8 @@ export function createExport(ctx) {
   function closeDialog({ restoreFocus = true } = {}) {
     if (!activeMode && backdrop.hidden) return;
     renderToken += 1;
+    activeInteractive?.cancel?.();
+    activeInteractive = null;
     revokePreviewUrl();
     activeMode = null;
     backdrop.hidden = true;
@@ -231,6 +240,8 @@ export function createExport(ctx) {
       returnFocusEl = globalThis.document?.activeElement ?? null;
     }
     renderToken += 1;
+    activeInteractive?.cancel?.();
+    activeInteractive = null;
     revokePreviewUrl();
     activeMode = mode;
     backdrop.replaceChildren();
@@ -849,10 +860,23 @@ export function createExport(ctx) {
     closeDialog({ restoreFocus: false });
   }
 
+  function openInteractive() {
+    prepareDialog("interactive");
+    activeInteractive = openInteractiveExportDialog({
+      ctx,
+      backdrop,
+      closeDialog,
+      onSaved(saved) {
+        lastInteractiveExport = saved;
+      },
+    });
+  }
+
   function stageMenu() {
     return [
       { title: "Export outline as Markdown…", run: () => openOutline() },
       { title: "Export image…", run: () => openImage() },
+      { title: "Export interactive map (HTML)…", run: () => openInteractive() },
       { title: "Copy breadcrumbs as Markdown", run: () => copyBreadcrumbs() },
     ];
   }
@@ -861,6 +885,7 @@ export function createExport(ctx) {
     return [
       { id: "export-outline", title: "Export outline as Markdown…", hint: "", run: () => openOutline() },
       { id: "export-image", title: "Export image…", hint: "", run: () => openImage() },
+      { id: "export-interactive", title: "Export interactive map (HTML)…", hint: "", run: () => openInteractive() },
       { id: "export-breadcrumbs", title: "Copy breadcrumbs as Markdown", hint: "", run: () => copyBreadcrumbs() },
     ];
   }
@@ -870,6 +895,8 @@ export function createExport(ctx) {
     if (event.target === backdrop) closeDialog();
   });
   lifecycle.add(() => {
+    activeInteractive?.cancel?.();
+    activeInteractive = null;
     revokePreviewUrl();
   });
 
@@ -877,7 +904,9 @@ export function createExport(ctx) {
     name: "export",
     openOutline,
     openImage,
+    openInteractive,
     copyBreadcrumbs,
+    getLastInteractiveExport: () => lastInteractiveExport,
     onEscape,
     onClose,
     stageMenu,

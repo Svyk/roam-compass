@@ -209,6 +209,15 @@ Right-click empty canvas, or open **More**.
 | Outline as Markdown | The map as nested bullets with real `[[page]]` and `((block))` links. Paste it into Roam. |
 | Breadcrumbs as Markdown | The Footprints trail, newest first |
 | Image | A PNG of the whole canvas or the visible part, at 1×, 2× or 3×, with an optional transparent background |
+| Interactive map (HTML) | One self-contained offline HTML file with Compass, Mind Map, and Facets read-only |
+
+### Interactive export
+
+**Export interactive map (HTML)** saves one local HTML file that anyone can open in a browser to explore the chosen pages read-only in Compass, Mind Map, and Facets. Compass uploads nothing; the saved file enforces a strict Content Security Policy (`default-src 'none'`) and makes no network requests.
+
+- **What the file contains:** the pages you ticked in Review (title, type, and the page's alias only when you tick `Name`), the links between those pages, the relation attributes between them, the attribute values you ticked in the attribute list (empty by default), page text only when you turn it on (off by default), and the shipped lenses and Facets presets. Settings are pruned to what the exported pages use: the default relation words and role lists, plus a word of yours only when an exported relation uses it. The reader includes search, back and forward, the calendar when daily pages were exported, light/dark/automatic theme, and a URL hash (`#page=...&view=...`) so a link reopens at the same page and view.
+- **What the file never contains:** pages you did not tick, or links to them (only a quiet count such as "3 links to pages not included" remains, and references to them in exported text or labels become `(not included)`); attributes on your Hidden list, whether as relations, labels, page attributes or text; task attributes (`BT_attr*`), `Aliases` and `roam/*` attributes unless you tick them; your own lenses and Facets presets; relation words you do not use in the exported pages, with their descriptions; type styles for types no exported page has; and uploaded files (Roam upload links in exported text become `(file not included)`). Daily pages are off by default, and exports are bounded to 5,000 pages and 20 MB.
+- **Review before saving:** the five-step panel (Scope, What goes in, Review, Reader, Save) keeps **Export** disabled until you have inspected the Review list, and re-disables it whenever you change Scope or What goes in.
 
 ## With Plexus
 

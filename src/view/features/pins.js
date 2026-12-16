@@ -9,6 +9,7 @@ function isAltShortcut(event, letter, code) {
 }
 
 export function createPins(ctx) {
+  const canWrite = ctx?.host?.can?.write !== false;
   const hasDom = Boolean(
     ctx?.dom?.root
     && ctx?.dom?.pinRow
@@ -240,7 +241,7 @@ export function createPins(ctx) {
       ctx?.focusUid?.(existingUid);
       return;
     }
-    if (!title) return;
+    if (!title || !canWrite) return;
     confirming = {
       id,
       title,
@@ -265,6 +266,7 @@ export function createPins(ctx) {
       ctx?.focusUid?.(dest.uid);
       return;
     }
+    if (!canWrite) return;
     confirming = {
       id: dest.id,
       title: dest.title,
@@ -494,6 +496,7 @@ export function createPins(ctx) {
     }, true);
 
     ctx.lifecycle.event(ctx.dom.pinRow, "contextmenu", (event) => {
+      if (!canWrite) return;
       const userChip = event.target.closest?.(".compass-pin-user");
       if (!userChip?.dataset?.pinUid) return;
       event.preventDefault();
@@ -502,7 +505,7 @@ export function createPins(ctx) {
     });
 
     ctx.lifecycle.event(ctx.dom.pinRow, "pointerdown", (event) => {
-      if (event.button !== 0 || drag) return;
+      if (!canWrite || event.button !== 0 || drag) return;
       if (event.target.closest?.(".compass-pin-remove, .compass-pin-confirm")) {
         return;
       }
@@ -751,7 +754,7 @@ export function createPins(ctx) {
         else openPicker();
         return true;
       }
-      if (event?.key === "ContextMenu" || (event?.shiftKey && event?.key === "F10")) {
+      if (canWrite && (event?.key === "ContextMenu" || (event?.shiftKey && event?.key === "F10"))) {
         const userChip = event.target?.closest?.(".compass-pin-user");
         if (userChip?.dataset?.pinUid) {
           const rect = userChip.getBoundingClientRect();

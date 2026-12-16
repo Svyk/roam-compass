@@ -1,0 +1,76 @@
+/* Standalone Compass interactive export reader styles */
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  background: #fbfbfa;
+  color: #182026;
+}
+
+html[data-compass-theme="dark"],
+html[data-compass-theme="dark"] body {
+  background: #182026;
+  color: #f5f8fa;
+  color-scheme: dark;
+}
+
+html[data-compass-theme="light"],
+html[data-compass-theme="light"] body {
+  background: #fbfbfa;
+  color: #182026;
+  color-scheme: light;
+}
+
+.compass-root.compass-standalone {
+  position: fixed;
+  inset: 0;
+  z-index: 1;
+}
+
+.compass-root [hidden] {
+  display: none !important;
+}
+
+.compass-root.compass-standalone .compass-reader-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--compass-ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 180px;
+  padding: 0 4px;
+}
+
+.compass-root.compass-standalone .compass-reader-theme {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 9px;
+  font-size: 12px;
+}
+
+.compass-root .compass-center-omitted {
+  position: absolute;
+  left: 14px;
+  bottom: 14px;
+  z-index: 4;
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--compass-faint);
+  background: color-mix(in srgb, var(--compass-paper) 92%, transparent);
+  font-size: 11.5px;
+  color: var(--compass-muted);
+  line-height: 1.3;
+  pointer-events: none;
+}
+
+.compass-noscript {
+  max-width: 640px;
+  margin: 40px auto;
+  padding: 0 20px;
+  line-height: 1.5;
+}

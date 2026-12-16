@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { renderArtifacts } from "../build.mjs";
+import { createViewerAssetsPlugin, renderArtifacts } from "../build.mjs";
 import { SCENARIOS } from "../test/harness/scenarios.js";
 
 const thisFile = fileURLToPath(import.meta.url);
@@ -81,6 +81,10 @@ async function findChrome() {
 async function buildHarness() {
   const harnessDir = resolve(rootDir, ".tmp/harness");
   await mkdir(harnessDir, { recursive: true });
+  const { css, viewerJs, viewerCss } = await renderArtifacts(rootDir);
+  const plugins = viewerJs != null && viewerCss != null
+    ? [createViewerAssetsPlugin(rootDir, { viewerJs, viewerCss })]
+    : [];
   await esbuild({
     absWorkingDir: rootDir,
     entryPoints: ["test/harness/entry.js"],
@@ -92,8 +96,8 @@ async function buildHarness() {
     charset: "utf8",
     legalComments: "none",
     logLevel: "silent",
+    plugins,
   });
-  const { css } = await renderArtifacts(rootDir);
   await Promise.all([
     writeFile(resolve(harnessDir, "harness.css"), css, "utf8"),
     copyFile(resolve(rootDir, "test/harness/index.html"), resolve(harnessDir, "index.html")),

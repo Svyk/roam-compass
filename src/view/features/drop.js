@@ -96,6 +96,7 @@ function currentGraphName(ctx) {
 }
 
 export function createDrop(ctx) {
+  if (ctx?.host?.can?.write === false) return { name: "drop" };
   const root = ctx?.dom?.root;
   const stage = ctx?.dom?.stage;
   const doc = globalThis.document;
