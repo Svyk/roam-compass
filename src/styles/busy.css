@@ -9,62 +9,6 @@
   background: color-mix(in srgb, var(--compass-ink) 2.5%, var(--compass-paper));
 }
 
-.compass-root .compass-stack-head {
-  position: absolute;
-  top: 0;
-  right: 8px;
-  left: 8px;
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  height: 26px;
-}
-
-.compass-root .compass-stack-count {
-  max-width: 100%;
-  padding: 1px 6px;
-  border: 1px solid transparent;
-  border-radius: 5px;
-  color: var(--compass-muted);
-  background: transparent;
-  font-size: 11px;
-  font-weight: 500;
-  line-height: 1.4;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.compass-root .compass-stack-count:hover {
-  border-color: var(--compass-faint);
-  color: var(--compass-ink);
-  background: var(--compass-paper);
-}
-
-.compass-root .compass-stack-count.compass-stack-filtered {
-  border-color: color-mix(in srgb, var(--compass-accent) 40%, transparent);
-  color: var(--compass-accent);
-  background: color-mix(in srgb, var(--compass-accent) 10%, var(--compass-paper));
-}
-
-.compass-root .compass-stack-count[hidden],
-.compass-root .compass-stack-filter[hidden] {
-  display: none;
-}
-
-.compass-root .compass-stack-filter {
-  width: 100%;
-  height: 22px;
-  box-sizing: border-box;
-  padding: 1px 6px;
-  border: 1px solid var(--compass-accent);
-  border-radius: 5px;
-  color: var(--compass-ink);
-  background: var(--compass-paper);
-  font: inherit;
-  font-size: 11.5px;
-}
-
 .compass-root .compass-stack-viewport {
   position: absolute;
   overflow: hidden;
@@ -216,4 +160,23 @@
   .compass-root .compass-stack-resize::after {
     transition: none;
   }
+}
+
+/* Honest total on a stacked side that holds only what was read from a hub's backlinks */
+.compass-root .compass-stack-note {
+  position: absolute;
+  top: 24px;
+  right: 8px;
+  left: 8px;
+  padding: 0 6px;
+  overflow: hidden;
+  color: var(--compass-muted);
+  font-size: 10.5px;
+  line-height: 14px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.compass-root .compass-stack-note[hidden] {
+  display: none;
 }

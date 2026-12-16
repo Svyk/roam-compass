@@ -391,3 +391,28 @@
 .compass-root[data-wrap-labels="true"] .compass-node.compass-node-expanded > .compass-node-icon + .compass-node-title {
   padding-left: 0;
 }
+
+.compass-root .compass-layout-sizes {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.compass-root .compass-layout-sizes[hidden] {
+  display: none;
+}
+
+.compass-root .compass-layout-size-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-layout-size-reset {
+  flex: none;
+  padding: 2px 8px;
+  border-color: var(--compass-faint);
+  font-size: 11.5px;
+}

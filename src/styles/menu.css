@@ -1,8 +1,14 @@
 /* Node and edge menus: icon column, one rule between groups */
+.compass-root .compass-menu {
+  width: max-content;
+  max-width: min(420px, calc(100% - 16px));
+}
+
 .compass-root .compass-menu-item {
   display: flex;
   align-items: center;
   gap: 8px;
+  padding: 4px 10px;
   white-space: nowrap;
 }
 

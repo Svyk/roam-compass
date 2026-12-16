@@ -80,7 +80,7 @@ export function createWordPicker({ extensionAPI, host, lifecycle } = {}) {
     if (!doc?.body || typeof doc.createElement !== "function") return;
     clearToast();
     const node = doc.createElement("div");
-    node.className = "compass-roam-toast";
+    node.className = "compass-roam-toast compass-panel";
     node.setAttribute("role", "status");
     node.textContent = message;
     sampleBodyTheme(node);

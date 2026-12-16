@@ -112,7 +112,9 @@
   }
 }
 
-.compass-root .compass-panel {
+.compass-root .compass-panel,
+.compass-word-picker.compass-panel,
+.compass-roam-toast.compass-panel {
   box-sizing: border-box;
   padding: 12px;
   border: 1px solid var(--compass-line);
@@ -123,7 +125,8 @@
   animation: compass-panel-in 120ms ease-out;
 }
 
-.compass-root .compass-panel[hidden] {
+.compass-root .compass-panel[hidden],
+.compass-word-picker.compass-panel[hidden] {
   display: none;
 }
 
@@ -1304,7 +1307,8 @@
   }
   .compass-root .compass-panel,
   .compass-root .compass-edge-tip,
-  .compass-word-picker.compass-panel {
+  .compass-word-picker.compass-panel,
+  .compass-roam-toast.compass-panel {
     animation: none;
   }
 }

@@ -1,0 +1,74 @@
+/* The one header for crowded sides and Facets categories */
+.compass-root .compass-stack-head {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  height: 26px;
+  pointer-events: auto;
+}
+
+.compass-root .compass-stack > .compass-stack-head {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  display: flex;
+}
+
+.compass-root .compass-stack-count {
+  max-width: 100%;
+  padding: 1px 6px;
+  border: 1px solid transparent;
+  border-radius: 5px;
+  color: var(--compass-muted);
+  background: transparent;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.4;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.compass-root .compass-stack-count:hover {
+  border-color: var(--compass-faint);
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+}
+
+.compass-root .compass-stack-count.compass-stack-filtered {
+  border-color: color-mix(in srgb, var(--compass-accent) 40%, transparent);
+  color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 10%, var(--compass-paper));
+}
+
+.compass-root .compass-stack-count[hidden],
+.compass-root .compass-stack-filter[hidden] {
+  display: none;
+}
+
+.compass-root .compass-stack-filter {
+  width: 100%;
+  min-width: 96px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--compass-accent);
+  border-radius: 5px;
+  color: var(--compass-ink);
+  background: var(--compass-paper);
+  font: inherit;
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.compass-root .compass-region-label .compass-stack-head {
+  height: auto;
+  margin-left: 6px;
+}
+
+.compass-root .compass-region-label .compass-stack-filter {
+  width: 112px;
+  min-width: 0;
+}
