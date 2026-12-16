@@ -199,7 +199,11 @@ test("exclusion rule: excluded page title and uid are absent everywhere in seria
   });
 
   const serialized = JSON.stringify(pack);
-  assert.equal(serialized.includes(excludedTitle), false, "excluded page title must not appear anywhere in pack");
+  // A type that points at an unticked page keeps its name as plain text: Review shows it as the type tag.
+  const detail = pack.pages.find((p) => p.uid === "p-detail");
+  assert.equal(detail.type, excludedTitle);
+  const withoutType = JSON.stringify({ ...pack, pages: pack.pages.map((p) => ({ ...p, type: undefined })) });
+  assert.equal(withoutType.includes(excludedTitle), false, "excluded page title must not appear anywhere in pack but as a type");
   assert.equal(serialized.includes(excludedUid), false, "excluded page uid must not appear anywhere in pack");
   assert.equal(serialized.includes(excludedBlockUid), false, "excluded block uid must not appear anywhere in pack");
   assert.equal(serialized.includes(otherExcluded1), false, "other excluded title 1 must not appear");
@@ -214,9 +218,8 @@ test("exclusion rule: excluded page title and uid are absent everywhere in seria
 
   // Excluded pin is dropped.
   assert.deepEqual(pack.pins, [{ uid: "p-pub", title: "Public Overview" }]);
-  // Excluded type on p-detail is stripped.
-  const detailPage = pack.pages.find((p) => p.uid === "p-detail");
-  assert.equal(detailPage.type, undefined);
+  // The type of p-detail names an unticked page: only its name stays, as plain text.
+  assert.equal(pack.pages.find((p) => p.uid === "p-detail").typeUid, undefined);
 });
 
 test("scrubText preserves kept [[Included]] references even when an excluded title is a substring", () => {
@@ -468,7 +471,7 @@ test("static host parity: Compass neighborhood, Mind Map, and Facets match live-
       startUid: "p-alpha",
       includeText: false,
       includeDaily: true,
-      allowedAttributes: ["Status", "Type", "Name"],
+      allowedAttributes: ["Status", "Type", "Name", "Role"],
       excludedPages: extracted.excludedPages,
     },
   });
