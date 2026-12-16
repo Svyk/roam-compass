@@ -5,12 +5,19 @@ import { factOf } from "../src/model/facts.js";
 import {
   BUILTIN_PRESETS,
   FACET_PALETTE,
+  ROLE_SIDE_TOKENS,
   allPresets,
   centerCategory,
   classify,
+  facetColorCss,
   facetEdges,
+  facetFlowArrows,
+  filterNodesByKeyword,
   findPreset,
+  formToPreset,
   layoutFacets,
+  neighborAttributeValues,
+  presetToForm,
   validatePreset,
 } from "../src/model/facets.js";
 import { headerHeight } from "../src/model/layout.js";
@@ -1040,5 +1047,174 @@ test("layoutFacets with focusInCategory keeps center box at least headerHeight t
       geo.center.h >= neededH,
       `${layoutMode}: expected center.h (${geo.center.h}) >= headerHeight (${neededH})`,
     );
+  }
+});
+
+test("built-in Local roles preset categories map to the side tokens while user categories use hue tokens", () => {
+  const roles = BUILTIN_PRESETS.find((p) => p.id === "roles");
+  assert.ok(roles);
+  const mapped = roles.categories.map((cat) => [cat.id, facetColorCss(cat, { ...roles, builtin: true })]);
+  assert.deepEqual(mapped, [
+    ["parents", "var(--compass-side-north)"],
+    ["children", "var(--compass-side-south)"],
+    ["friends", "var(--compass-side-west)"],
+    ["challengers", "var(--compass-side-east)"],
+    ["siblings", "var(--compass-hue-grey)"],
+  ]);
+  assert.equal(
+    facetColorCss({ id: "seq", values: ["previous", "next"], color: "amber" }, { id: "roles", source: "role", builtin: true }),
+    ROLE_SIDE_TOKENS.previous,
+  );
+  // User-made category takes from the eight hue tokens
+  assert.equal(
+    facetColorCss({ id: "todo", label: "Todo", color: "orange" }, { id: "custom-board", source: "attribute", builtin: false }),
+    "var(--compass-hue-orange)",
+  );
+});
+
+test("presetToForm and formToPreset round-trip every built-in preset and custom presets with rule, sizes, and flow", () => {
+  for (const builtin of BUILTIN_PRESETS) {
+    const expected = validatePreset(builtin).preset;
+    const roundTripped = formToPreset(presetToForm(builtin));
+    assert.equal(roundTripped.ok, true, `round-trip failed for ${builtin.id}: ${roundTripped.errors?.join("; ")}`);
+    assert.deepEqual(roundTripped.preset, expected);
+  }
+
+  const customWithExtras = {
+    id: "release-flow",
+    name: "Release flow",
+    help: "Ordered stages.",
+    source: "attribute",
+    attribute: "Stage",
+    layout: "horizontal",
+    edges: false,
+    focusInCategory: true,
+    hideEmptyStatus: false,
+    categories: [
+      { id: "draft", label: "Draft", values: ["Draft"], color: "blue" },
+      { id: "review", label: "Review", values: ["Review", "QA"], color: "amber" },
+      { id: "shipped", label: "Shipped", values: ["Shipped"], color: "green" },
+    ],
+    sizes: {
+      draft: { w: 260, h: 180 },
+    },
+    flow: {
+      ordered: true,
+      captions: ["Submit", "Approve"],
+    },
+  };
+  const checkedCustom = validatePreset(customWithExtras);
+  assert.equal(checkedCustom.ok, true);
+  const rtCustom = formToPreset(presetToForm(checkedCustom.preset));
+  assert.equal(rtCustom.ok, true);
+  assert.deepEqual(rtCustom.preset, checkedCustom.preset);
+
+  const rulePreset = validatePreset({
+    id: "custom-rules",
+    name: "Custom rules",
+    source: "rule",
+    layout: "circular",
+    categories: [
+      { id: "tasks", label: "Tasks", color: "teal", match: { all: [{ field: "type", op: "is", value: "Task" }] } },
+      { id: "west", label: "West", color: "purple", match: { any: [{ field: "zone", op: "is", value: "west" }] } },
+    ],
+  }).preset;
+  const rtRule = formToPreset(presetToForm(rulePreset));
+  assert.equal(rtRule.ok, true);
+  assert.deepEqual(rtRule.preset, rulePreset);
+});
+
+test("neighborAttributeValues lists values among current neighbors only, sorted by frequency then alpha", () => {
+  const facts = [
+    factOf({ uid: "u1", kind: "page" }, { status: { values: [{ text: "Todo" }] } }),
+    factOf({ uid: "u2", kind: "page" }, { status: { values: [{ text: "Done" }] } }),
+    factOf({ uid: "u3", kind: "page" }, { status: { values: [{ text: "Done" }, { text: "Blocked" }] } }),
+    factOf({ uid: "u4", kind: "page" }, {}),
+  ];
+  assert.deepEqual(neighborAttributeValues(facts, "Status"), ["Done", "Blocked", "Todo"]);
+  assert.deepEqual(neighborAttributeValues(facts, "Missing"), []);
+});
+
+test("layoutFacets respects optional preset sizes and scrollOverflow mode, and filterNodesByKeyword matches Quick Filter", () => {
+  const crowded = {
+    preset: {
+      id: "status-sized",
+      name: "Status sized",
+      layout: "horizontal",
+      sizes: { big: { w: 240, h: 160 } },
+    },
+    categories: [
+      { id: "big", label: "Big", color: "blue", uids: Array.from({ length: 12 }, (_, i) => `b-${i}`) },
+      { id: "small", label: "Small", color: "teal", uids: ["s-0", "s-1"] },
+    ],
+    unassigned: [],
+    conflicting: [],
+  };
+
+  const geo = layoutFacets(crowded, { scrollOverflow: true });
+  const bigReg = geo.regions.find((r) => r.id === "big");
+  const smallReg = geo.regions.find((r) => r.id === "small");
+  assert.equal(bigReg.w, 240);
+  assert.equal(bigReg.h, 160);
+  assert.equal(bigReg.scrollable, true);
+  assert.ok(bigReg.fitCount < 12);
+  assert.equal(geo.more.length, 0);
+  assert.equal(smallReg.scrollable, false);
+
+  const nodeMap = new Map([
+    ["u1", { uid: "u1", title: "Alpha Spec", alias: "" }],
+    ["u2", { uid: "u2", title: "Beta Notes", alias: "Design Hub" }],
+    ["u3", { uid: "u3", title: "Gamma", alias: "" }],
+  ]);
+  assert.deepEqual(filterNodesByKeyword(["u1", "u2", "u3"], nodeMap, "hub"), ["u2"]);
+  assert.deepEqual(filterNodesByKeyword(["u1", "u2", "u3"], nodeMap, "ALPHA"), ["u1"]);
+  assert.deepEqual(filterNodesByKeyword(["u1", "u2", "u3"], nodeMap, ""), ["u1", "u2", "u3"]);
+});
+
+test("facetFlowArrows draws one arrow per consecutive category with captions and never crosses any category card", () => {
+  for (const layoutMode of ["horizontal", "vertical", "circular", "quadrants", "concentric"]) {
+    const preset = validatePreset({
+      id: `flow-${layoutMode}`,
+      name: `Flow ${layoutMode}`,
+      source: "attribute",
+      attribute: "Stage",
+      layout: layoutMode,
+      categories: [
+        { id: "c0", label: "Plan", values: ["Plan"], color: "blue" },
+        { id: "c1", label: "Build", values: ["Build"], color: "teal" },
+        { id: "c2", label: "Verify", values: ["Verify"], color: "amber" },
+        { id: "c3", label: "Ship", values: ["Ship"], color: "green" },
+      ],
+      flow: { ordered: true, captions: ["Start", "Test", "Release"] },
+    }).preset;
+
+    const classified = {
+      preset,
+      categories: preset.categories.map((cat, idx) => ({
+        ...cat,
+        uids: [`u-${idx}-0`, `u-${idx}-1`],
+      })),
+      unassigned: [],
+      conflicting: [],
+    };
+    const geo = layoutFacets(classified, {});
+    const arrows = facetFlowArrows(geo, preset);
+    assert.equal(arrows.length, 3, `${layoutMode}: expected 3 flow arrows`);
+    assert.deepEqual(arrows.map((a) => a.caption), ["Start", "Test", "Release"]);
+
+    for (const arrow of arrows) {
+      assert.ok(arrow.d.startsWith("M"));
+      assert.ok(arrow.arrowD.startsWith("M"));
+      for (let step = 1; step < 60; step += 1) {
+        const pt = sampleBezier(arrow, step / 60);
+        for (const card of geo.items) {
+          assert.equal(
+            pointInBox(pt.x, pt.y, card, 0),
+            false,
+            `${layoutMode}: flow arrow ${arrow.fromId}->${arrow.toId} crosses card ${card.key}`,
+          );
+        }
+      }
+    }
   }
 });

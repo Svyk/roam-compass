@@ -151,6 +151,7 @@ export function buildFacetPresetPrompt({
   examples = PRESET_EXAMPLES,
 } = {}) {
   const s = schema ?? FACET_SCHEMA;
+  const lim = s.sizeLimits ?? FACET_SCHEMA.sizeLimits;
   const worked = (Array.isArray(examples) && examples.length >= 2 ? examples : PRESET_EXAMPLES).slice(0, 2);
   const noValueOps = s.ruleOperators.filter((op) => !s.valueOperators.includes(op));
   const sections = [
@@ -169,6 +170,8 @@ export function buildFacetPresetPrompt({
     '- "edges" (optional boolean): draw edges from center to regions (default true).',
     '- "focusInCategory" (optional boolean): place the center inside its matching category (default false).',
     '- "hideEmptyStatus" (optional boolean): hide empty Unassigned/Conflicting regions (default true).',
+    `- "sizes" (optional object): category id to { "w": width, "h": height } in pixels (width ${lim.minWidth} to ${lim.maxWidth}, height ${lim.minHeight} to ${lim.maxHeight}).`,
+    '- "flow" (optional object): { "ordered": true, "captions": [short strings] } draws arrows from each category to the next, with a caption between categories.',
     `- "categories" (required): either "auto" (only when source is ${quotedList(s.autoSources)}) or an array of ${s.minCategories} to ${s.maxCategories} category objects:`,
     `  - "id" (optional string): ${s.idPattern}; cannot be ${quotedList(s.reservedCategoryIds)}.`,
     '  - "label" (required string): region heading.',

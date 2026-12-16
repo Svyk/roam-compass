@@ -218,6 +218,10 @@ async function verifyOfflineReader(h, html) {
     await h.wait(160);
     h.equal(doc.querySelector(".compass-root")?.dataset?.view, "facets", "switched to Facets view");
     h.assert(win.location.hash.includes("view=facets"), `hash updated with facets view (${win.location.hash})`);
+    h.assert(doc.querySelectorAll(".compass-facet-card").length > 0, "reader Facets draws neighbor cards");
+    h.equal(doc.querySelectorAll('.compass-facet-card[data-writable="true"]').length, 0, "reader Facets cards are not draggable");
+    h.equal(doc.querySelectorAll(".compass-facet-resize").length, 0, "reader Facets has no resize handles");
+    h.equal(doc.querySelectorAll(".compass-facets-gear, .compass-facets-toast, .compass-facets-confirm-backdrop").length, 0, "reader Facets has no preset editor, undo toast or confirm dialog");
 
     // Search in reader.
     const search = doc.querySelector(".compass-search");

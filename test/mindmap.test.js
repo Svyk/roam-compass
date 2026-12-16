@@ -2,14 +2,18 @@ import assert from "node:assert/strict";
 import test from "node:test";
 
 import {
+  CROSS_LINK_CAP,
   buildTree,
   collapseGeneration,
   expandGeneration,
+  findOccurrence,
   layoutTree,
+  mindMapCrossLinks,
   toggleFold,
   treeOutline,
 } from "../src/model/mindmap.js";
 import { createMindMap } from "../src/view/features/mindmap.js";
+import { createFakeHost, createGraph } from "./harness/fixture.js";
 
 function node(uid, title = uid, extra = {}) {
   return {
@@ -773,6 +777,371 @@ test("createMindMap refreshes center and item rich labels when parts change with
     assert.equal(hasClass(centerEl, "compass-ref"), true);
     assert.equal(hasClass(itemEl, "compass-btn-chip"), false);
     assert.equal(hasClass(itemEl, "compass-ref"), true);
+  } finally {
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+  }
+});
+
+test("buildTree and layoutTree unfold parents upward, friends on friend side, and challengers on challenger side without overlap", () => {
+  const parentGraph = {
+    p1: [node("gp1", "Grandparent 1", { zone: "north", role: "parent" }), node("gp2", "Grandparent 2", { zone: "north", role: "parent" })],
+    gp1: [node("ggp1", "Great Grandparent", { zone: "north", role: "parent" })],
+  };
+  const friendGraph = {
+    f1: [node("r", "Root", { zone: "west", role: "friend" }), node("f2", "Friend 2", { zone: "west", role: "friend" })],
+    f2: [node("f1", "Friend 1", { zone: "west", role: "friend" }), node("f3", "Friend 3", { zone: "west", role: "friend" })],
+  };
+  const challengerGraph = {
+    ch1: [node("r", "Root", { zone: "east", role: "challenger" }), node("ch2", "Challenger 2", { zone: "east", role: "challenger" })],
+  };
+
+  let state = { folded: new Set(), opened: new Set(), limits: new Map() };
+  const make = () => buildTree({
+    root: { uid: "r", title: "Root", kind: "page" },
+    children: [node("c1", "Child 1")],
+    parents: [node("p1", "Parent 1", { zone: "north", role: "parent" })],
+    peers: [
+      node("f1", "Friend 1", { zone: "west", role: "friend" }),
+      node("ch1", "Challenger 1", { zone: "east", role: "challenger" }),
+    ],
+    childrenOf: () => [],
+    parentsOf: (uid) => parentGraph[uid] ?? [],
+    friendsOf: (uid) => friendGraph[uid] ?? [],
+    challengersOf: (uid) => challengerGraph[uid] ?? [],
+    state,
+    generations: 2,
+  });
+
+  // Initially depth-1 parents, friends, challengers are folded (zero eager fetches)
+  let tree = make();
+  assert.equal(findOccurrence(tree, "parent:p1").status, "folded");
+  assert.equal(findOccurrence(tree, "peer:f1").status, "folded");
+  assert.equal(findOccurrence(tree, "peer:ch1").status, "folded");
+
+  // Unfold parent, friend, and challenger
+  state = toggleFold(state, findOccurrence(tree, "parent:p1"), 2);
+  state = toggleFold(state, findOccurrence(tree, "peer:f1"), 2);
+  state = toggleFold(state, findOccurrence(tree, "peer:ch1"), 2);
+  tree = make();
+
+  const p1 = findOccurrence(tree, "parent:p1");
+  assert.equal(p1.status, "open");
+  assert.deepEqual(p1.children.map((c) => c.uid), ["gp1", "gp2"]);
+
+  const f1 = findOccurrence(tree, "peer:f1");
+  assert.equal(f1.status, "open");
+  // Symmetric back-edge to Root is filtered out, leaving only Friend 2
+  assert.deepEqual(f1.children.map((c) => c.uid), ["f2"]);
+
+  const ch1 = findOccurrence(tree, "peer:ch1");
+  assert.equal(ch1.status, "open");
+  assert.deepEqual(ch1.children.map((c) => c.uid), ["ch2"]);
+
+  // Unfold one more generation on parent and friend
+  state = toggleFold(state, findOccurrence(tree, "parent:p1/gp1"), 2);
+  state = toggleFold(state, findOccurrence(tree, "peer:f1/f2"), 2);
+  tree = make();
+
+  for (const direction of ["right", "left", "balanced"]) {
+    const placed = layoutTree(tree, { direction });
+    assertNoOverlaps(placed);
+    const byKey = new Map(placed.items.map((it) => [it.key, it]));
+    const p1Box = byKey.get("parent:p1");
+    const gp1Box = byKey.get("parent:p1/gp1");
+    const ggp1Box = byKey.get("parent:p1/gp1/ggp1");
+    assert.ok(gp1Box.y < p1Box.y, `${direction}: grandparent sits above parent`);
+    assert.ok(ggp1Box.y < gp1Box.y, `${direction}: great-grandparent sits above grandparent`);
+
+    if (direction !== "balanced") {
+      const f1Box = byKey.get("peer:f1");
+      const f2Box = byKey.get("peer:f1/f2");
+      const ch1Box = byKey.get("peer:ch1");
+      const ch2Box = byKey.get("peer:ch1/ch2");
+      assert.equal(f2Box.zone, "west");
+      assert.equal(ch2Box.zone, "east");
+      if (direction === "right") {
+        assert.ok(f2Box.x < f1Box.x, "right mode: friend unfolds further left");
+        assert.ok(ch2Box.x < ch1Box.x, "right mode: challenger unfolds further out on peer side");
+      } else {
+        assert.ok(f2Box.x > f1Box.x, "left mode: friend unfolds further right");
+        assert.ok(ch2Box.x > ch1Box.x, "left mode: challenger unfolds further out on peer side");
+      }
+    }
+  }
+});
+
+test("buildTree tracks duplicateUids and firstKey across branches and enforces shared 300-node cap", () => {
+  const state = { folded: new Set(), opened: new Set(["parent:p1"]), limits: new Map() };
+  const tree = buildTree({
+    root: { uid: "r", title: "Root", kind: "page" },
+    children: [node("shared", "Shared")],
+    parents: [node("p1", "Parent 1", { zone: "north", role: "parent" })],
+    peers: [],
+    childrenOf: () => [],
+    parentsOf: (uid) => (uid === "p1" ? [node("shared", "Shared", { zone: "north", role: "parent" })] : []),
+    friendsOf: () => [],
+    challengersOf: () => [],
+    state,
+    generations: 2,
+  });
+
+  assert.equal(tree.duplicateUids.has("shared"), true);
+  assert.equal(tree.firstKeyByUid.get("shared"), "r/shared");
+  const repeatOcc = findOccurrence(tree, "parent:p1/shared");
+  assert.equal(repeatOcc.status, "repeat");
+  assert.equal(repeatOcc.firstKey, "r/shared");
+
+  // Cap enforced across parents + peers + children
+  const capped = buildTree({
+    root: { uid: "r", title: "Root", kind: "page" },
+    children: [node("c1"), node("c2")],
+    parents: [node("p1", "P1", { zone: "north" }), node("p2", "P2", { zone: "north" })],
+    peers: [node("f1", "F1", { zone: "west" }), node("f2", "F2", { zone: "west" })],
+    childrenOf: () => [],
+    parentsOf: () => [],
+    friendsOf: () => [],
+    challengersOf: () => [],
+    maxNodes: 5,
+  });
+  assert.equal(capped.count, 5);
+  assert.equal(capped.truncated, true);
+});
+
+test("mindMapCrossLinks excludes tree edges, maps sides, prefers typed over plain, and caps at 200", () => {
+  const tree = buildTree({
+    root: { uid: "r", title: "Root", kind: "page" },
+    children: [node("a", "A"), node("b", "B")],
+    parents: [node("p", "P", { zone: "north", role: "parent" })],
+    peers: [node("f", "F", { zone: "west", role: "friend" })],
+    childrenOf: () => [],
+    generations: 2,
+  });
+  const placed = layoutTree(tree, { direction: "right" });
+
+  const result = mindMapCrossLinks({
+    placed,
+    rootUid: "r",
+    relations: [
+      { source: "r", target: "a", kind: "typed", attribute: "Child" }, // tree edge -> excluded
+      { source: "a", target: "b", kind: "link", attribute: null }, // overridden by typed below
+      { source: "a", target: "b", kind: "typed", attribute: "Friend" }, // west
+      { source: "b", target: "p", kind: "typed", attribute: "Challenger" }, // east
+      { source: "a", target: "f", kind: "typed", attribute: "Previous" }, // seq
+      { source: "f", target: "p", kind: "typed", attribute: "Hidden" }, // hidden -> excluded
+      { source: "a", target: "missing", kind: "typed", attribute: "Friend" }, // invisible -> excluded
+    ],
+  });
+
+  assert.equal(result.total, 3);
+  assert.equal(result.truncated, false);
+  assert.deepEqual(
+    result.edges.map((e) => [e.source, e.target, e.side, e.kind]),
+    [
+      ["a", "b", "west", "typed"],
+      ["b", "p", "east", "typed"],
+      ["a", "f", "seq", "typed"],
+    ],
+  );
+
+  // Cap at 200
+  const manyChildren = Array.from({ length: 25 }, (_, i) => node(`n${i}`, `N${i}`));
+  const bigTree = buildTree({
+    root: { uid: "r", title: "Root", kind: "page" },
+    children: manyChildren,
+    childrenOf: () => [],
+    maxChildren: 25,
+  });
+  const bigPlaced = layoutTree(bigTree, { direction: "right" });
+  const denseRels = [];
+  for (let i = 0; i < 25; i += 1) {
+    for (let j = i + 1; j < 25; j += 1) {
+      denseRels.push({ source: `n${i}`, target: `n${j}`, kind: "typed", attribute: "Friend" });
+    }
+  }
+  const cappedCross = mindMapCrossLinks({ placed: bigPlaced, rootUid: "r", relations: denseRels });
+  assert.equal(cappedCross.edges.length, CROSS_LINK_CAP);
+  assert.equal(cappedCross.total, 300);
+  assert.equal(cappedCross.truncated, true);
+});
+
+test("host.visibleRelations uses pull_many with zero list-input datalog queries and Mind Map unfolds with bounded API calls", () => {
+  const graph = createGraph();
+  graph.addPage("Grand Program", { uid: "p-grand" });
+  graph.addBlock("p-programs", "Parent:: [[Grand Program]]");
+  graph.addPage("Beta Ally", { uid: "p-beta-ally" });
+  graph.addBlock("p-beta", "Friend:: [[Beta Ally]]");
+  graph.addBlock("p-task-1", "Friend:: [[Task Two]]");
+
+  const host = createFakeHost(graph);
+  host.roamApi.resetCounts();
+
+  const rels = host.visibleRelations(["p-alpha", "p-task-1", "p-task-2", "p-programs", "p-beta"]);
+  assert.ok(rels.some((r) => r.source === "p-task-1" && r.target === "p-task-2" && r.attribute === "Friend"));
+  assert.ok(host.roamApi.counts.pull_many >= 1, "visibleRelations uses pull_many");
+  // Only proxy-attr query (no :in $ [?uid ...]) is allowed; q <= 1
+  assert.ok(host.roamApi.counts.q <= 1, `expected <= 1 query in visibleRelations, got ${host.roamApi.counts.q}`);
+
+  // Count snapshot calls per unfold
+  let snapCount = 0;
+  const origSnap = host.snapshot;
+  host.snapshot = (...args) => {
+    snapCount += 1;
+    return origSnap(...args);
+  };
+  const snapsCache = new Map();
+  const getNeighbors = (uid, zone) => {
+    if (!snapsCache.has(uid)) {
+      const s = host.snapshot(uid, {});
+      snapsCache.set(uid, s);
+    }
+    const snap = snapsCache.get(uid);
+    return (snap?.out ?? []).flatMap((h) => h.values.map((v) => node(v.uid, v.title, { zone })));
+  };
+
+  let state = { folded: new Set(), opened: new Set(), limits: new Map() };
+  let tree = buildTree({
+    root: { uid: "p-alpha", title: "Project Alpha", kind: "page" },
+    children: [node("p-task-1", "Task One")],
+    parents: [node("p-programs", "Programs", { zone: "north", role: "parent" })],
+    peers: [node("p-beta", "Project Beta", { zone: "west", role: "friend" })],
+    childrenOf: (uid) => getNeighbors(uid, "south"),
+    parentsOf: (uid) => getNeighbors(uid, "north"),
+    friendsOf: (uid) => getNeighbors(uid, "west"),
+    challengersOf: (uid) => getNeighbors(uid, "east"),
+    state,
+    generations: 2,
+  });
+  const initialSnaps = snapCount;
+  assert.equal(initialSnaps, 1, "only depth-1 child Task One fetched initially");
+
+  // Unfold parent Programs: exactly 1 new snapshot call
+  state = toggleFold(state, findOccurrence(tree, "parent:p-programs"), 2);
+  tree = buildTree({
+    root: { uid: "p-alpha", title: "Project Alpha", kind: "page" },
+    children: [node("p-task-1", "Task One")],
+    parents: [node("p-programs", "Programs", { zone: "north", role: "parent" })],
+    peers: [node("p-beta", "Project Beta", { zone: "west", role: "friend" })],
+    childrenOf: (uid) => getNeighbors(uid, "south"),
+    parentsOf: (uid) => getNeighbors(uid, "north"),
+    friendsOf: (uid) => getNeighbors(uid, "west"),
+    challengersOf: (uid) => getNeighbors(uid, "east"),
+    state,
+    generations: 2,
+  });
+  assert.equal(snapCount - initialSnaps, 1, "unfolding parent makes exactly 1 snapshot call");
+
+  // Unfold friend Project Beta: exactly 1 new snapshot call
+  state = toggleFold(state, findOccurrence(tree, "peer:p-beta"), 2);
+  tree = buildTree({
+    root: { uid: "p-alpha", title: "Project Alpha", kind: "page" },
+    children: [node("p-task-1", "Task One")],
+    parents: [node("p-programs", "Programs", { zone: "north", role: "parent" })],
+    peers: [node("p-beta", "Project Beta", { zone: "west", role: "friend" })],
+    childrenOf: (uid) => getNeighbors(uid, "south"),
+    parentsOf: (uid) => getNeighbors(uid, "north"),
+    friendsOf: (uid) => getNeighbors(uid, "west"),
+    challengersOf: (uid) => getNeighbors(uid, "east"),
+    state,
+    generations: 2,
+  });
+  assert.equal(snapCount - initialSnaps, 2, "unfolding friend makes exactly 1 additional snapshot call");
+});
+
+test("Mind Map reads cross relations once per visible set and again only after an unfold or a reload", () => {
+  const prevDoc = globalThis.document;
+  globalThis.document = { activeElement: null };
+  try {
+    const graph = createGraph();
+    const host = createFakeHost(graph);
+    const world = makeMiniEl("div");
+    const settings = { view: "mindmap", mindmapDirection: "right", mindmapGenerations: 2, crossLinks: true, model: {} };
+    const snaps = {
+      "p-task-1": {
+        center: { uid: "p-task-1", kind: "page", title: "Task One" },
+        out: [{ uid: "h-1", attribute: "Child", values: [{ uid: "p-task-2", title: "Task Two" }], labels: [] }],
+        in: [],
+        outline: [],
+      },
+      "p-task-2": {
+        center: { uid: "p-task-2", kind: "page", title: "Task Two" },
+        out: [{ uid: "h-2", attribute: "Child", values: [{ uid: "p-beta", title: "Project Beta" }], labels: [] }],
+        in: [],
+        outline: [],
+      },
+      "p-beta": { center: { uid: "p-beta", kind: "page", title: "Project Beta" }, out: [], in: [], outline: [] },
+    };
+    const hood = {
+      center: { uid: "p-alpha", kind: "page", title: "Project Alpha", badges: [] },
+      nodes: [node("p-task-1", "Task One", { zone: "south", label: "Child" })],
+      overflow: {},
+    };
+    const mkEl = (tag, cls, text) => {
+      const el = makeMiniEl(tag);
+      if (cls) el.className = cls;
+      if (text != null) el.textContent = text;
+      return el;
+    };
+    const ctx = {
+      dom: { world },
+      lifecycle: { node(el, parent) { parent.append(el); return el; } },
+      features: {
+        get(name) {
+          return name === "views" ? { current: () => ({ view: "mindmap", preset: "roles" }) } : null;
+        },
+        pipe(_hook, val) { return val; },
+      },
+      host: {
+        snapshot: (uid) => snaps[uid] ?? { center: { uid, kind: "page", title: uid }, missing: true },
+        visibleRelations: (uids) => host.visibleRelations(uids),
+      },
+      state: {
+        get settings() { return settings; },
+        get lens() { return { pages: true, blocks: true, drawings: true, regions: true, keyword: "" }; },
+      },
+      el: mkEl,
+      button: (cls, text, label) => {
+        const btn = mkEl("button", cls, text);
+        if (label) {
+          btn.title = label;
+          btn.setAttribute("aria-label", label);
+        }
+        return btn;
+      },
+      svg: (tag, cls) => {
+        const s = makeMiniEl(tag);
+        if (cls) s.setAttribute("class", cls);
+        return s;
+      },
+      curve: (sx, sy, ex, ey) => ({ d: `M${sx},${sy} L${ex},${ey}`, mid: [(sx + ex) / 2, (sy + ey) / 2] }),
+      setStatus() {},
+      saveSetting: async () => {},
+      render: () => mm.renderView({ hood, settings, navigate: false }),
+      fit() {},
+    };
+    const mm = createMindMap(ctx);
+    host.roamApi.resetCounts();
+    mm.renderView({ hood, settings, navigate: true });
+    const first = host.roamApi.counts.pull_many;
+    assert.ok(first >= 1, "first render reads relations");
+
+    mm.renderView({ hood, settings, navigate: false });
+    assert.equal(host.roamApi.counts.pull_many, first, "same visible set reuses the read");
+
+    const layer = world.children[0];
+    const chev = layer.children
+      .find((c) => c.dataset?.key === "p-alpha/p-task-1/p-task-2")
+      .children.find((c) => String(c.className).includes("compass-mm-chevron"));
+    assert.equal(mm.onStageClick({ target: chev, preventDefault() {} }), true);
+    const afterUnfold = host.roamApi.counts.pull_many;
+    assert.ok(afterUnfold > first, "an unfold changes the visible set and reads again");
+
+    mm.renderView({ hood, settings, navigate: false });
+    assert.equal(host.roamApi.counts.pull_many, afterUnfold, "unchanged set after unfold reuses the read");
+
+    mm.onSettings(settings);
+    mm.renderView({ hood, settings, navigate: false });
+    assert.ok(host.roamApi.counts.pull_many > afterUnfold, "a reload reads again");
   } finally {
     if (prevDoc === undefined) delete globalThis.document;
     else globalThis.document = prevDoc;
