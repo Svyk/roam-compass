@@ -366,9 +366,12 @@ export function backlinkSides(hood) {
 // Set when the center has more backlinks than the pull returned. Sides in `sides` hold only what was read.
 export function backlinkCapInfo(snapshot, hood, cap) {
   if (!snapshot || snapshot.backlinkCount !== cap) return null;
-  const text = formatHubTotal(snapshot.backlinkCount, snapshot.backlinkTotal);
+  const totalKnown = Number(snapshot.backlinkTotal) > 0;
+  const text = totalKnown
+    ? formatHubTotal(snapshot.backlinkCount, snapshot.backlinkTotal)
+    : `Showing the first ${formatNum(cap)} links to this page`;
   if (!text) return null;
-  return { text, sides: backlinkSides(hood) };
+  return { text, sides: new Set(STACK_SIDES) };
 }
 
 export function formatHubTotal(loaded, total) {

@@ -164,7 +164,7 @@ test("hub cap info appears only when the pull hit the cap and the total is known
   const info = backlinkCapInfo({ backlinkCount: 1000, backlinkTotal: 34772 }, hood, 1000);
   assert.equal(info.text, "Showing 1,000 of 34,772 links to this page");
   assert.equal(info.text, formatHubTotal(1000, 34772));
-  assert.deepEqual([...info.sides].sort(), ["north", "west"]);
+  assert.deepEqual([...info.sides].sort(), ["east", "north", "siblings", "south", "west"]);
   assert.equal(backlinkCapInfo({ backlinkCount: 999, backlinkTotal: 34772 }, hood, 1000), null);
   assert.equal(backlinkCapInfo({ backlinkCount: 1000, backlinkTotal: 1000 }, hood, 1000), null);
   assert.equal(backlinkCapInfo(null, hood, 1000), null);

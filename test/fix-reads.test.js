@@ -3,6 +3,7 @@ import test from "node:test";
 
 import { BACKLINK_COUNT_QUERY, createHost, OUTLINE_PULL } from "../src/host.js";
 import { createLifecycle } from "../src/lifecycle.js";
+import { backlinkCapInfo } from "../src/model/busy.js";
 import { buildNeighborhood, modelSettings } from "../src/model/neighborhood.js";
 import { createFakeHost, createGraph } from "./harness/fixture.js";
 
@@ -182,4 +183,17 @@ test("the cached backlink total of the center is dropped when its watch fires", 
   } finally {
     await lifecycle.dispose();
   }
+});
+
+test("a capped center marks every side that can take incoming links, and says so when the total is unknown", () => {
+  const hood = { allByZone: { north: [], south: [{ uid: "s1", zone: "south", evidence: [{ kind: "typed", direction: "out" }] }], west: [], east: [], siblings: [] } };
+  const known = backlinkCapInfo({ backlinkCount: 1000, backlinkTotal: 2500 }, hood, 1000);
+  assert.deepEqual([...known.sides].sort(), ["east", "north", "siblings", "south", "west"]);
+  for (const backlinkTotal of [null, undefined, 0, NaN]) {
+    const unknown = backlinkCapInfo({ backlinkCount: 1000, backlinkTotal }, hood, 1000);
+    assert.equal(unknown?.text, "Showing the first 1,000 links to this page", `total ${String(backlinkTotal)}`);
+    assert.deepEqual([...unknown.sides].sort(), ["east", "north", "siblings", "south", "west"]);
+  }
+  assert.equal(backlinkCapInfo({ backlinkCount: 1000, backlinkTotal: 1000 }, hood, 1000), null);
+  assert.equal(backlinkCapInfo({ backlinkCount: 999, backlinkTotal: null }, hood, 1000), null);
 });
