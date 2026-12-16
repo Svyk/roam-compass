@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 
-import { OUTLINE_PULL } from "../src/host.js";
+import { BACKLINK_COUNT_QUERY, createHost, OUTLINE_PULL } from "../src/host.js";
+import { createLifecycle } from "../src/lifecycle.js";
 import { buildNeighborhood, modelSettings } from "../src/model/neighborhood.js";
 import { createFakeHost, createGraph } from "./harness/fixture.js";
 
@@ -99,5 +100,86 @@ test("hover counts match the neighborhood for incoming relations written under a
       const hood = buildNeighborhood(host.snapshot("p-tide", settings), settings);
       assert.deepEqual(host.neighborCounts("p-tide", settings), zoneCounts(hood), `harcs=${harcs} blocks=${blocks}`);
     }
+  }
+});
+
+function hoverHarness() {
+  const handlers = new Map();
+  const reads = [];
+  const nodeEl = {
+    isConnected: true,
+    dataset: { uid: "p-other", kind: "page" },
+    classList: { contains: () => false },
+    querySelector: () => null,
+    append() {},
+    remove() {},
+  };
+  const stage = {};
+  const root = { classList: { remove() {}, add() {} } };
+  const ctx = {
+    dom: { root, stage },
+    el: () => ({ dataset: {}, append() {}, setAttribute() {}, classList: { add() {} } }),
+    lifecycle: { event: (target, type, fn) => handlers.set(`${target === stage ? "stage" : "root"}:${type}`, fn) },
+    later: (fn) => { fn(); return null; },
+    cancel: () => null,
+    host: { neighborCounts: (uid) => { reads.push(uid); return { north: 0, south: 0, west: 0, east: 0 }; } },
+    state: { settings: { model: {} }, nodeEls: new Map([["p-other", nodeEl]]), hood: null },
+    render() {},
+    rebuild() {},
+  };
+  const hover = () => handlers.get("stage:pointerover")({ target: { closest: () => nodeEl } });
+  return { ctx, reads, hover };
+}
+
+test("the hover count cache is dropped on every data reload and on close", async () => {
+  const { createBusy } = await import("../src/view/features/busy.js");
+  const { ctx, reads, hover } = hoverHarness();
+  const busy = createBusy(ctx);
+  busy.onSettings({ model: {} });
+  hover();
+  assert.equal(reads.length, 1);
+  busy.onSettings({ model: {} });
+  hover();
+  assert.equal(reads.length, 2, "a reload reads the counts again");
+  hover();
+  assert.equal(reads.length, 2, "the same hover without a reload still uses the cache");
+  busy.onClose();
+  hover();
+  assert.equal(reads.length, 3, "close drops the cache");
+});
+
+test("the cached backlink total of the center is dropped when its watch fires", async () => {
+  let total = 2500;
+  let watchCallback = null;
+  const api = {
+    graph: { name: "hub-test" },
+    data: {
+      pull(pattern) {
+        const refs = Array.from({ length: 1000 }, (_, i) => ({
+          ":block/uid": `ref-${i}`,
+          ":block/string": "Mention [[Hub Page]]",
+          ":block/page": { ":block/uid": `pg-${i % 10}`, ":node/title": `Page ${i % 10}` },
+        }));
+        if (pattern.includes(":block/_refs")) return { ":block/uid": "p-hub", ":node/title": "Hub Page", ":block/_refs": refs };
+        return { ":block/uid": "p-hub", ":node/title": "Hub Page", ":block/children": [] };
+      },
+      pull_many: () => [],
+      q: (query) => (query === BACKLINK_COUNT_QUERY ? total : []),
+      addPullWatch(_pattern, _entity, callback) { watchCallback = callback; },
+      removePullWatch() {},
+    },
+    ui: {},
+  };
+  const lifecycle = createLifecycle();
+  const host = createHost({ lifecycle, api });
+  try {
+    host.watch("p-hub", () => {});
+    assert.equal(host.snapshot("p-hub", modelSettings({})).backlinkTotal, 2500);
+    total = 2600;
+    assert.equal(host.snapshot("p-hub", modelSettings({})).backlinkTotal, 2500, "no watch yet: the cached total stands");
+    watchCallback();
+    assert.equal(host.snapshot("p-hub", modelSettings({})).backlinkTotal, 2600);
+  } finally {
+    await lifecycle.dispose();
   }
 });

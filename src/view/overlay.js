@@ -1207,6 +1207,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     pageAttrCache.clear();
     customView = "";
     features.each("onClose");
+    sessionPageAttrs.clear();
   }
 
   function recenter(uid) {

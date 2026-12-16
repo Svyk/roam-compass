@@ -1686,7 +1686,10 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     if (!uid || !api?.addPullWatch || !api?.removePullWatch) return;
     const entity = entityString(uid);
     // Our own writes come back through these too; the view repulls and the keyed DOM absorbs them.
-    const callback = () => onChange();
+    const callback = () => {
+      backlinkTotalCache.delete(uid);
+      onChange();
+    };
     const hub = backlinksSeen.uid === uid && backlinksSeen.count > WATCH_DETAIL_BACKLINK_CAP;
     const patterns = hub ? [WATCH_CENTER_LIGHT, ...WATCHES.slice(1)] : WATCHES;
     for (const pattern of patterns) {

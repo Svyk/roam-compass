@@ -888,3 +888,42 @@ test("ctx.facts caches page attributes across calls, clears on load, degrades on
     delete globalThis._listeners;
   }
 });
+
+test("closing the overlay drops the attributes remembered for the session", async () => {
+  const prevDoc = globalThis.document;
+  const prevWin = globalThis.window;
+  const prevComputed = globalThis.getComputedStyle;
+  const doc = makeFakeDom();
+  globalThis.document = doc;
+  globalThis.window = globalThis;
+  globalThis.getComputedStyle = () => ({ backgroundColor: "rgb(255, 255, 255)", color: "rgb(0, 0, 0)" });
+  listen(globalThis);
+
+  const settingsMap = new Map([["compass-guide-seen", true], ["compass-sidecar", false]]);
+  const extensionAPI = {
+    settings: {
+      canSet: true,
+      get: (key) => settingsMap.get(key) ?? null,
+      set: async (key, value) => { settingsMap.set(key, value); },
+    },
+  };
+  const { createFakeHost, createGraph } = await import("./harness/fixture.js");
+  const lifecycle = createLifecycle();
+  const host = createFakeHost(createGraph(), { lifecycle });
+  const overlay = mountOverlay({ extensionAPI, lifecycle, host });
+  try {
+    overlay.focusUid("p-alpha");
+    assert.ok(overlay.ctx.sessionAttrs().size > 0, "the center's attributes are remembered while open");
+    overlay.ctx.close();
+    assert.equal(overlay.ctx.sessionAttrs().size, 0);
+  } finally {
+    await lifecycle.dispose();
+    if (prevDoc === undefined) delete globalThis.document;
+    else globalThis.document = prevDoc;
+    if (prevWin === undefined) delete globalThis.window;
+    else globalThis.window = prevWin;
+    if (prevComputed === undefined) delete globalThis.getComputedStyle;
+    else globalThis.getComputedStyle = prevComputed;
+    delete globalThis._listeners;
+  }
+});
