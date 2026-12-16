@@ -1,4 +1,5 @@
-import { isDrawingLike } from "./neighborhood.js";
+import { isDrawingLike, isReadOnlyAttribute } from "./neighborhood.js";
+import { periodicKind } from "./types.js";
 
 export const PEEK_DEFAULT_WIDTH = 420;
 export const PEEK_DEFAULT_HEIGHT = 480;
@@ -280,10 +281,20 @@ export function linkTextForNode(node) {
   return title ? `[[${title}]]` : "";
 }
 
+export function canRenameNode(node, settings = {}) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind !== "page") return false;
+  if (node.style === "board" || node.style === "card") return false;
+  if (periodicKind(node, settings) === "day") return false;
+  if (isReadOnlyAttribute(node.title)) return false;
+  return true;
+}
+
 const RENAME_MESSAGES = Object.freeze({
   empty: "Enter a page title.",
   exists: "A page with that name exists",
   daily: "Daily pages cannot be renamed.",
+  reserved: "This page belongs to Roam or another extension.",
   unverified: "The page title did not change.",
   missing: "That page could not be found.",
   unavailable: "Roam page rename is not available.",

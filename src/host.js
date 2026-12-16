@@ -2300,6 +2300,9 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
         if (typeof api?.pull !== "function") return { ok: false, reason: "unavailable" };
         const current = pull(api, PAGE_META_PULL, uid);
         if (!current || typeof current[":node/title"] !== "string") return { ok: false, reason: "missing" };
+        if (isReadOnlyAttribute(current[":node/title"]) || isReadOnlyAttribute(clean)) {
+          return { ok: false, reason: "reserved" };
+        }
         if (current[":node/title"] === clean) return { ok: true, unchanged: true, title: clean };
         const existing = pageByTitle(api, clean);
         if (existing && existing.uid !== uid) return { ok: false, reason: "exists" };

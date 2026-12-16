@@ -9,6 +9,7 @@ import {
   PEEK_MARGIN,
   PEEK_MIN_HEIGHT,
   PEEK_MIN_WIDTH,
+  canRenameNode,
   clampBounds,
   clampDrag,
   clampResize,
@@ -221,7 +222,7 @@ test("peekKeyDisposition guards every key inside peek and enforces two-step Esca
   assert.equal(peekKeyDisposition({ event: { key: "a", target: textarea }, peekEl: card }), "outside");
 });
 
-test("isPeekableNode, linkTextForNode, and renameReasonMessage handle every kind", () => {
+test("isPeekableNode, canRenameNode, linkTextForNode, and renameReasonMessage handle every kind", () => {
   assert.equal(isPeekableNode({ uid: "p1", kind: "page", title: "Page" }), true);
   assert.equal(isPeekableNode({ uid: "b1", kind: "block", title: "Block" }), true);
   assert.equal(isPeekableNode({ uid: "g1", kind: "group", title: "Tasks" }), false);
@@ -230,9 +231,19 @@ test("isPeekableNode, linkTextForNode, and renameReasonMessage handle every kind
   assert.equal(isPeekableNode({ uid: "r1", kind: "block", plexus: "region", title: "Region" }), false);
   assert.equal(isPeekableNode({ uid: "d2", kind: "block", string: "{{[[excalidraw]]}}" }), false);
 
+  assert.equal(canRenameNode({ uid: "p1", kind: "page", title: "Project Alpha" }), true);
+  assert.equal(canRenameNode({ uid: "p-bt", kind: "page", title: "BT_attrDue" }), false);
+  assert.equal(canRenameNode({ uid: "p-al", kind: "page", title: "Aliases" }), false);
+  assert.equal(canRenameNode({ uid: "p-rj", kind: "page", title: "roam/js" }), false);
+  assert.equal(canRenameNode({ uid: "03-18-2026", kind: "page", title: "March 18th, 2026" }), false);
+  assert.equal(canRenameNode({ uid: "bd1", kind: "page", style: "board", title: "My Board" }), false);
+  assert.equal(canRenameNode({ uid: "cd1", kind: "page", style: "card", title: "My Card" }), false);
+  assert.equal(canRenameNode({ uid: "b1", kind: "block", title: "Block" }), false);
+
   assert.equal(linkTextForNode({ uid: "p1", kind: "page", title: "Project Alpha" }), "[[Project Alpha]]");
   assert.equal(linkTextForNode({ uid: "b1", kind: "block", title: "Some block" }), "((b1))");
   assert.equal(renameReasonMessage("exists"), "A page with that name exists");
+  assert.equal(renameReasonMessage("reserved"), "This page belongs to Roam or another extension.");
 });
 
 test("host mount wrappers validate availability, pass exact options, and never throw", async () => {
@@ -304,15 +315,39 @@ test("host mount wrappers validate availability, pass exact options, and never t
   }
 });
 
-test("host.renamePage refuses empty, existing, daily, and unverified renames, and renames valid pages", async () => {
+test("host.renamePage refuses empty, existing, daily, reserved, and unverified renames, and renames valid pages", async () => {
   const lifecycle = createLifecycle();
   const graph = createGraph();
   const host = createFakeHost(graph, { lifecycle });
+
+  const reservedBtUid = graph.addPage("BT_attrDue", { uid: "p-bt-due" });
+  const reservedAliasesUid = graph.addPage("Aliases", { uid: "p-aliases" });
+  const reservedRoamUid = graph.addPage("roam/js", { uid: "p-roam-js" });
+
+  let updateCalls = 0;
+  const origUpdate = host.roamApi.data.page.update;
+  host.roamApi.data.page.update = async (args) => {
+    updateCalls += 1;
+    return origUpdate(args);
+  };
 
   try {
     assert.deepEqual(await host.renamePage("p-alpha", "   "), { ok: false, reason: "empty" });
     assert.deepEqual(await host.renamePage("03-18-2026", "Not A Daily"), { ok: false, reason: "daily" });
     assert.deepEqual(await host.renamePage("p-alpha", "Project Beta"), { ok: false, reason: "exists" });
+
+    // Refuses reserved current titles with zero writes.
+    assert.deepEqual(await host.renamePage(reservedBtUid, "Ordinary Name"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage(reservedAliasesUid, "Ordinary Name"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage(reservedRoamUid, "Ordinary Name"), { ok: false, reason: "reserved" });
+
+    // Refuses renaming an ordinary page into a reserved name (even before exists check) with zero writes.
+    assert.deepEqual(await host.renamePage("p-beta", "BT_attrDue"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage("p-beta", "BT_attrCustom"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage("p-beta", "Aliases"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage("p-beta", "roam/js"), { ok: false, reason: "reserved" });
+    assert.deepEqual(await host.renamePage("p-beta", "roam/css"), { ok: false, reason: "reserved" });
+    assert.equal(updateCalls, 0, "refused renames must make zero page.update write calls");
 
     const okRes = await host.renamePage("p-beta", "Project Beta Renamed");
     assert.deepEqual(okRes, { ok: true, title: "Project Beta Renamed" });

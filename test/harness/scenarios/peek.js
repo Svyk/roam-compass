@@ -382,6 +382,14 @@ export const SCENARIOS = {
     h.assert(!dailyMenuTitles.includes("Rename…"), "daily page menu refuses Rename…");
     h.key("Escape");
 
+    // Reserved page menu (BT_attrDue, roam/js) does not offer Rename….
+    const reservedUid = h.harness.graph.addPage("roam/js", { uid: "p-reserved-roam-js" });
+    await nav(reservedUid);
+    h.contextmenu(".compass-node-center");
+    const reservedMenuTitles = h.qa(".compass-menu:not([hidden]) .compass-menu-item").map((el) => el.textContent.trim());
+    h.assert(!reservedMenuTitles.includes("Rename…"), "reserved page menu does not offer Rename…");
+    h.key("Escape");
+
     // Rename… inline validation & success on Project Beta.
     await nav("p-alpha");
     h.contextmenu('.compass-node[data-uid="p-beta"]');
@@ -395,6 +403,17 @@ export const SCENARIOS = {
     renameInput.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
     await h.wait(0);
     h.assert(!h.q(".compass-rename-error").hidden, "empty rename title is refused");
+
+    // Reserved target title refused with exact message and field stays open.
+    h.type(renameInput, "BT_attrDue");
+    renameInput.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, key: "Enter" }));
+    await h.wait(20);
+    h.equal(
+      h.text(".compass-rename-error"),
+      "This page belongs to Roam or another extension.",
+      "reserved target title shows exact refusal message",
+    );
+    h.assert(Boolean(h.q(".compass-rename-input") && !h.q(".compass-menu").hidden), "rename field stays open after reserved refusal");
 
     // Existing title refused with exact message.
     h.type(renameInput, "Project Gamma");

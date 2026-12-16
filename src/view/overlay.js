@@ -8,7 +8,7 @@ import { factsFor } from "../model/facts.js";
 import { emptyQueryRows, rankTitles } from "../model/search.js";
 import { parseAttribute } from "../model/text.js";
 import { edgeSideFor, edgeTooltipText, hueFor, iconFor, isHue, periodicKind } from "../model/types.js";
-import { linkTextForNode, renameReasonMessage } from "../model/peek.js";
+import { canRenameNode, linkTextForNode, renameReasonMessage } from "../model/peek.js";
 import { readCompassSettings, SETTING_IDS, writeSetting } from "../settings.js";
 import { copyText } from "./clipboard.js";
 import { createFeatures } from "./features.js";
@@ -2369,12 +2369,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === uid);
     if (nodeKind(uid) === "page" || isCenter) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
-    if (
-      entity?.kind === "page"
-      && entity?.style !== "board"
-      && entity?.style !== "card"
-      && periodicKind(entity, settings) !== "day"
-    ) {
+    if (canRenameNode(entity, settings)) {
       const renameOpener = button("compass-menu-item", "Rename…");
       renameOpener.setAttribute("role", "menuitem");
       renameOpener.addEventListener("click", (event) => {

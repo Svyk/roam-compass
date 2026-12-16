@@ -5681,6 +5681,9 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         if (typeof api?.pull !== "function") return { ok: false, reason: "unavailable" };
         const current = pull(api, PAGE_META_PULL, uid);
         if (!current || typeof current[":node/title"] !== "string") return { ok: false, reason: "missing" };
+        if (isReadOnlyAttribute(current[":node/title"]) || isReadOnlyAttribute(clean)) {
+          return { ok: false, reason: "reserved" };
+        }
         if (current[":node/title"] === clean) return { ok: true, unchanged: true, title: clean };
         const existing = pageByTitle(api, clean);
         if (existing && existing.uid !== uid) return { ok: false, reason: "exists" };
@@ -7407,10 +7410,19 @@ function linkTextForNode(node) {
   const title = typeof node.title === "string" ? node.title.trim() : "";
   return title ? `[[${title}]]` : "";
 }
+function canRenameNode(node, settings = {}) {
+  if (!node || typeof node !== "object") return false;
+  if (node.kind !== "page") return false;
+  if (node.style === "board" || node.style === "card") return false;
+  if (periodicKind(node, settings) === "day") return false;
+  if (isReadOnlyAttribute(node.title)) return false;
+  return true;
+}
 var RENAME_MESSAGES = Object.freeze({
   empty: "Enter a page title.",
   exists: "A page with that name exists",
   daily: "Daily pages cannot be renamed.",
+  reserved: "This page belongs to Roam or another extension.",
   unverified: "The page title did not change.",
   missing: "That page could not be found.",
   unavailable: "Roam page rename is not available.",
@@ -25633,7 +25645,7 @@ function mountReal({ extensionAPI, lifecycle, host }) {
     }
     const pinned = (settings?.pins ?? []).some((pin) => pin.uid === uid);
     if (nodeKind(uid) === "page" || isCenter) menuItem(pinned ? "Unpin" : "Pin", () => togglePin(uid));
-    if (entity?.kind === "page" && entity?.style !== "board" && entity?.style !== "card" && periodicKind(entity, settings) !== "day") {
+    if (canRenameNode(entity, settings)) {
       const renameOpener = button("compass-menu-item", "Rename…");
       renameOpener.setAttribute("role", "menuitem");
       renameOpener.addEventListener("click", (event) => {
