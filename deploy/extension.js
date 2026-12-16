@@ -3787,6 +3787,7 @@ var RECENT_PAGES_QUERY = "[:find ?uid ?title ?edit ?create :where [?e :node/titl
 var RECENT_DRAWINGS_QUERY = `[:find ?uid ?edit :where [?b :block/uid ?uid] [?b :block/string ?s] [(clojure.string/includes? ?s "excalidraw")] [?b :edit/time ?edit]]`;
 var ENTITY_PULL = `[:block/uid :node/title :block/string ${REFS_TEXT_PULL}]`;
 var GUARD_PULL = "[:block/uid :block/string]";
+var UNDO_CREATE_PULL = "[:block/uid :block/string {(:block/children :limit 1) [:block/uid]}]";
 var PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid ${REFS_TEXT_PULL}]} {:harc/v [:block/uid :node/title :block/string :harc/v-string ${REFS_TEXT_PULL}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 var PAGE_ATTRIBUTES_CAP = 200;
 var BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
@@ -5791,7 +5792,7 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     }
     const task = () => withLock(`compass:${currentGraphName2()}:${undo.uid}`, async () => {
       const api = data();
-      const fresh = pull(api, GUARD_PULL, undo.uid);
+      const fresh = pull(api, undo.op === "create" ? UNDO_CREATE_PULL : GUARD_PULL, undo.uid);
       if (!fresh || typeof fresh[":block/string"] !== "string") {
         return { ok: false, reason: "missing" };
       }
@@ -5809,6 +5810,9 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         return { ok: true };
       }
       if (undo.op === "create") {
+        if (Array.isArray(fresh[":block/children"]) && fresh[":block/children"].length) {
+          return { ok: false, reason: "changed" };
+        }
         await applyOp(api, { op: "delete", uid: undo.uid });
         const verify = pull(api, GUARD_PULL, undo.uid);
         if (verify && typeof verify[":block/string"] === "string") {

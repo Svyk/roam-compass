@@ -527,6 +527,39 @@ test("host.typeUsage counts type values across the graph and cancels via AbortSi
   await lifecycle.dispose();
 });
 
+test("undoAttributeWrite refuses to delete a created block that gained a child", async () => {
+  const graph = createGraph();
+  const lifecycle = createLifecycle();
+  const host = createFakeHost(graph, { lifecycle });
+  const page = graph.addPage("Child Guard Page");
+  const created = await host.writeAttribute({
+    centerUid: page,
+    attribute: "Type",
+    title: "Person",
+    form: "ref",
+    replaceSingle: true,
+  });
+  assert.equal(created.ok, true);
+  assert.equal(created.undo?.op, "create");
+  const childUid = graph.addBlock(page, "note typed after the write", { parentUid: created.undo.uid });
+
+  const deletes = [];
+  const realDelete = host.roamApi.data.block.delete;
+  host.roamApi.data.block.delete = async (arg) => {
+    deletes.push(arg);
+    return realDelete(arg);
+  };
+
+  const undone = await host.undoAttributeWrite(created.undo);
+  assert.equal(undone.ok, false);
+  assert.equal(undone.reason, "changed");
+  assert.equal(deletes.length, 0);
+  assert.equal(host.blockInfo(created.undo.uid)?.string, "Type:: [[Person]]");
+  assert.equal(host.blockInfo(childUid)?.string, "note typed after the write");
+
+  await lifecycle.dispose();
+});
+
 test("host.writeAttribute with replaceSingle & form writes text/ref, replaces single, adds on multi-value, and undoAttributeWrite restores exact previous text", async () => {
   const graph = createGraph();
   const lifecycle = createLifecycle();

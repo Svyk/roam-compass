@@ -694,7 +694,7 @@ function tokenizePull(pattern) {
       i += 1;
       continue;
     }
-    if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+    if (ch === "[" || ch === "]" || ch === "{" || ch === "}" || ch === "(" || ch === ")") {
       tokens.push(ch);
       i += 1;
       continue;
@@ -706,13 +706,13 @@ function tokenizePull(pattern) {
     }
     if (ch === ":") {
       let end = i + 1;
-      while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
+      while (end < pattern.length && !/[\s[\]{}(),]/.test(pattern[end])) end += 1;
       tokens.push(pattern.slice(i, end));
       i = end;
       continue;
     }
     let end = i + 1;
-    while (end < pattern.length && !/[\s[\]{},]/.test(pattern[end])) end += 1;
+    while (end < pattern.length && !/[\s[\]{}(),]/.test(pattern[end])) end += 1;
     tokens.push(pattern.slice(i, end));
     i = end;
   }
@@ -733,12 +733,25 @@ function parsePullPattern(pattern) {
       if (tok === "{") {
         pos += 1;
         while (pos < tokens.length && tokens[pos] !== "}") {
-          const key = tokens[pos++];
+          let key = tokens[pos++];
+          let limit = null;
+          if (key === "(") {
+            key = tokens[pos++];
+            while (pos < tokens.length && tokens[pos] !== ")") {
+              if (tokens[pos] !== ":limit" || !/^\d+$/.test(tokens[pos + 1] ?? "")) {
+                throw new Error(`Unsupported pull option in: ${pattern}`);
+              }
+              limit = Number(tokens[pos + 1]);
+              pos += 2;
+            }
+            if (tokens[pos] !== ")") throw new Error(`Invalid pull pattern: ${pattern}`);
+            pos += 1;
+          }
           if (tokens[pos] === "...") {
             pos += 1;
             entries.push({ kind: "recurse", key });
           } else {
-            entries.push({ kind: "join", key, spec: parseVector() });
+            entries.push({ kind: "join", key, spec: parseVector(), limit });
           }
         }
         if (tokens[pos] === "}") pos += 1;
@@ -876,7 +889,8 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
       const targets = readRelation(ent, entry.key, index);
       if (targets == null) continue;
       if (Array.isArray(targets)) {
-        const mapped = targets.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
+        const limited = entry.limit == null ? targets : targets.slice(0, entry.limit);
+        const mapped = limited.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
         if (mapped.length) out[entry.key] = mapped;
       } else {
         const item = evalPull(targets, entry.spec, index, harcs);
