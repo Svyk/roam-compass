@@ -146,4 +146,135 @@ export const SCENARIOS = {
     h.equal(outline?.root?.title, "Project Alpha", "outline() returns root item");
     h.assert(Array.isArray(outline?.parents) && outline.parents.length >= 1, "outline() includes parents");
   },
+
+  async "mindmap-directions"(h) {
+    const g = h.harness.graph;
+    g.addPage("Portfolio", { uid: "p-portfolio" });
+    g.addPage("Strategy", { uid: "p-strategy" });
+    g.addBlock("p-programs", "Parent:: [[Portfolio]]");
+    g.addBlock("p-portfolio", "Parent:: [[Strategy]]");
+
+    g.addPage("Partner Team", { uid: "p-partner" });
+    g.addBlock("p-beta", "Friend:: [[Partner Team]]");
+
+    g.addPage("Audit Findings", { uid: "p-audit" });
+    g.addBlock("p-risk", "Challenger:: [[Audit Findings]]");
+
+    await h.features("views").set("mindmap");
+    await h.open("p-alpha");
+
+    // Unfold parent Programs -> Portfolio -> Strategy upward
+    const programs = findNodeByTitle(h, "Programs");
+    const progChev = programs?.querySelector(".compass-mm-chevron");
+    h.assert(Boolean(progChev), "parent Programs has unfold chevron");
+    h.click(progChev);
+    await h.wait(80);
+    const portfolio = findNodeByTitle(h, "Portfolio");
+    h.assert(Boolean(portfolio), "Portfolio appears after unfolding parent Programs");
+    h.assert(h.rect(portfolio).bottom < h.rect(findNodeByTitle(h, "Programs")).top, "Portfolio sits above Programs");
+
+    const portChev = portfolio.querySelector(".compass-mm-chevron");
+    h.assert(Boolean(portChev), "Portfolio has unfold chevron");
+    h.click(portChev);
+    await h.wait(80);
+    const strategy = findNodeByTitle(h, "Strategy");
+    h.assert(Boolean(strategy), "Strategy appears above Portfolio");
+    h.assert(h.rect(strategy).bottom < h.rect(findNodeByTitle(h, "Portfolio")).top, "Strategy sits above Portfolio");
+
+    // Unfold friend Project Beta -> Partner Team further out on friend side
+    const beta = findNodeByTitle(h, "Project Beta");
+    const betaChev = beta?.querySelector(".compass-mm-chevron");
+    h.assert(Boolean(betaChev), "friend Project Beta has unfold chevron");
+    h.click(betaChev);
+    await h.wait(80);
+    const partner = findNodeByTitle(h, "Partner Team");
+    h.assert(Boolean(partner), "Partner Team appears after unfolding friend Project Beta");
+    h.equal(partner.dataset.zone, "west", "Partner Team carries west zone");
+    h.assert(h.rect(partner).right < h.rect(findNodeByTitle(h, "Project Beta")).left, "Partner Team unfolds further left");
+
+    // Unfold challenger Risk Register -> Audit Findings further out on challenger side
+    const risk = findNodeByTitle(h, "Risk Register");
+    const riskChev = risk?.querySelector(".compass-mm-chevron");
+    h.assert(Boolean(riskChev), "challenger Risk Register has unfold chevron");
+    h.click(riskChev);
+    await h.wait(80);
+    const audit = findNodeByTitle(h, "Audit Findings");
+    h.assert(Boolean(audit), "Audit Findings appears after unfolding challenger Risk Register");
+    h.equal(audit.dataset.zone, "east", "Audit Findings carries east zone");
+    h.assert(h.rect(audit).right < h.rect(findNodeByTitle(h, "Risk Register")).left, "Audit Findings unfolds further out on peer side");
+
+    const fitBtn = h.q(".compass-corner-fit");
+    if (fitBtn) {
+      h.click(fitBtn);
+      await h.wait(100);
+    }
+    h.noOverlap(".compass-node");
+  },
+
+  async "mindmap-repeats-cross"(h) {
+    const g = h.harness.graph;
+    g.addBlock("p-detail-a1", "Child:: [[Task One]]");
+    g.addBlock("p-task-1", "Friend:: [[Task Two]]");
+    g.addBlock("p-task-2", "Challenger:: [[Task Three]]");
+    g.addBlock("p-subtask-a", "Parent:: [[Programs]]");
+
+    await h.setting("compass-cross-links", false);
+    await h.features("views").set("mindmap");
+    await h.open("p-alpha");
+
+    // Expand Subtask A -> Detail A1 -> repeated Task One
+    h.click(findNodeByTitle(h, "Subtask A").querySelector(".compass-mm-chevron"));
+    await h.wait(60);
+    h.click(findNodeByTitle(h, "Detail A1").querySelector(".compass-mm-chevron"));
+    await h.wait(60);
+
+    const taskOneCopies = h.qa('.compass-mindmap .compass-node[data-uid="p-task-1"]');
+    h.equal(taskOneCopies.length, 2, "Task One appears twice in Mind Map");
+    for (const copy of taskOneCopies) {
+      const cap = copy.querySelector(".compass-mm-repeat-caption");
+      h.assert(Boolean(cap && cap.textContent.trim() === "Repeated"), "each copy of a repeated page carries caption Repeated");
+    }
+
+    const repeatCopy = h.q(".compass-mindmap .compass-node.compass-mm-repeat");
+    h.assert(Boolean(repeatCopy), "later copy has compass-mm-repeat class");
+    h.assert(!repeatCopy.querySelector(".compass-mm-chevron"), "later copy does not unfold");
+    const jumpBtn = repeatCopy.querySelector(".compass-mm-jump");
+    h.assert(Boolean(jumpBtn), "later copy shows jump control to first appearance");
+
+    // Hovering one copy highlights every copy
+    repeatCopy.dispatchEvent(new PointerEvent("pointerover", { bubbles: true }));
+    await h.wait(30);
+    const hotCopies = h.qa('.compass-mindmap .compass-node.compass-mm-copy-hot[data-uid="p-task-1"]');
+    h.equal(hotCopies.length, 2, "hovering one copy highlights every copy");
+
+    // Clicking jump focuses the first appearance
+    h.click(jumpBtn);
+    await h.wait(100);
+    h.equal(h.focused()?.dataset?.key, "p-alpha/p-task-1", "jump control focuses the first appearance");
+
+    // Cross-links off -> 0 cross-link lines
+    h.equal(h.count(".compass-mm-cross"), 0, "no cross-links drawn when compass-cross-links is off");
+
+    // Cross-links on -> thin lines behind tree in side hues
+    await h.setting("compass-cross-links", true);
+    await h.wait(100);
+    const crossEdges = h.qa(".compass-mm-cross");
+    h.assert(crossEdges.length >= 3, `cross-links drawn when switch is on (got ${crossEdges.length})`);
+    const sides = new Set(crossEdges.map((el) => el.dataset.side));
+    h.assert(sides.has("west") && sides.has("east") && sides.has("north"), "cross-links carry side hues (west, east, north)");
+
+    // Cross-links SVG sits before tree edges SVG (behind tree)
+    const svgs = h.qa(".compass-mindmap > svg");
+    h.assert(
+      svgs.length >= 2 && svgs[0].classList.contains("compass-mm-cross-edges") && svgs[1].classList.contains("compass-mm-edges"),
+      "cross-links SVG layer renders behind tree edges",
+    );
+
+    const fitBtn = h.q(".compass-corner-fit");
+    if (fitBtn) {
+      h.click(fitBtn);
+      await h.wait(100);
+    }
+    h.noOverlap(".compass-node");
+  },
 };

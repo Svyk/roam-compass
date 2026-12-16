@@ -3735,12 +3735,15 @@ var RECENT_PAGES_QUERY = "[:find ?uid ?title ?edit ?create :where [?e :node/titl
 var RECENT_DRAWINGS_QUERY = `[:find ?uid ?edit :where [?b :block/uid ?uid] [?b :block/string ?s] [(clojure.string/includes? ?s "excalidraw")] [?b :edit/time ?edit]]`;
 var ENTITY_PULL = `[:block/uid :node/title :block/string ${REFS_TEXT_PULL}]`;
 var GUARD_PULL = "[:block/uid :block/string]";
+var GUARD_CHILDREN_PULL = "[:block/uid :block/string (:block/children :limit 1)]";
 var PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid ${REFS_TEXT_PULL}]} {:harc/v [:block/uid :node/title :block/string :harc/v-string ${REFS_TEXT_PULL}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 var PAGE_ATTRIBUTES_CAP = 200;
 var BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
 var BLOCK_STRINGS_CAP = 50;
 var BLOCK_INFO_PULL = "[:block/uid :node/title :block/string {:block/page [:block/uid :node/title]}]";
 var PAGE_META_CHILDREN_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
+var VISIBLE_RELATIONS_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid]} {:harc/v [:block/uid :node/title]}]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title]}]}]}]`;
+var VISIBLE_RELATIONS_CAP = 320;
 var ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
  :where [?b :block/refs ?p]
         [?p :node/title ?title]
@@ -5846,9 +5849,10 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
         if (guardList.length && typeof api.pull !== "function") return { ok: false, reason: "unavailable" };
         for (const item of guardList) {
           if (typeof item?.uid !== "string" || !item.uid) return { ok: false, reason: "missing" };
-          const pulled = pull(api, GUARD_PULL, item.uid);
+          const pulled = pull(api, item.noChildren === true ? GUARD_CHILDREN_PULL : GUARD_PULL, item.uid);
           if (!pulled || typeof pulled[":block/string"] !== "string") return { ok: false, reason: "missing" };
           if (pulled[":block/string"] !== item.string) return { ok: false, reason: "changed" };
+          if (item.noChildren === true && asList(pulled[":block/children"]).length) return { ok: false, reason: "changed" };
         }
         const prepared = [];
         for (const raw of ops) {
@@ -5882,6 +5886,34 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
               (item) => item.attribute.toLowerCase() === invLower && assertionHasValue(item, verify.owner)
             );
             if (!hasNew) return { ok: false, reason: "unverified" };
+          } else if (verify.kind === "facet-set") {
+            const checkUid = verify.targetUid ?? prepared.find((op) => op.op === "create")?.uid ?? null;
+            if (checkUid && typeof verify.expectedString === "string") {
+              const readBack = pull(api, GUARD_PULL, checkUid);
+              if (!readBack || readBack[":block/string"] !== verify.expectedString) {
+                return { ok: false, reason: "unverified" };
+              }
+            }
+            if (typeof verify.entityUid === "string" && verify.entityUid && typeof verify.attribute === "string" && typeof verify.expectedValue === "string") {
+              const after = assertionsForEntity(api, verify.entityUid, proxyNames, { includeHarcs: false });
+              const attrLower = verify.attribute.trim().toLowerCase();
+              const expectedVal = verify.expectedValue.trim();
+              const hasValue = after.assertions.some((item) => item.attribute.toLowerCase() === attrLower && (item.values ?? []).some((val) => val?.title === expectedVal || val?.text === expectedVal || val?.string === expectedVal));
+              if (!hasValue) return { ok: false, reason: "unverified" };
+            }
+          } else if (verify.kind === "facet-undo") {
+            const checkUid = verify.uid;
+            if (verify.mode === "create") {
+              const readBack = checkUid ? pull(api, GUARD_PULL, checkUid) : null;
+              if (readBack && typeof readBack[":block/string"] === "string") {
+                return { ok: false, reason: "unverified" };
+              }
+            } else if (verify.mode === "update" && checkUid && typeof verify.expectedString === "string") {
+              const readBack = pull(api, GUARD_PULL, checkUid);
+              if (!readBack || readBack[":block/string"] !== verify.expectedString) {
+                return { ok: false, reason: "unverified" };
+              }
+            }
           }
         }
         return { ok: true, ops: prepared };
@@ -5896,6 +5928,126 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     });
     queue = run.then(() => void 0, () => void 0);
     return run;
+  }
+  function attributeInfo(pageUid, attribute) {
+    const target = typeof attribute === "string" ? attribute.trim().toLowerCase() : "";
+    if (typeof pageUid !== "string" || !pageUid || !target) return { blocks: [], metaBlockUid: null };
+    try {
+      const api = currentApi()?.data;
+      if (typeof api?.pull !== "function") return { blocks: [], metaBlockUid: null };
+      const proxyNames = proxyAttributeNames(api);
+      const { pulled, assertions } = assertionsForEntity(api, pageUid, proxyNames, { includeHarcs: true });
+      const blocks = assertions.filter((item) => typeof item?.attribute === "string" && item.attribute.toLowerCase() === target && item.source?.uid).map((item) => ({
+        uid: item.source.uid,
+        string: item.source.string,
+        order: Number.isFinite(item.source.order) ? item.source.order : null,
+        parentUid: item.source.parentUid ?? null,
+        children: (item.source.children ?? []).map((child) => ({
+          uid: child.uid,
+          string: child.string,
+          order: Number.isFinite(child.order) ? child.order : 0
+        }))
+      }));
+      let metaBlockUid = null;
+      if (pulled) {
+        const direct = [...asList(pulled[":block/children"])].sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+        const metaBlock = direct.find(
+          (child) => typeof child?.[":block/uid"] === "string" && typeof child?.[":block/string"] === "string" && parseAttribute(child[":block/string"])?.name === "roam/meta"
+        );
+        if (metaBlock) metaBlockUid = metaBlock[":block/uid"];
+      }
+      return { blocks, metaBlockUid };
+    } catch (error) {
+      console.error("[compass] attribute info", error);
+      return { blocks: [], metaBlockUid: null };
+    }
+  }
+  function visibleRelations(uids) {
+    const api = currentApi()?.data;
+    if (!Array.isArray(uids) || typeof api?.pull !== "function") return [];
+    const clean = [];
+    const visibleSet = /* @__PURE__ */ new Set();
+    for (const uid of uids) {
+      if (typeof uid !== "string" || !uid || visibleSet.has(uid)) continue;
+      visibleSet.add(uid);
+      clean.push(uid);
+      if (clean.length >= VISIBLE_RELATIONS_CAP) break;
+    }
+    if (clean.length < 2) return [];
+    const proxyNames = proxyAttributeNames(api);
+    const pulledMap = pullMany(api, VISIBLE_RELATIONS_PULL, clean);
+    const proxyChildUids = [];
+    for (const uid of clean) {
+      const pulled = pulledMap.get(uid);
+      if (!pulled) continue;
+      for (const child of asList(pulled[":block/children"])) {
+        const cUid = child?.[":block/uid"];
+        const cStr = child?.[":block/string"];
+        if (typeof cUid === "string" && cUid && typeof cStr === "string") {
+          const parsed = parseAttribute(cStr);
+          if (parsed && isProxyAttribute(parsed.name, proxyNames)) proxyChildUids.push(cUid);
+        }
+      }
+    }
+    const proxySubtrees = proxyChildUids.length ? pullMany(api, OUTLINE_PULL, proxyChildUids) : /* @__PURE__ */ new Map();
+    const out = [];
+    for (const uid of clean) {
+      const pulled = pulledMap.get(uid);
+      if (!pulled) continue;
+      const seenSourceUids = /* @__PURE__ */ new Set();
+      const typedPairs = /* @__PURE__ */ new Set();
+      for (const harc of asList(pulled[":harc/_e"])) {
+        const attribute = attributeOf(harc);
+        if (!attribute) continue;
+        const srcUid = asList(harc[":harc/a-source"])[0]?.[":block/uid"];
+        if (typeof srcUid === "string" && srcUid) seenSourceUids.add(srcUid);
+        for (const val of asList(harc[":harc/v"])) {
+          const targetUid = val?.[":block/uid"];
+          if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+            const key = `${targetUid}\0${attribute.toLowerCase()}`;
+            if (!typedPairs.has(key)) {
+              typedPairs.add(key);
+              out.push({ source: uid, target: targetUid, kind: "typed", attribute });
+            }
+          }
+        }
+      }
+      const entityObj = typeof pulled[":block/string"] === "string" ? { uid, string: pulled[":block/string"] } : { uid, title: typeof pulled[":node/title"] === "string" ? pulled[":node/title"] : "" };
+      const rootTree = spliceProxySubtrees(buildRootTree(entityObj, pulled), proxySubtrees, proxyNames);
+      const derived = deriveEntityAssertions(rootTree, { proxyNames });
+      for (const assertion of derived) {
+        const srcUid = assertion.source?.uid;
+        if (srcUid && seenSourceUids.has(srcUid)) continue;
+        if (srcUid) seenSourceUids.add(srcUid);
+        for (const val of assertion.values ?? []) {
+          const targetUid = val?.uid;
+          if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+            const key = `${targetUid}\0${assertion.attribute.toLowerCase()}`;
+            if (!typedPairs.has(key)) {
+              typedPairs.add(key);
+              out.push({ source: uid, target: targetUid, kind: "typed", attribute: assertion.attribute });
+            }
+          }
+        }
+      }
+      const walkPlain = (nodes) => {
+        for (const node of nodes ?? []) {
+          if (!node || typeof node.string !== "string") continue;
+          const isAttr = Boolean(parseAttribute(node.string));
+          if (!isAttr) {
+            for (const ref of node.refs ?? []) {
+              const targetUid = ref?.uid;
+              if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+                out.push({ source: uid, target: targetUid, kind: "link", attribute: null });
+              }
+            }
+          }
+          if (Array.isArray(node.children) && node.children.length) walkPlain(node.children);
+        }
+      };
+      walkPlain(rootTree.children);
+    }
+    return out;
   }
   function attributeBlock(pageUid, attribute) {
     const target = typeof attribute === "string" ? attribute.trim().toLowerCase() : "";
@@ -5994,6 +6146,8 @@ function createHost({ lifecycle, api: injectedApi } = {}) {
     blockStrings,
     applyPlan,
     attributeBlock,
+    attributeInfo,
+    visibleRelations,
     sourceBlock,
     graphName: currentGraphName2,
     blockContextMenu() {
@@ -10743,6 +10897,7 @@ var MORE_SIZE = Object.freeze({ w: 104, h: 26 });
 var PARENT_COLUMNS = 3;
 var BALANCED_PEER_CAP = 4;
 var COL_GAP2 = 14;
+var CROSS_LINK_CAP = 200;
 function clamp(value, low, high) {
   return Math.max(low, Math.min(high, value));
 }
@@ -10782,12 +10937,22 @@ function readLimit(limits, key, fallback) {
   if (typeof custom === "number" && Number.isFinite(custom) && custom >= 0) return Math.trunc(custom);
   return fallback;
 }
+function peerZone(peer) {
+  if (peer?.zone === "east" || peer?.role === "challenger" || peer?.role === "next") return "east";
+  return "west";
+}
+function peerBranch(peer) {
+  return peerZone(peer) === "east" ? "challengers" : "friends";
+}
 function buildTree({
   root,
   children = [],
   parents = [],
   peers = [],
   childrenOf,
+  parentsOf,
+  friendsOf,
+  challengersOf,
   state,
   generations = 2,
   maxChildren = 12,
@@ -10805,31 +10970,166 @@ function buildTree({
   const childCap = positiveInt(maxChildren, 12, 0);
   const nodeCap = positiveInt(maxNodes, 300, 1);
   const fetchChildren = typeof childrenOf === "function" ? childrenOf : () => [];
+  const directional = typeof parentsOf === "function" || typeof friendsOf === "function" || typeof challengersOf === "function";
   const rootOcc = {
     key: rootUid,
     uid: rootUid,
     node: rootNode,
     depth: 0,
+    branch: "children",
+    zone: "center",
     parentKey: null,
+    parentUid: null,
+    firstKey: null,
     status: "open",
     children: [],
     childCount: 0,
     hidden: 0
   };
+  const cleanParents = cleanNodes(parents);
+  const cleanPeers = cleanNodes(peers);
+  const firstKeyByUid = /* @__PURE__ */ new Map();
+  const uidCounts = /* @__PURE__ */ new Map();
+  const registerAppearance = (uid, key) => {
+    if (!uid) return { isRepeat: false, firstKey: null };
+    uidCounts.set(uid, (uidCounts.get(uid) ?? 0) + 1);
+    if (!firstKeyByUid.has(uid)) {
+      firstKeyByUid.set(uid, key);
+      return { isRepeat: false, firstKey: null };
+    }
+    return { isRepeat: true, firstKey: firstKeyByUid.get(uid) };
+  };
+  registerAppearance(rootUid, rootOcc.key);
   const expandedUids = /* @__PURE__ */ new Set();
   const queue = [{ occ: rootOcc, ancestors: /* @__PURE__ */ new Set() }];
   let count2 = 1;
   let truncated = false;
-  for (let qIndex = 0; qIndex < queue.length; qIndex += 1) {
+  let parentBranches = null;
+  let peerBranches = null;
+  const seedDepth1Children = () => {
+    const kids = cleanNodes(children);
+    rootOcc.childCount = kids.length;
+    const limit = readLimit(normState.limits, rootOcc.key, childCap);
+    const wanted = kids.slice(0, limit);
+    const budget = Math.max(0, nodeCap - count2);
+    if (wanted.length > budget) truncated = true;
+    const shown = wanted.slice(0, budget);
+    expandedUids.add(rootOcc.uid);
+    rootOcc.status = "open";
+    rootOcc.hidden = kids.length - shown.length;
+    const rootAnc = new Set(rootOcc.uid ? [rootOcc.uid] : []);
+    for (const childNode of shown) {
+      const key = rootOcc.key ? `${rootOcc.key}/${childNode.uid}` : childNode.uid;
+      const app = registerAppearance(childNode.uid, key);
+      const childOcc = {
+        key,
+        uid: childNode.uid,
+        node: childNode,
+        depth: 1,
+        branch: "children",
+        zone: "south",
+        parentKey: rootOcc.key,
+        parentUid: rootOcc.uid,
+        firstKey: app.firstKey,
+        status: app.isRepeat ? "repeat" : "folded",
+        children: [],
+        childCount: null,
+        hidden: 0
+      };
+      rootOcc.children.push(childOcc);
+      count2 += 1;
+      queue.push({ occ: childOcc, ancestors: rootAnc });
+    }
+  };
+  seedDepth1Children();
+  if (directional) {
+    parentBranches = [];
+    peerBranches = [];
+    const rootAnc = new Set(rootOcc.uid ? [rootOcc.uid] : []);
+    for (const parentNode of cleanParents) {
+      if (count2 >= nodeCap) {
+        truncated = true;
+        break;
+      }
+      const key = `parent:${parentNode.uid}`;
+      const app = registerAppearance(parentNode.uid, key);
+      const occ = {
+        key,
+        uid: parentNode.uid,
+        node: parentNode,
+        depth: 1,
+        branch: "parents",
+        zone: "north",
+        parentKey: rootOcc.key,
+        parentUid: rootOcc.uid,
+        firstKey: app.firstKey,
+        status: app.isRepeat ? "repeat" : "folded",
+        children: [],
+        childCount: null,
+        hidden: 0
+      };
+      parentBranches.push(occ);
+      count2 += 1;
+      queue.push({ occ, ancestors: rootAnc });
+    }
+    for (const peerNode of cleanPeers) {
+      if (count2 >= nodeCap) {
+        truncated = true;
+        break;
+      }
+      const key = `peer:${peerNode.uid}`;
+      const zone = peerZone(peerNode);
+      const branch = peerBranch(peerNode);
+      const app = registerAppearance(peerNode.uid, key);
+      const occ = {
+        key,
+        uid: peerNode.uid,
+        node: peerNode,
+        depth: 1,
+        branch,
+        zone,
+        parentKey: rootOcc.key,
+        parentUid: rootOcc.uid,
+        firstKey: app.firstKey,
+        status: app.isRepeat ? "repeat" : "folded",
+        children: [],
+        childCount: null,
+        hidden: 0
+      };
+      peerBranches.push(occ);
+      count2 += 1;
+      queue.push({ occ, ancestors: rootAnc });
+    }
+  } else {
+    for (const p of cleanParents) registerAppearance(p.uid, `parent:${p.uid}`);
+    for (const p of cleanPeers) registerAppearance(p.uid, `peer:${p.uid}`);
+  }
+  const fetchForBranch = (occ) => {
+    if (occ.branch === "parents") {
+      return typeof parentsOf === "function" ? parentsOf(occ.uid) : [];
+    }
+    if (occ.branch === "friends") {
+      const raw = typeof friendsOf === "function" ? friendsOf(occ.uid) : [];
+      return cleanNodes(raw).filter((item) => item.uid !== occ.parentUid);
+    }
+    if (occ.branch === "challengers") {
+      const raw = typeof challengersOf === "function" ? challengersOf(occ.uid) : [];
+      return cleanNodes(raw).filter((item) => item.uid !== occ.parentUid);
+    }
+    return fetchChildren(occ.uid);
+  };
+  for (let qIndex = 1; qIndex < queue.length; qIndex += 1) {
     const { occ, ancestors } = queue[qIndex];
-    if (occ.depth > 0 && (ancestors.has(occ.uid) || expandedUids.has(occ.uid))) {
+    if (occ.status === "repeat" || ancestors.has(occ.uid) || expandedUids.has(occ.uid)) {
       occ.status = "repeat";
+      if (!occ.firstKey) occ.firstKey = firstKeyByUid.get(occ.uid) ?? null;
       occ.childCount = null;
       occ.children = [];
       occ.hidden = 0;
       continue;
     }
-    const shouldOpen = occ.depth === 0 || (occ.depth < genLimit ? !normState.folded.has(occ.key) : normState.opened.has(occ.key));
+    const isChildBranch = occ.branch === "children";
+    const shouldOpen = isChildBranch ? occ.depth < genLimit ? !normState.folded.has(occ.key) : normState.opened.has(occ.key) : normState.opened.has(occ.key) && !normState.folded.has(occ.key);
     if (!shouldOpen) {
       occ.status = "folded";
       occ.childCount = null;
@@ -10837,16 +11137,16 @@ function buildTree({
       occ.hidden = 0;
       continue;
     }
-    if (occ.depth > 0 && truncated && count2 >= nodeCap) {
+    if (truncated && count2 >= nodeCap) {
       occ.status = "folded";
       occ.childCount = null;
       occ.children = [];
       occ.hidden = 0;
       continue;
     }
-    const kids = cleanNodes(occ.depth === 0 ? children : fetchChildren(occ.uid));
+    const kids = cleanNodes(fetchForBranch(occ));
     occ.childCount = kids.length;
-    if (occ.depth > 0 && kids.length === 0) {
+    if (kids.length === 0) {
       expandedUids.add(occ.uid);
       occ.status = "leaf";
       occ.children = [];
@@ -10858,7 +11158,7 @@ function buildTree({
     const budget = Math.max(0, nodeCap - count2);
     if (wanted.length > budget) truncated = true;
     const shown = wanted.slice(0, budget);
-    if (occ.depth > 0 && shown.length === 0 && kids.length > 0) {
+    if (shown.length === 0 && kids.length > 0) {
       occ.status = "folded";
       occ.children = [];
       occ.hidden = 0;
@@ -10870,13 +11170,19 @@ function buildTree({
     const nextAncestors = new Set(ancestors);
     if (occ.uid) nextAncestors.add(occ.uid);
     for (const childNode of shown) {
+      const key = occ.key ? `${occ.key}/${childNode.uid}` : childNode.uid;
+      const app = registerAppearance(childNode.uid, key);
       const childOcc = {
-        key: occ.key ? `${occ.key}/${childNode.uid}` : childNode.uid,
+        key,
         uid: childNode.uid,
         node: childNode,
         depth: occ.depth + 1,
+        branch: occ.branch,
+        zone: occ.zone,
         parentKey: occ.key,
-        status: "folded",
+        parentUid: occ.uid,
+        firstKey: app.firstKey,
+        status: app.isRepeat ? "repeat" : "folded",
         children: [],
         childCount: null,
         hidden: 0
@@ -10886,10 +11192,18 @@ function buildTree({
       queue.push({ occ: childOcc, ancestors: nextAncestors });
     }
   }
+  const duplicateUids = /* @__PURE__ */ new Set();
+  for (const [uid, total] of uidCounts) {
+    if (total > 1) duplicateUids.add(uid);
+  }
   return {
     root: rootOcc,
-    parents: cleanNodes(parents),
-    peers: cleanNodes(peers),
+    parents: cleanParents,
+    peers: cleanPeers,
+    parentBranches,
+    peerBranches,
+    firstKeyByUid,
+    duplicateUids,
     count: count2,
     truncated
   };
@@ -10907,6 +11221,7 @@ function measureSlot(slot, nodeSize, moreSize, vGap) {
       uid: occ.uid,
       parentKey: occ.key,
       depth: occ.depth + 1,
+      zone: occ.zone,
       hidden: occ.hidden
     });
   }
@@ -10914,6 +11229,28 @@ function measureSlot(slot, nodeSize, moreSize, vGap) {
   const childrenH = childMeasures.length ? childMeasures.reduce((sum, m) => sum + m.blockH, 0) + (childMeasures.length - 1) * vGap : 0;
   const blockH = Math.max(nodeSize.h, childrenH);
   return { slot, ownH: nodeSize.h, blockH, childMeasures, childrenH };
+}
+function measureUpSlot(slot, nodeSize, moreSize, colGap) {
+  if (slot.kind === "more") {
+    return { slot, ownW: moreSize.w, blockW: moreSize.w, childMeasures: [], childrenW: 0 };
+  }
+  const occ = slot.occ;
+  const childSlots = occ.children.map((child) => ({ kind: "node", occ: child }));
+  if (occ.hidden > 0) {
+    childSlots.push({
+      kind: "more",
+      key: `${occ.key}#more`,
+      uid: occ.uid,
+      parentKey: occ.key,
+      depth: occ.depth + 1,
+      zone: occ.zone,
+      hidden: occ.hidden
+    });
+  }
+  const childMeasures = childSlots.map((child) => measureUpSlot(child, nodeSize, moreSize, colGap));
+  const childrenW = childMeasures.length ? childMeasures.reduce((sum, m) => sum + m.blockW, 0) + (childMeasures.length - 1) * colGap : 0;
+  const blockW = Math.max(nodeSize.w, childrenW);
+  return { slot, ownW: nodeSize.w, blockW, childMeasures, childrenW };
 }
 function placeSide({
   rootKey,
@@ -10926,7 +11263,8 @@ function placeSide({
   childOccurrences,
   extraMore,
   items,
-  links
+  links,
+  defaultZone = "south"
 }) {
   const sign = side === "left" ? -1 : 1;
   const topSlots = childOccurrences.map((occ) => ({ kind: "node", occ }));
@@ -10937,6 +11275,7 @@ function placeSide({
       uid: rootKey,
       parentKey: rootKey,
       depth: 1,
+      zone: defaultZone,
       hidden: extraMore
     });
   }
@@ -10958,7 +11297,7 @@ function placeSide({
         parentKey: slot.parentKey,
         hidden: slot.hidden,
         kind: "more",
-        zone: "south",
+        zone: slot.zone || defaultZone,
         x: x2,
         y: y2,
         w: w2,
@@ -10986,7 +11325,9 @@ function placeSide({
       key: occ.key,
       uid: occ.uid,
       kind: "node",
-      zone: "south",
+      zone: occ.zone || defaultZone,
+      branch: occ.branch || "children",
+      firstKey: occ.firstKey ?? null,
       x,
       y,
       w,
@@ -10996,10 +11337,11 @@ function placeSide({
       side
     };
     items.push(item);
+    const fromY = parentKey === rootKey ? clamp(item.y, -rootSize.h / 2 + 12, rootSize.h / 2 - 12) : parentBox.y;
     links.push({
       fromKey: parentKey,
       toKey: item.key,
-      from: { x: parentBox.x + sign * (parentBox.w / 2), y: parentBox.y },
+      from: { x: parentBox.x + sign * (parentBox.w / 2), y: parentKey === rootKey && occ.branch !== "children" ? fromY : parentBox.y },
       to: { x: item.x - sign * (item.w / 2), y: item.y },
       side
     });
@@ -11017,15 +11359,103 @@ function placeSide({
     cursor += measure.blockH + vGap;
   }
 }
+function placeNorthForest({
+  rootKey,
+  rootSize,
+  nodeSize,
+  moreSize,
+  vGap,
+  baseY,
+  levelGap,
+  occurrences,
+  outItems,
+  outLinks
+}) {
+  if (!occurrences.length) return;
+  const topSlots = occurrences.map((occ) => ({ kind: "node", occ }));
+  const measures = topSlots.map((slot) => measureUpSlot(slot, nodeSize, moreSize, COL_GAP2));
+  const totalW = measures.reduce((sum, m) => sum + m.blockW, 0) + (measures.length - 1) * COL_GAP2;
+  function emit(measure, blockLeft, yCenter, parentBox, parentKey) {
+    const { slot, blockW, childMeasures, childrenW } = measure;
+    if (slot.kind === "more") {
+      const w = Math.min(moreSize.w, nodeSize.w);
+      const h = Math.min(moreSize.h, nodeSize.h);
+      const x2 = blockLeft + blockW / 2;
+      const item2 = {
+        key: slot.key,
+        uid: slot.uid,
+        parentKey: slot.parentKey,
+        hidden: slot.hidden,
+        kind: "more",
+        zone: slot.zone || "north",
+        x: x2,
+        y: yCenter,
+        w,
+        h,
+        depth: slot.depth,
+        status: "more",
+        side: "north"
+      };
+      outItems.push(item2);
+      outLinks.push({
+        fromKey: parentKey,
+        toKey: item2.key,
+        from: { x: clamp(item2.x, parentBox.x - parentBox.w / 2 + 16, parentBox.x + parentBox.w / 2 - 16), y: parentBox.y - parentBox.h / 2 },
+        to: { x: item2.x, y: item2.y + item2.h / 2 },
+        side: "north"
+      });
+      return;
+    }
+    const occ = slot.occ;
+    const x = blockLeft + blockW / 2;
+    const item = {
+      key: occ.key,
+      uid: occ.uid,
+      kind: "node",
+      zone: occ.zone || "north",
+      branch: occ.branch || "parents",
+      firstKey: occ.firstKey ?? null,
+      x,
+      y: yCenter,
+      w: nodeSize.w,
+      h: nodeSize.h,
+      depth: occ.depth,
+      status: occ.status,
+      side: "north"
+    };
+    outItems.push(item);
+    const toX = parentKey === rootKey ? clamp(item.x * 0.72, item.x - item.w / 2 + 24, item.x + item.w / 2 - 24) : item.x;
+    const fromX = parentKey === rootKey ? clamp(toX, -rootSize.w / 2 + 16, rootSize.w / 2 - 16) : clamp(item.x, parentBox.x - parentBox.w / 2 + 16, parentBox.x + parentBox.w / 2 - 16);
+    outLinks.push({
+      fromKey: parentKey,
+      toKey: item.key,
+      from: { x: fromX, y: parentBox.y - parentBox.h / 2 },
+      to: { x: toX, y: item.y + item.h / 2 },
+      side: "north"
+    });
+    if (!childMeasures.length) return;
+    const nextY = yCenter - nodeSize.h - levelGap;
+    let cursorX2 = childrenW < blockW ? x - childrenW / 2 : blockLeft;
+    for (const childMeasure of childMeasures) {
+      emit(childMeasure, cursorX2, nextY, item, occ.key);
+      cursorX2 += childMeasure.blockW + COL_GAP2;
+    }
+  }
+  const rootBox = { x: 0, y: 0, w: rootSize.w, h: rootSize.h };
+  let cursorX = -totalW / 2;
+  for (const measure of measures) {
+    emit(measure, cursorX, baseY, rootBox, rootKey);
+    cursorX += measure.blockW + COL_GAP2;
+  }
+}
 function boxesOverlap(a, b, padX = 0, padY = 0) {
   return Math.abs(a.x - b.x) * 2 < a.w + b.w + padX * 2 && Math.abs(a.y - b.y) * 2 < a.h + b.h + padY * 2;
 }
 function rowWidth(count2, itemW, gap) {
   return count2 > 0 ? count2 * itemW + (count2 - 1) * gap : 0;
 }
-function peerZone(peer) {
-  if (peer?.zone === "east" || peer?.role === "challenger" || peer?.role === "next") return "east";
-  return "west";
+function hasExpandedDescendants(branches) {
+  return Array.isArray(branches) && branches.some((occ) => (occ?.children?.length ?? 0) > 0 || (occ?.hidden ?? 0) > 0);
 }
 function layoutTree(tree, options = {}) {
   const direction = options.direction === "left" || options.direction === "balanced" ? options.direction : "right";
@@ -11097,126 +11527,201 @@ function layoutTree(tree, options = {}) {
       links
     });
   }
-  const peers = Array.isArray(tree?.peers) ? tree.peers : [];
+  const peerBranches = Array.isArray(tree?.peerBranches) ? tree.peerBranches : null;
+  const legacyPeers = Array.isArray(tree?.peers) ? tree.peers : [];
+  const peerCount = peerBranches ? peerBranches.length : legacyPeers.length;
   let peersOmitted = 0;
-  if (peers.length > 0) {
+  if (peerCount > 0) {
     if (direction === "balanced") {
       const peerGap = Math.max(36, vGap * 3);
-      if (peers.length <= BALANCED_PEER_CAP) {
-        const width = rowWidth(peers.length, nodeSize.w, COL_GAP2);
-        const y = -(rootSize.h / 2 + peerGap + nodeSize.h / 2);
-        const candidates = peers.map((peer, index) => ({
-          key: `peer:${peer.uid}`,
-          uid: peer.uid,
-          kind: "node",
-          zone: peerZone(peer),
-          x: -width / 2 + index * (nodeSize.w + COL_GAP2) + nodeSize.w / 2,
-          y,
-          w: nodeSize.w,
-          h: nodeSize.h,
-          depth: 1,
-          status: "leaf",
-          side: "north"
-        }));
-        const existing = [center, ...items];
-        const collides = candidates.some((cand) => existing.some((box) => boxesOverlap(cand, box, COL_GAP2 / 2, vGap)));
-        if (!collides) {
-          for (const item of candidates) {
-            items.push(item);
-            links.push({
+      if (peerCount <= BALANCED_PEER_CAP) {
+        const candItems = [];
+        const candLinks = [];
+        if (peerBranches) {
+          const baseY = -(rootSize.h / 2 + peerGap + nodeSize.h / 2);
+          placeNorthForest({
+            rootKey,
+            rootSize,
+            nodeSize,
+            moreSize,
+            vGap,
+            baseY,
+            levelGap: Math.max(36, vGap * 3),
+            occurrences: peerBranches,
+            outItems: candItems,
+            outLinks: candLinks
+          });
+        } else {
+          const width = rowWidth(legacyPeers.length, nodeSize.w, COL_GAP2);
+          const y = -(rootSize.h / 2 + peerGap + nodeSize.h / 2);
+          legacyPeers.forEach((peer, index) => {
+            const item = {
+              key: `peer:${peer.uid}`,
+              uid: peer.uid,
+              kind: "node",
+              zone: peerZone(peer),
+              branch: peerBranch(peer),
+              firstKey: null,
+              x: -width / 2 + index * (nodeSize.w + COL_GAP2) + nodeSize.w / 2,
+              y,
+              w: nodeSize.w,
+              h: nodeSize.h,
+              depth: 1,
+              status: "leaf",
+              side: "north"
+            };
+            candItems.push(item);
+            candLinks.push({
               fromKey: rootKey,
               toKey: item.key,
               from: { x: clamp(item.x, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
               to: { x: item.x, y: item.y + item.h / 2 },
               side: "north"
             });
-          }
+          });
+        }
+        const existing = [center, ...items];
+        const collides = candItems.some((cand) => existing.some((box) => boxesOverlap(cand, box, COL_GAP2 / 2, vGap)));
+        if (!collides) {
+          items.push(...candItems);
+          links.push(...candLinks);
         } else {
-          peersOmitted = peers.length;
+          peersOmitted = peerCount;
         }
       } else {
-        peersOmitted = peers.length;
+        peersOmitted = peerCount;
       }
     } else {
       const peerSide = direction === "right" ? "left" : "right";
-      const sign = peerSide === "left" ? -1 : 1;
-      const peerX = sign * (rootSize.w / 2 + hGap + nodeSize.w / 2);
-      const totalH = peers.length * nodeSize.h + (peers.length - 1) * vGap;
-      peers.forEach((peer, index) => {
-        const y = -totalH / 2 + nodeSize.h / 2 + index * (nodeSize.h + vGap);
+      if (peerBranches) {
+        placeSide({
+          rootKey,
+          rootSize,
+          nodeSize,
+          moreSize,
+          hGap,
+          vGap,
+          side: peerSide,
+          childOccurrences: peerBranches,
+          extraMore: 0,
+          items,
+          links,
+          defaultZone: "west"
+        });
+      } else {
+        const sign = peerSide === "left" ? -1 : 1;
+        const peerX = sign * (rootSize.w / 2 + hGap + nodeSize.w / 2);
+        const totalH = legacyPeers.length * nodeSize.h + (legacyPeers.length - 1) * vGap;
+        legacyPeers.forEach((peer, index) => {
+          const y = -totalH / 2 + nodeSize.h / 2 + index * (nodeSize.h + vGap);
+          const item = {
+            key: `peer:${peer.uid}`,
+            uid: peer.uid,
+            kind: "node",
+            zone: peerZone(peer),
+            branch: peerBranch(peer),
+            firstKey: null,
+            x: peerX,
+            y,
+            w: nodeSize.w,
+            h: nodeSize.h,
+            depth: 1,
+            status: "leaf",
+            side: peerSide
+          };
+          items.push(item);
+          links.push({
+            fromKey: rootKey,
+            toKey: item.key,
+            from: {
+              x: sign * (rootSize.w / 2),
+              y: clamp(item.y, -rootSize.h / 2 + 12, rootSize.h / 2 - 12)
+            },
+            to: {
+              x: item.x - sign * (item.w / 2),
+              y: item.y
+            },
+            side: peerSide
+          });
+        });
+      }
+    }
+  }
+  const parentBranches = Array.isArray(tree?.parentBranches) ? tree.parentBranches : null;
+  const legacyParents = Array.isArray(tree?.parents) ? tree.parents : [];
+  const parentCount = parentBranches ? parentBranches.length : legacyParents.length;
+  if (parentCount > 0) {
+    const parentGap = Math.max(40, vGap * 3.5);
+    if (parentBranches && hasExpandedDescendants(parentBranches)) {
+      const topSlots = parentBranches.map((occ) => ({ kind: "node", occ }));
+      const measures = topSlots.map((slot) => measureUpSlot(slot, nodeSize, moreSize, COL_GAP2));
+      const totalW = measures.reduce((sum, m) => sum + m.blockW, 0) + (measures.length - 1) * COL_GAP2;
+      const halfSpan = totalW / 2;
+      let bandMinY = -rootSize.h / 2;
+      for (const existing of items) {
+        if (Math.abs(existing.x) - existing.w / 2 <= halfSpan + COL_GAP2) {
+          bandMinY = Math.min(bandMinY, existing.y - existing.h / 2);
+        }
+      }
+      placeNorthForest({
+        rootKey,
+        rootSize,
+        nodeSize,
+        moreSize,
+        vGap,
+        baseY: bandMinY - parentGap - nodeSize.h / 2,
+        levelGap: Math.max(36, vGap * 3),
+        occurrences: parentBranches,
+        outItems: items,
+        outLinks: links
+      });
+    } else {
+      const list = parentBranches ?? legacyParents;
+      const usedCols = Math.min(PARENT_COLUMNS, list.length);
+      const maxHalfW = rowWidth(usedCols, nodeSize.w, COL_GAP2) / 2;
+      let bandMinY = -rootSize.h / 2;
+      for (const existing of items) {
+        if (Math.abs(existing.x) - existing.w / 2 <= maxHalfW + COL_GAP2) {
+          bandMinY = Math.min(bandMinY, existing.y - existing.h / 2);
+        }
+      }
+      const rowStep = nodeSize.h + Math.max(12, vGap);
+      const totalRows = Math.ceil(list.length / PARENT_COLUMNS);
+      list.forEach((entry, index) => {
+        const isOcc = Boolean(parentBranches);
+        const uid = entry.uid;
+        const row = Math.floor(index / PARENT_COLUMNS);
+        const col = index % PARENT_COLUMNS;
+        const inRow = row === totalRows - 1 ? list.length - row * PARENT_COLUMNS : PARENT_COLUMNS;
+        const width = rowWidth(inRow, nodeSize.w, COL_GAP2);
+        const x = -width / 2 + col * (nodeSize.w + COL_GAP2) + nodeSize.w / 2;
+        const y = bandMinY - parentGap - nodeSize.h / 2 - row * rowStep;
         const item = {
-          key: `peer:${peer.uid}`,
-          uid: peer.uid,
+          key: isOcc ? entry.key : `parent:${uid}`,
+          uid,
           kind: "node",
-          zone: peerZone(peer),
-          x: peerX,
+          zone: "north",
+          branch: "parents",
+          firstKey: isOcc ? entry.firstKey ?? null : null,
+          x,
           y,
           w: nodeSize.w,
           h: nodeSize.h,
           depth: 1,
-          status: "leaf",
-          side: peerSide
+          status: isOcc ? entry.status : "leaf",
+          side: "north"
         };
         items.push(item);
+        const toX = clamp(item.x * 0.72, item.x - item.w / 2 + 24, item.x + item.w / 2 - 24);
         links.push({
           fromKey: rootKey,
           toKey: item.key,
-          from: {
-            x: sign * (rootSize.w / 2),
-            y: clamp(item.y, -rootSize.h / 2 + 12, rootSize.h / 2 - 12)
-          },
-          to: {
-            x: item.x - sign * (item.w / 2),
-            y: item.y
-          },
-          side: peerSide
+          from: { x: clamp(toX, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
+          to: { x: toX, y: item.y + item.h / 2 },
+          side: "north"
         });
       });
     }
-  }
-  const parents = Array.isArray(tree?.parents) ? tree.parents : [];
-  if (parents.length > 0) {
-    const usedCols = Math.min(PARENT_COLUMNS, parents.length);
-    const maxHalfW = rowWidth(usedCols, nodeSize.w, COL_GAP2) / 2;
-    let bandMinY = -rootSize.h / 2;
-    for (const existing of items) {
-      if (Math.abs(existing.x) - existing.w / 2 <= maxHalfW + COL_GAP2) {
-        bandMinY = Math.min(bandMinY, existing.y - existing.h / 2);
-      }
-    }
-    const parentGap = Math.max(40, vGap * 3.5);
-    const rowStep = nodeSize.h + Math.max(12, vGap);
-    const totalRows = Math.ceil(parents.length / PARENT_COLUMNS);
-    parents.forEach((parent, index) => {
-      const row = Math.floor(index / PARENT_COLUMNS);
-      const col = index % PARENT_COLUMNS;
-      const inRow = row === totalRows - 1 ? parents.length - row * PARENT_COLUMNS : PARENT_COLUMNS;
-      const width = rowWidth(inRow, nodeSize.w, COL_GAP2);
-      const x = -width / 2 + col * (nodeSize.w + COL_GAP2) + nodeSize.w / 2;
-      const y = bandMinY - parentGap - nodeSize.h / 2 - row * rowStep;
-      const item = {
-        key: `parent:${parent.uid}`,
-        uid: parent.uid,
-        kind: "node",
-        zone: "north",
-        x,
-        y,
-        w: nodeSize.w,
-        h: nodeSize.h,
-        depth: 1,
-        status: "leaf",
-        side: "north"
-      };
-      items.push(item);
-      const toX = clamp(item.x * 0.72, item.x - item.w / 2 + 24, item.x + item.w / 2 - 24);
-      links.push({
-        fromKey: rootKey,
-        toKey: item.key,
-        from: { x: clamp(toX, -rootSize.w / 2 + 16, rootSize.w / 2 - 16), y: -rootSize.h / 2 },
-        to: { x: toX, y: item.y + item.h / 2 },
-        side: "north"
-      });
-    });
   }
   let minX = -center.w / 2;
   let maxX = center.w / 2;
@@ -11242,26 +11747,28 @@ function toggleFold(state, occurrence, generations = 2) {
   const depth = Number(occurrence.depth);
   if (!Number.isFinite(depth) || depth <= 0) return next;
   if (occurrence.status === "repeat" || occurrence.status === "leaf") return next;
+  const isChildBranch = !occurrence.branch || occurrence.branch === "children";
   const genLimit = positiveInt(generations, 2, 1);
   const key = occurrence.key;
-  const isOpen = occurrence.status === "open" ? true : occurrence.status === "folded" ? false : depth < genLimit ? !next.folded.has(key) : next.opened.has(key);
+  const defaultOpen = isChildBranch && depth < genLimit;
+  const isOpen = occurrence.status === "open" ? true : occurrence.status === "folded" ? false : defaultOpen ? !next.folded.has(key) : next.opened.has(key);
   if (isOpen) {
     next.opened.delete(key);
-    if (depth < genLimit) next.folded.add(key);
+    if (defaultOpen) next.folded.add(key);
     else next.folded.delete(key);
   } else {
     next.folded.delete(key);
-    if (depth >= genLimit) next.opened.add(key);
+    if (!defaultOpen) next.opened.add(key);
     else next.opened.delete(key);
   }
   return next;
 }
-function collectOccurrences(root) {
+function collectOccurrencesFromList(roots) {
   const out = [];
-  if (!root) return out;
-  const stack = [root];
+  const stack = [...Array.isArray(roots) ? roots : []].reverse();
   while (stack.length > 0) {
     const cur = stack.pop();
+    if (!cur) continue;
     out.push(cur);
     const kids = Array.isArray(cur.children) ? cur.children : [];
     for (let i = kids.length - 1; i >= 0; i -= 1) {
@@ -11270,9 +11777,25 @@ function collectOccurrences(root) {
   }
   return out;
 }
+function allOccurrences(tree) {
+  if (!tree) return [];
+  const roots = [
+    ...tree.root ? [tree.root] : [],
+    ...Array.isArray(tree.parentBranches) ? tree.parentBranches : [],
+    ...Array.isArray(tree.peerBranches) ? tree.peerBranches : []
+  ];
+  return collectOccurrencesFromList(roots);
+}
+function findOccurrence(tree, key) {
+  if (!tree || !key) return null;
+  for (const occ of allOccurrences(tree)) {
+    if (occ.key === key) return occ;
+  }
+  return null;
+}
 function expandGeneration(tree, state) {
   const next = cloneState(state);
-  const all = collectOccurrences(tree?.root);
+  const all = allOccurrences(tree);
   const folded = all.filter((occ) => occ.depth > 0 && occ.status === "folded");
   if (!folded.length) return next;
   const minDepth = Math.min(...folded.map((occ) => occ.depth));
@@ -11285,7 +11808,7 @@ function expandGeneration(tree, state) {
 }
 function collapseGeneration(tree, state) {
   const next = cloneState(state);
-  const all = collectOccurrences(tree?.root);
+  const all = allOccurrences(tree);
   const open = all.filter((occ) => occ.depth > 0 && occ.status === "open");
   if (!open.length) return next;
   const maxDepth = Math.max(...open.map((occ) => occ.depth));
@@ -11321,9 +11844,121 @@ function outlineItemFromParent(parent) {
 }
 function treeOutline(tree) {
   if (!tree?.root) return null;
+  const parents = Array.isArray(tree.parentBranches) && hasExpandedDescendants(tree.parentBranches) ? tree.parentBranches.map(outlineItemFromOccurrence) : Array.isArray(tree.parents) ? tree.parents.map(outlineItemFromParent) : [];
   return {
     root: outlineItemFromOccurrence(tree.root),
-    parents: Array.isArray(tree.parents) ? tree.parents.map(outlineItemFromParent) : []
+    parents
+  };
+}
+var ROLE_TO_SIDE2 = Object.freeze({
+  parent: "north",
+  child: "south",
+  friend: "west",
+  challenger: "east",
+  previous: "seq",
+  next: "seq"
+});
+function classifyRelationSide(rel, parsedSettings) {
+  if (typeof rel?.side === "string" && rel.side) return rel.side;
+  if (rel?.kind === "link") {
+    return parsedSettings.links === false ? null : "link";
+  }
+  const attr = typeof rel?.attribute === "string" ? rel.attribute.trim() : "";
+  if (!attr) return "south";
+  const lower = attr.toLowerCase();
+  if (parsedSettings.hidden.some((name) => name.toLowerCase() === lower)) return null;
+  if (parsedSettings.notRelations?.has?.(lower)) return null;
+  for (const role of ROLES2) {
+    const list = parsedSettings.lists?.[role] ?? [];
+    if (list.some((name) => name.toLowerCase() === lower)) {
+      return ROLE_TO_SIDE2[role] ?? "south";
+    }
+  }
+  return "south";
+}
+function pairKey(a, b) {
+  return a < b ? `${a}\0${b}` : `${b}\0${a}`;
+}
+function crossCurve(from, to) {
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+  const dist = Math.hypot(dx, dy) || 1;
+  const bow = Math.min(44, Math.max(14, dist * 0.14));
+  const nx = -dy / dist;
+  const ny = dx / dist;
+  const cx = Math.round(((from.x + to.x) / 2 + nx * bow) * 10) / 10;
+  const cy = Math.round(((from.y + to.y) / 2 + ny * bow) * 10) / 10;
+  return `M${from.x},${from.y} Q${cx},${cy} ${to.x},${to.y}`;
+}
+function mindMapCrossLinks({
+  placed,
+  rootUid = "",
+  relations = [],
+  settings = null,
+  cap = CROSS_LINK_CAP
+} = {}) {
+  const limit = positiveInt(cap, CROSS_LINK_CAP, 1);
+  if (!placed || !Array.isArray(relations) || !relations.length) {
+    return { edges: [], total: 0, cap: limit, truncated: false };
+  }
+  const parsedSettings = modelSettings(settings ?? {});
+  const boxByUid = /* @__PURE__ */ new Map();
+  const keyToUid = /* @__PURE__ */ new Map();
+  if (rootUid && placed.center) {
+    boxByUid.set(rootUid, placed.center);
+    keyToUid.set(rootUid, rootUid);
+  }
+  for (const item of placed.items ?? []) {
+    if (item.kind !== "node" || !item.uid) continue;
+    keyToUid.set(item.key, item.uid);
+    if (!boxByUid.has(item.uid)) boxByUid.set(item.uid, item);
+  }
+  const treePairs = /* @__PURE__ */ new Set();
+  for (const link of placed.links ?? []) {
+    const u = keyToUid.get(link.fromKey);
+    const v = keyToUid.get(link.toKey);
+    if (u && v && u !== v) treePairs.add(pairKey(u, v));
+  }
+  const byPair = /* @__PURE__ */ new Map();
+  const order = [];
+  for (const rel of relations) {
+    const source = rel?.source;
+    const target = rel?.target;
+    if (typeof source !== "string" || typeof target !== "string" || !source || !target || source === target) continue;
+    if (!boxByUid.has(source) || !boxByUid.has(target)) continue;
+    const pk = pairKey(source, target);
+    if (treePairs.has(pk)) continue;
+    const side = classifyRelationSide(rel, parsedSettings);
+    if (!side) continue;
+    const kind = rel.kind === "link" ? "link" : "typed";
+    const existing = byPair.get(pk);
+    if (existing) {
+      if (existing.kind === "link" && kind === "typed") {
+        existing.kind = kind;
+        existing.side = side;
+        existing.attribute = rel.attribute ?? null;
+      }
+      continue;
+    }
+    const fromBox = boxByUid.get(source);
+    const toBox = boxByUid.get(target);
+    const entry = {
+      source,
+      target,
+      kind,
+      side,
+      attribute: rel.attribute ?? null,
+      d: crossCurve(fromBox, toBox)
+    };
+    byPair.set(pk, entry);
+    order.push(entry);
+  }
+  const total = order.length;
+  return {
+    edges: order.slice(0, limit),
+    total,
+    cap: limit,
+    truncated: total > limit
   };
 }
 
@@ -11360,21 +11995,9 @@ function fillLabel(element, text, parts) {
 }
 
 // src/view/features/mindmap.js
-var EXPANDED_SOUTH = /* @__PURE__ */ new Set(["south"]);
+var EXPANDED_ALL = /* @__PURE__ */ new Set(["north", "south", "west", "east"]);
 function emptyState() {
   return { folded: /* @__PURE__ */ new Set(), opened: /* @__PURE__ */ new Set(), limits: /* @__PURE__ */ new Map() };
-}
-function findOccurrence(root, key) {
-  if (!root || !key) return null;
-  if (root.key === key) return root;
-  const stack = [...root.children ?? []];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur) continue;
-    if (cur.key === key) return cur;
-    for (const kid of cur.children ?? []) stack.push(kid);
-  }
-  return null;
 }
 function placeElement(element, box) {
   element.style.width = `${box.w}px`;
@@ -11382,6 +12005,9 @@ function placeElement(element, box) {
   element.style.transform = `translate(${box.x - box.w / 2}px, ${box.y - box.h / 2}px)`;
 }
 function chevronPath(status, side) {
+  if (side === "north") {
+    return status === "open" ? "M2.2 3.6 L5 6.6 L7.8 3.6" : "M2.2 6.4 L5 3.4 L7.8 6.4";
+  }
   if (status === "open") return "M2.2 3.6 L5 6.6 L7.8 3.6";
   return side === "left" ? "M6.3 2.2 L3.3 5 L6.3 7.8" : "M3.7 2.2 L6.7 5 L3.7 7.8";
 }
@@ -11418,26 +12044,73 @@ function createMindMap(ctx) {
       outline: () => null
     };
   }
-  const childCache = /* @__PURE__ */ new Map();
+  const neighborhoodCache = /* @__PURE__ */ new Map();
+  let relationCache = null;
   const stateByRoot = /* @__PURE__ */ new Map();
   const itemEls = /* @__PURE__ */ new Map();
   let layer = null;
+  let crossEdgesEl = null;
   let edgesEl = null;
   let emptyEl = null;
+  let crossNoteEl = null;
   let lastTree = null;
+  let lastPlaced = null;
   let lastDirection = null;
   let pendingFit = false;
   let lastNoticeKey = "";
+  let hoveredRepeatUid = null;
+  let focusedRepeatUid = null;
+  const bindEvent = (target, type, fn) => {
+    if (!target || typeof target.addEventListener !== "function") return;
+    if (ctx.lifecycle?.event) ctx.lifecycle.event(target, type, fn);
+    else target.addEventListener(type, fn);
+  };
+  function syncRepeatHighlight() {
+    if (!layer || !lastTree) return;
+    const dupes = lastTree.duplicateUids;
+    const active = hoveredRepeatUid && dupes?.has(hoveredRepeatUid) ? hoveredRepeatUid : focusedRepeatUid && dupes?.has(focusedRepeatUid) ? focusedRepeatUid : null;
+    for (const element of itemEls.values()) {
+      element.classList?.toggle?.("compass-mm-copy-hot", Boolean(active && element.dataset?.uid === active));
+    }
+  }
   if (ctx.dom?.world) {
     layer = ctx.el("div", "compass-mindmap");
     layer.hidden = true;
+    crossEdgesEl = ctx.svg("svg", "compass-edges compass-mm-cross-edges");
+    crossEdgesEl.setAttribute("width", "1");
+    crossEdgesEl.setAttribute("height", "1");
     edgesEl = ctx.svg("svg", "compass-edges compass-mm-edges");
     edgesEl.setAttribute("width", "1");
     edgesEl.setAttribute("height", "1");
     emptyEl = ctx.el("p", "compass-mm-empty", "Nothing branches from here yet.");
     emptyEl.hidden = true;
-    layer.append(edgesEl, emptyEl);
+    layer.append(crossEdgesEl, edgesEl, emptyEl);
     ctx.lifecycle.node(layer, ctx.dom.world);
+    if (ctx.dom?.stage) {
+      crossNoteEl = ctx.el("div", "compass-mm-cross-note");
+      crossNoteEl.hidden = true;
+      ctx.lifecycle.node(crossNoteEl, ctx.dom.stage);
+    }
+    bindEvent(layer, "pointerover", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      hoveredRepeatUid = nodeEl?.dataset?.uid || null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "pointerout", (event) => {
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      hoveredRepeatUid = next && layer.contains?.(next) ? next.dataset?.uid || null : null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "focusin", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      focusedRepeatUid = nodeEl?.dataset?.uid || null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "focusout", (event) => {
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      focusedRepeatUid = next && layer.contains?.(next) ? next.dataset?.uid || null : null;
+      syncRepeatHighlight();
+    });
   }
   function isActive() {
     const views = ctx.features?.get?.("views");
@@ -11457,46 +12130,62 @@ function createMindMap(ctx) {
     const dir = settings?.mindmapDirection;
     return dir === "left" || dir === "balanced" ? dir : "right";
   }
-  function childrenOf(uid, modelSettings2) {
-    if (childCache.has(uid)) return childCache.get(uid);
-    let kids = [];
+  function cachedNeighborhood(uid, modelSettings2) {
+    if (neighborhoodCache.has(uid)) return neighborhoodCache.get(uid);
+    const entry = { north: [], south: [], west: [], east: [], all: [] };
     try {
       const snap = ctx.host.snapshot(uid, modelSettings2);
       if (snap && !snap.missing) {
         const sub = buildNeighborhood(snap, modelSettings2, {
-          expanded: EXPANDED_SOUTH,
+          expanded: EXPANDED_ALL,
           regionLabel: plexusRegionLabels(plexusApi())
         });
-        kids = sub.nodes.filter((node) => node.zone === "south");
+        entry.all = sub.nodes;
+        for (const node of sub.nodes) {
+          if (node.zone === "north") entry.north.push(node);
+          else if (node.zone === "south") entry.south.push(node);
+          else if (node.zone === "west") entry.west.push(node);
+          else if (node.zone === "east") entry.east.push(node);
+        }
       }
     } catch (error) {
       console.error("[compass] mindmap", error);
     }
-    childCache.set(uid, kids);
-    return kids;
+    neighborhoodCache.set(uid, entry);
+    return entry;
+  }
+  function neighborsOf(uid, zone, modelSettings2) {
+    return cachedNeighborhood(uid, modelSettings2)[zone] ?? [];
   }
   function clearLayer() {
     for (const element of itemEls.values()) element.remove();
     itemEls.clear();
+    if (crossEdgesEl) crossEdgesEl.replaceChildren();
     if (edgesEl) edgesEl.replaceChildren();
     if (emptyEl) emptyEl.hidden = true;
+    if (crossNoteEl) crossNoteEl.hidden = true;
     if (layer) layer.hidden = true;
     lastTree = null;
+    lastPlaced = null;
     lastDirection = null;
     pendingFit = false;
     lastNoticeKey = "";
+    hoveredRepeatUid = null;
+    focusedRepeatUid = null;
   }
   function onSettings() {
-    childCache.clear();
+    neighborhoodCache.clear();
+    relationCache = null;
   }
   function clearView() {
     clearLayer();
   }
   function onClose() {
-    childCache.clear();
+    neighborhoodCache.clear();
+    relationCache = null;
     clearLayer();
   }
-  function renderRootNode(center, box, factMap) {
+  function renderRootNode(center, box, factMap, isDuplicate) {
     const key = center.uid;
     let element = itemEls.get(key);
     if (!element) {
@@ -11506,7 +12195,7 @@ function createMindMap(ctx) {
       layer.append(element);
       itemEls.set(key, element);
     }
-    element.className = "compass-node compass-node-center";
+    element.className = isDuplicate ? "compass-node compass-node-center compass-mm-has-repeat" : "compass-node compass-node-center";
     element.dataset.uid = center.uid;
     element.dataset.key = key;
     element.dataset.zone = "center";
@@ -11518,7 +12207,7 @@ function createMindMap(ctx) {
     const info = typeof ctx.typeInfo === "function" ? ctx.typeInfo(center, factMap) : { icon: "document", hue: null, type: "" };
     const typeLabel = typeof ctx.centerTypeName === "function" ? ctx.centerTypeName(center, info) : info.type || (center.kind === "block" ? "Block" : "Page");
     const hasPeek = Boolean(ctx.features?.get?.("peek"));
-    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
+    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${isDuplicate ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const head = ctx.el("div", "compass-center-head");
@@ -11528,6 +12217,7 @@ function createMindMap(ctx) {
       chip.append(ctx.el("span", "compass-type-name", typeLabel));
       const title = fillLabel(ctx.el("span", "compass-node-title"), center.title, center.parts);
       head.append(chip, title);
+      const children = [head];
       if (typeof ctx.iconButton === "function") {
         const actions = ctx.el("div", "compass-center-actions");
         const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
@@ -11545,14 +12235,16 @@ function createMindMap(ctx) {
           void ctx.toggleOutline?.();
         });
         actions.append(peekBtn, outlineBtn);
-        element.replaceChildren(head, actions);
-      } else {
-        element.replaceChildren(head);
+        children.push(actions);
       }
+      if (isDuplicate) {
+        children.push(ctx.el("span", "compass-mm-repeat-caption", "Repeated"));
+      }
+      element.replaceChildren(...children);
     }
     placeElement(element, box);
   }
-  function renderItemNode(item, node, occ, isFaded, factMap) {
+  function renderItemNode(item, node, occ, isFaded, factMap, isDuplicate, firstKey) {
     let element = itemEls.get(item.key);
     if (!element) {
       element = ctx.el("div");
@@ -11564,6 +12256,7 @@ function createMindMap(ctx) {
     const isRepeat = item.status === "repeat";
     const classes = ["compass-node"];
     if (isRepeat) classes.push("compass-mm-repeat");
+    if (isDuplicate) classes.push("compass-mm-has-repeat");
     if (isFaded) classes.push("compass-fade");
     element.className = classes.join(" ");
     const showLabels = ctx.state?.settings?.labels !== false;
@@ -11591,13 +12284,16 @@ function createMindMap(ctx) {
       element.setAttribute("aria-label", `${fullTitle}${why}`);
     }
     const isTreeBranch = Boolean(occ) && (item.status === "open" || item.status === "folded");
-    const cachedKids = childCache.get(item.uid);
+    const cachedDir = neighborhoodCache.get(item.uid);
+    const cacheZone = occ?.branch === "parents" ? "north" : occ?.branch === "friends" ? "west" : occ?.branch === "challengers" ? "east" : "south";
+    const cachedKids = cachedDir?.[cacheZone];
     const knownCount = occ?.childCount != null ? occ.childCount : Array.isArray(cachedKids) ? cachedKids.length : null;
-    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : node?.parts ?? null)}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
+    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : node?.parts ?? null)}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}|${isDuplicate ? 1 : 0}|${firstKey ?? ""}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const iconEl = typeof ctx.iconSpan === "function" ? ctx.iconSpan(info.icon, "compass-node-icon") : null;
       const titleSpan = fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node?.parts);
+      let kids;
       if (isTreeBranch) {
         const expanded = item.status === "open";
         const label = expanded ? `Fold ${fullTitle}` : `Expand ${fullTitle}`;
@@ -11605,16 +12301,25 @@ function createMindMap(ctx) {
         chev.tabIndex = -1;
         chev.dataset.key = item.key;
         chev.setAttribute("aria-expanded", expanded ? "true" : "false");
-        if (item.side === "left") element.replaceChildren(...iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan]);
-        else element.replaceChildren(...iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev]);
+        if (item.side === "left") kids = iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan];
+        else kids = iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev];
       } else if (isRepeat) {
         const mark = ctx.el("span", "compass-mm-repeat-mark", "↺");
         mark.setAttribute("aria-hidden", "true");
-        if (item.side === "left") element.replaceChildren(...iconEl ? [mark, iconEl, titleSpan] : [mark, titleSpan]);
-        else element.replaceChildren(...iconEl ? [iconEl, titleSpan, mark] : [titleSpan, mark]);
+        const jumpBtn = ctx.button("compass-mm-jump", "", `Jump to first appearance of ${fullTitle}`);
+        jumpBtn.tabIndex = -1;
+        jumpBtn.dataset.targetKey = firstKey || "";
+        if (typeof ctx.iconSpan === "function") jumpBtn.append(ctx.iconSpan("locate"));
+        else jumpBtn.textContent = "↗";
+        if (item.side === "left") kids = iconEl ? [jumpBtn, mark, iconEl, titleSpan] : [jumpBtn, mark, titleSpan];
+        else kids = iconEl ? [iconEl, titleSpan, mark, jumpBtn] : [titleSpan, mark, jumpBtn];
       } else {
-        element.replaceChildren(...iconEl ? [iconEl, titleSpan] : [titleSpan]);
+        kids = iconEl ? [iconEl, titleSpan] : [titleSpan];
       }
+      if (isDuplicate) {
+        kids.push(ctx.el("span", "compass-mm-repeat-caption", "Repeated"));
+      }
+      element.replaceChildren(...kids);
     }
     placeElement(element, item);
   }
@@ -11642,6 +12347,43 @@ function createMindMap(ctx) {
     }
     return set;
   }
+  function collectCrossRelations(hood, visibleUids) {
+    const out = [];
+    if (typeof ctx.host?.visibleRelations === "function") {
+      try {
+        const key = [...new Set(visibleUids)].sort().join("");
+        if (!relationCache || relationCache.key !== key) {
+          relationCache = { key, rels: ctx.host.visibleRelations(visibleUids) ?? [] };
+        }
+        out.push(...relationCache.rels);
+      } catch (error) {
+        console.error("[compass] mindmap cross relations", error);
+      }
+    }
+    const visibleSet = new Set(visibleUids);
+    const addFromNodes = (ownerUid, nodes) => {
+      for (const node of nodes ?? []) {
+        if (!node?.uid || node.uid === ownerUid || !visibleSet.has(node.uid)) continue;
+        if (node.style === "typed") {
+          const typedEv = node.evidence?.find?.((ev) => ev?.kind === "typed");
+          out.push({
+            source: ownerUid,
+            target: node.uid,
+            kind: "typed",
+            attribute: typedEv?.attribute ?? null,
+            side: edgeSideFor(node)
+          });
+        } else if (node.style === "link") {
+          out.push({ source: ownerUid, target: node.uid, kind: "link", attribute: null });
+        }
+      }
+    };
+    if (hood?.center?.uid) addFromNodes(hood.center.uid, hood.nodes);
+    for (const [uid, entry] of neighborhoodCache) {
+      if (visibleSet.has(uid)) addFromNodes(uid, entry.all);
+    }
+    return out;
+  }
   function renderView({ hood, settings, navigate }) {
     if (!isActive() || !hood?.center || !layer) return null;
     layer.hidden = false;
@@ -11652,41 +12394,54 @@ function createMindMap(ctx) {
       pendingFit = true;
     }
     lastDirection = direction;
-    let children = hood.nodes.filter((node) => node.zone === "south");
-    if (hood.overflow?.south && ctx.state?.snapshot) {
+    let rootNodes = hood.nodes;
+    const hasAnyOverflow = Boolean(
+      hood.overflow?.south || hood.overflow?.north || hood.overflow?.west || hood.overflow?.east
+    );
+    if (hasAnyOverflow && ctx.state?.snapshot) {
       let fullHood = buildNeighborhood(ctx.state.snapshot, settings?.model, {
-        expanded: EXPANDED_SOUTH,
+        expanded: EXPANDED_ALL,
         regionLabel: plexusRegionLabels(plexusApi())
       });
       if (ctx.features?.pipe) fullHood = ctx.features.pipe("transformHood", fullHood);
-      children = fullHood.nodes.filter((node) => node.zone === "south");
+      rootNodes = fullHood.nodes;
     }
-    const parents = hood.nodes.filter((node) => node.zone === "north");
-    const peers = hood.nodes.filter((node) => node.zone === "west" || node.zone === "east");
+    const children = rootNodes.filter((node) => node.zone === "south");
+    const parents = rootNodes.filter((node) => node.zone === "north");
+    const peers = rootNodes.filter((node) => node.zone === "west" || node.zone === "east");
     const built = buildTree({
       root: hood.center,
       children,
       parents,
       peers,
-      childrenOf: (uid) => childrenOf(uid, settings?.model),
+      childrenOf: (uid) => neighborsOf(uid, "south", settings?.model),
+      parentsOf: (uid) => neighborsOf(uid, "north", settings?.model),
+      friendsOf: (uid) => neighborsOf(uid, "west", settings?.model),
+      challengersOf: (uid) => neighborsOf(uid, "east", settings?.model),
       state: stateFor(rootUid),
       generations
     });
     lastTree = built;
     const headH = headerHeight(hood.center.title, false);
-    const placed = layoutTree(built, { direction, root: { w: 240, h: headH } });
+    const hasRepeats = (built.duplicateUids?.size ?? 0) > 0;
+    const placed = layoutTree(built, {
+      direction,
+      root: { w: 240, h: headH },
+      vGap: hasRepeats ? 18 : 10
+    });
+    lastPlaced = placed;
     const occByKey = /* @__PURE__ */ new Map();
-    const walkOcc = (occ) => {
-      occByKey.set(occ.key, occ);
-      for (const child of occ.children) walkOcc(child);
-    };
-    walkOcc(built.root);
     const nodeByKey = /* @__PURE__ */ new Map();
-    for (const [key, occ] of occByKey) {
-      if (occ.depth > 0) nodeByKey.set(key, occ.node);
+    for (const occ of allOccurrences(built)) {
+      occByKey.set(occ.key, occ);
+      if (occ.depth > 0 && occ.node) nodeByKey.set(occ.key, occ.node);
     }
-    for (const parent of built.parents) nodeByKey.set(`parent:${parent.uid}`, parent);
-    for (const peer of built.peers) nodeByKey.set(`peer:${peer.uid}`, peer);
+    for (const parent of built.parents) {
+      if (!nodeByKey.has(`parent:${parent.uid}`)) nodeByKey.set(`parent:${parent.uid}`, parent);
+    }
+    for (const peer of built.peers) {
+      if (!nodeByKey.has(`peer:${peer.uid}`)) nodeByKey.set(`peer:${peer.uid}`, peer);
+    }
     const drawnNodes = [];
     const seenNodeUids = /* @__PURE__ */ new Set();
     for (const item of placed.items) {
@@ -11705,14 +12460,44 @@ function createMindMap(ctx) {
       itemEls.delete(key);
     }
     const factMap = typeof ctx.facts === "function" ? ctx.facts(drawnNodes) : null;
-    renderRootNode(hood.center, placed.center, factMap);
+    const dupes = built.duplicateUids ?? /* @__PURE__ */ new Set();
+    renderRootNode(hood.center, placed.center, factMap, dupes.has(rootUid));
     for (const item of placed.items) {
       if (item.kind === "more") {
         renderMoreItem(item);
       } else {
         const node = nodeByKey.get(item.key);
         const occ = occByKey.get(item.key) ?? null;
-        renderItemNode(item, node, occ, hidden.has(item.uid), factMap);
+        const firstKey = item.firstKey ?? built.firstKeyByUid?.get?.(item.uid) ?? "";
+        renderItemNode(item, node, occ, hidden.has(item.uid), factMap, dupes.has(item.uid), firstKey);
+      }
+    }
+    crossEdgesEl.replaceChildren();
+    if (crossNoteEl) crossNoteEl.hidden = true;
+    if (settings?.crossLinks === true) {
+      const visibleUids = [rootUid, ...drawnNodes.map((n) => n.uid)];
+      const rawRels = collectCrossRelations(hood, visibleUids);
+      const cross = mindMapCrossLinks({
+        placed,
+        rootUid,
+        relations: rawRels,
+        settings: settings?.model,
+        cap: CROSS_LINK_CAP
+      });
+      for (const edge of cross.edges) {
+        const group = ctx.svg("g", "compass-edge compass-cross compass-mm-cross");
+        group.dataset.source = edge.source;
+        group.dataset.target = edge.target;
+        group.dataset.side = edge.side;
+        group.dataset.style = edge.kind;
+        const path = ctx.svg("path", "compass-edge-line");
+        path.setAttribute("d", edge.d);
+        group.append(path);
+        crossEdgesEl.append(group);
+      }
+      if (cross.truncated && crossNoteEl) {
+        crossNoteEl.textContent = `${cross.cap} of ${cross.total} cross-links shown`;
+        crossNoteEl.hidden = false;
       }
     }
     edgesEl.replaceChildren();
@@ -11729,15 +12514,16 @@ function createMindMap(ctx) {
       if (sourceUid) group.dataset.source = sourceUid;
       if (targetNode?.style) group.dataset.style = targetNode.style;
       else if (targetItem?.kind === "more") group.dataset.style = "more";
-      if (link.side === "north") group.dataset.side = "north";
-      else if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      else if (link.side === "north") group.dataset.side = "north";
       else group.dataset.side = "south";
       const path = ctx.svg("path", "compass-edge-line");
       path.setAttribute("d", shape.d);
       group.append(path);
       edgesEl.append(group);
     }
-    const isEmptyRoot = built.root.children.length === 0 && built.parents.length === 0;
+    syncRepeatHighlight();
+    const isEmptyRoot = built.root.children.length === 0 && (built.parentBranches?.length ?? built.parents.length) === 0 && (built.peerBranches?.length ?? built.peers.length) === 0;
     emptyEl.hidden = !isEmptyRoot;
     const bounds = { ...placed.bounds };
     if (isEmptyRoot) {
@@ -11794,13 +12580,33 @@ function createMindMap(ctx) {
       ctx.fit(true);
     }
   }
+  function jumpToFirst(targetKey) {
+    if (!targetKey || !lastPlaced || !lastTree) return;
+    const box = targetKey === lastTree.root.key ? lastPlaced.center : lastPlaced.items.find((item) => item.key === targetKey);
+    if (!box) return;
+    const zoom = ctx.state?.zoom || 1;
+    ctx.setCamera?.({ panX: -box.x * zoom, panY: -box.y * zoom }, true);
+    const targetEl = itemEls.get(targetKey);
+    if (targetEl) {
+      targetEl.focus?.({ preventScroll: true });
+      focusedRepeatUid = targetEl.dataset?.uid || null;
+      syncRepeatHighlight();
+    }
+  }
   function onStageClick(event) {
     if (!isActive() || !lastTree) return false;
     const target = event?.target;
+    const jumpBtn = target?.closest?.(".compass-mm-jump");
+    if (jumpBtn) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      jumpToFirst(jumpBtn.dataset?.targetKey);
+      return true;
+    }
     const chevron = target?.closest?.(".compass-mm-chevron");
     if (chevron) {
       event.preventDefault?.();
-      const occ = findOccurrence(lastTree.root, chevron.dataset?.key);
+      const occ = findOccurrence(lastTree, chevron.dataset?.key);
       if (occ) {
         const rootUid = lastTree.root.uid;
         stateByRoot.set(rootUid, toggleFold(stateFor(rootUid), occ, currentGenerations()));
@@ -11830,7 +12636,7 @@ function createMindMap(ctx) {
   }
   function onStageDoubleClick(event) {
     if (!isActive()) return false;
-    if (event?.target?.closest?.(".compass-mm-chevron, .compass-mm-more")) {
+    if (event?.target?.closest?.(".compass-mm-chevron, .compass-mm-more, .compass-mm-jump")) {
       event.preventDefault?.();
       return true;
     }
@@ -11845,7 +12651,7 @@ function createMindMap(ctx) {
     const nodeEl = activeEl?.closest?.(".compass-node") ?? event.target?.closest?.(".compass-node");
     const key = nodeEl?.dataset?.key;
     if (!key) return false;
-    const occ = findOccurrence(lastTree.root, key);
+    const occ = findOccurrence(lastTree, key);
     if (!occ) return false;
     if (occ.depth > 0 && (occ.status === "open" || occ.status === "folded")) {
       const rootUid = lastTree.root.uid;
@@ -11916,18 +12722,52 @@ function createMindMap(ctx) {
 
 // src/model/facets.js
 var FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
-var VALID_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "role", "kind", "rule"]);
+var ROLE_SIDE_TOKENS = Object.freeze({
+  parent: "var(--compass-side-north)",
+  child: "var(--compass-side-south)",
+  friend: "var(--compass-side-west)",
+  challenger: "var(--compass-side-east)",
+  previous: "var(--compass-side-seq)",
+  next: "var(--compass-side-seq)",
+  sibling: "var(--compass-hue-grey)"
+});
+var PRESET_SOURCES = Object.freeze(["attribute", "type", "role", "kind", "rule"]);
+var PRESET_LAYOUTS = Object.freeze(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
+var PRESET_ROLES = Object.freeze(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
+var PRESET_KINDS = Object.freeze(["page", "block", "drawing", "region", "board", "card", "empty"]);
+var VALID_SOURCES = new Set(PRESET_SOURCES);
 var AUTO_SOURCES = /* @__PURE__ */ new Set(["attribute", "type", "kind"]);
-var VALID_LAYOUTS = /* @__PURE__ */ new Set(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
-var VALID_ROLES = /* @__PURE__ */ new Set(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
-var VALID_KINDS = /* @__PURE__ */ new Set(["page", "block", "drawing", "region", "board", "card", "empty"]);
+var VALID_LAYOUTS = new Set(PRESET_LAYOUTS);
+var VALID_ROLES = new Set(PRESET_ROLES);
+var VALID_KINDS = new Set(PRESET_KINDS);
 var RULE_SINGLE_FIELDS = /* @__PURE__ */ new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
 var RULE_OPS = /* @__PURE__ */ new Set(["exists", "missing", "is", "is-not", "contains", "not-contains"]);
 var VALUE_OPS = /* @__PURE__ */ new Set(["is", "is-not", "contains", "not-contains"]);
 var RESERVED_CATEGORY_IDS = /* @__PURE__ */ new Set(["unassigned", "conflicting"]);
 var ID_PATTERN = /^[a-z0-9-]+$/;
 var LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
+var MIN_REGION_W = 140;
+var MAX_REGION_W = 1200;
+var MIN_REGION_H = 84;
+var MAX_REGION_H = 1200;
 var STATUS_NEUTRAL_COLOR = "grey";
+function facetColorCss(category, preset = null) {
+  const isBuiltinRole = preset?.source === "role" && (preset?.builtin === true || preset?.id === "roles");
+  if (isBuiltinRole && category) {
+    const vals = Array.isArray(category.values) ? category.values : [];
+    const id = String(category.id ?? "").toLowerCase();
+    if (vals.includes("parent") || id === "parents") return ROLE_SIDE_TOKENS.parent;
+    if (vals.includes("child") || id === "children") return ROLE_SIDE_TOKENS.child;
+    if (vals.includes("friend") || id === "friends") return ROLE_SIDE_TOKENS.friend;
+    if (vals.includes("challenger") || id === "challengers") return ROLE_SIDE_TOKENS.challenger;
+    if (vals.length > 0 && vals.every((v) => v === "previous" || v === "next")) return ROLE_SIDE_TOKENS.previous;
+    if (vals.includes("sibling") || id === "siblings") return ROLE_SIDE_TOKENS.sibling;
+  }
+  const color = typeof category?.color === "string" ? category.color.trim() : "";
+  if (isHue(color)) return `var(--compass-hue-${color.toLowerCase()})`;
+  if (color) return color;
+  return "var(--compass-accent)";
+}
 var BUILTIN_PRESETS = Object.freeze([
   Object.freeze({
     id: "roles",
@@ -11977,6 +12817,28 @@ function slugify(text, fallback) {
   const slug = String(text ?? "").trim().toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
   return slug || fallback;
 }
+function cloneSizes(sizes) {
+  if (!isPlainObject(sizes)) return null;
+  const out = {};
+  let count2 = 0;
+  for (const [key, entry] of Object.entries(sizes)) {
+    if (!key || !isPlainObject(entry)) continue;
+    const item = {};
+    if (Number.isFinite(entry.w)) item.w = Math.round(entry.w);
+    if (Number.isFinite(entry.h)) item.h = Math.round(entry.h);
+    if (item.w !== void 0 || item.h !== void 0) {
+      out[key] = item;
+      count2 += 1;
+    }
+  }
+  return count2 > 0 ? out : null;
+}
+function cloneFlow(flow) {
+  if (!isPlainObject(flow) || flow.ordered !== true) return null;
+  const captions = Array.isArray(flow.captions) ? flow.captions.map((c) => typeof c === "string" ? c.trim() : "") : [];
+  while (captions.length > 0 && captions[captions.length - 1] === "") captions.pop();
+  return captions.length > 0 ? { ordered: true, captions } : { ordered: true };
+}
 function clonePreset(preset, builtin) {
   const categories = Array.isArray(preset.categories) ? preset.categories.map((cat) => ({
     id: cat.id,
@@ -11989,6 +12851,8 @@ function clonePreset(preset, builtin) {
       }
     } : { values: [...cat.values ?? []] }
   })) : preset.categories;
+  const sizes = cloneSizes(preset.sizes);
+  const flow = cloneFlow(preset.flow);
   const out = {
     id: preset.id,
     name: preset.name,
@@ -11999,7 +12863,9 @@ function clonePreset(preset, builtin) {
     layout: preset.layout,
     edges: preset.edges,
     focusInCategory: preset.focusInCategory,
-    hideEmptyStatus: preset.hideEmptyStatus
+    hideEmptyStatus: preset.hideEmptyStatus,
+    ...sizes ? { sizes } : {},
+    ...flow ? { flow } : {}
   };
   if (typeof builtin === "boolean") out.builtin = builtin;
   return out;
@@ -12196,6 +13062,59 @@ function validatePreset(raw) {
     const normalized = rawCategories.map((cat, idx) => validateCategory(cat, idx, source, seenIds, errors));
     if (!errors.length) categories = normalized;
   }
+  let sizes = null;
+  if (raw.sizes !== void 0 && raw.sizes !== null) {
+    if (!isPlainObject(raw.sizes)) {
+      errors.push("sizes must be an object mapping category ids to width and height.");
+    } else {
+      const normalizedSizes = {};
+      let sizeCount = 0;
+      for (const [key, entry] of Object.entries(raw.sizes)) {
+        const cleanKey = String(key ?? "").trim();
+        if (!cleanKey) continue;
+        if (!isPlainObject(entry)) {
+          errors.push(`Size for "${cleanKey}" must be an object with w and/or h.`);
+          continue;
+        }
+        const nextEntry = {};
+        if (entry.w !== void 0 && entry.w !== null) {
+          const w = Number(entry.w);
+          if (!Number.isFinite(w) || w <= 0) {
+            errors.push(`Size width for "${cleanKey}" must be a positive number.`);
+          } else {
+            nextEntry.w = Math.round(clampNum(w, MIN_REGION_W, MAX_REGION_W));
+          }
+        }
+        if (entry.h !== void 0 && entry.h !== null) {
+          const h = Number(entry.h);
+          if (!Number.isFinite(h) || h <= 0) {
+            errors.push(`Size height for "${cleanKey}" must be a positive number.`);
+          } else {
+            nextEntry.h = Math.round(clampNum(h, MIN_REGION_H, MAX_REGION_H));
+          }
+        }
+        if (nextEntry.w !== void 0 || nextEntry.h !== void 0) {
+          normalizedSizes[cleanKey] = nextEntry;
+          sizeCount += 1;
+        }
+      }
+      if (sizeCount > 0) sizes = normalizedSizes;
+    }
+  }
+  let flow = null;
+  if (raw.flow !== void 0 && raw.flow !== null) {
+    if (!isPlainObject(raw.flow)) {
+      errors.push("flow must be an object with ordered and optional captions.");
+    } else if (typeof raw.flow.ordered !== "boolean") {
+      errors.push("flow.ordered must be true or false.");
+    } else if (raw.flow.captions !== void 0 && !Array.isArray(raw.flow.captions)) {
+      errors.push("flow.captions must be an array of strings.");
+    } else if (raw.flow.ordered) {
+      const captions = Array.isArray(raw.flow.captions) ? raw.flow.captions.map((item) => typeof item === "string" ? item.trim() : String(item ?? "").trim()) : [];
+      while (captions.length > 0 && captions[captions.length - 1] === "") captions.pop();
+      flow = captions.length > 0 ? { ordered: true, captions } : { ordered: true };
+    }
+  }
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -12209,7 +13128,9 @@ function validatePreset(raw) {
     layout: layout2,
     edges,
     focusInCategory,
-    hideEmptyStatus
+    hideEmptyStatus,
+    ...sizes ? { sizes } : {},
+    ...flow ? { flow } : {}
   };
   return { ok: true, preset };
 }
@@ -12368,6 +13289,7 @@ function classify(preset, facts = []) {
     id: cat.id,
     label: cat.label,
     color: cat.color,
+    ...Array.isArray(cat.values) ? { values: [...cat.values] } : {},
     uids: []
   }));
   const unassigned = [];
@@ -12430,31 +13352,100 @@ function columnsForCount(count2) {
   if (count2 <= 10) return 2;
   return 3;
 }
-function prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, focusCategory }) {
+function prepareBoxSpec(spec, {
+  card,
+  center,
+  gap,
+  maxRows,
+  expandedRegions,
+  focusCategory,
+  sizes = null,
+  scrollOverflow = false,
+  filteredRegions = null
+}) {
   const uids = Array.isArray(spec.uids) ? spec.uids : [];
   const count2 = uids.length;
-  const cols = columnsForCount(count2);
   const colGap = Math.max(8, gap);
   const rowGap = Math.max(8, Math.round(gap * 0.75));
+  const isFocused = focusCategory === spec.id;
+  const focusW = isFocused ? Math.max(card.w, center.w) : 0;
+  const focusH = isFocused ? Math.max(card.h * 2, center.h) : 0;
+  const custom = sizes && isPlainObject(sizes[spec.id]) ? sizes[spec.id] : null;
+  const customW = custom && Number.isFinite(custom.w) ? Math.round(clampNum(custom.w, MIN_REGION_W, MAX_REGION_W)) : null;
+  const customH = custom && Number.isFinite(custom.h) ? Math.round(clampNum(custom.h, MIN_REGION_H, MAX_REGION_H)) : null;
+  let cols = columnsForCount(count2);
+  if (customW != null) {
+    const availInnerW = Math.max(card.w, customW - REGION_PAD_X * 2);
+    cols = Math.max(1, Math.floor((availInnerW + colGap) / (card.w + colGap)));
+  }
   const isExpanded = expandedRegions instanceof Set && expandedRegions.has(spec.id);
-  const rowCap = isExpanded || !Number.isFinite(maxRows) ? Infinity : Math.max(1, Math.trunc(maxRows));
-  const slotCap = Number.isFinite(rowCap) ? cols * rowCap : count2;
+  const baseRowCap = isExpanded || !Number.isFinite(maxRows) ? Infinity : Math.max(1, Math.trunc(maxRows));
+  if (scrollOverflow) {
+    const minW = (isFocused ? Math.max(card.w, focusW) : card.w) + REGION_PAD_X * 2;
+    let visibleRowCap = baseRowCap;
+    if (customH != null) {
+      const availGridH = customH - REGION_HEADER_H - REGION_PAD_BOTTOM - (isFocused ? focusH + rowGap : 0);
+      visibleRowCap = Math.max(1, Math.floor((availGridH + rowGap) / (card.h + rowGap)));
+    }
+    const fitCap = Number.isFinite(visibleRowCap) ? cols * visibleRowCap : count2;
+    const isFiltered = filteredRegions instanceof Set && filteredRegions.has(spec.id);
+    const totalCount = Number.isFinite(spec.totalCount) ? spec.totalCount : count2;
+    const overflows = count2 > fitCap;
+    const scrollable = overflows || isFiltered || customH != null && totalCount > fitCap;
+    const naturalGridRows = count2 > 0 ? Math.ceil(count2 / cols) : 0;
+    const visibleGridRows = scrollable ? Math.max(1, Math.min(Number.isFinite(visibleRowCap) ? visibleRowCap : naturalGridRows || 1, Math.max(1, naturalGridRows))) : naturalGridRows;
+    const shownCount2 = scrollable ? 0 : count2;
+    const gridW2 = count2 > 0 ? cols * card.w + (cols - 1) * colGap : card.w;
+    const gridH2 = visibleGridRows > 0 ? visibleGridRows * card.h + (visibleGridRows - 1) * rowGap : isFocused ? 0 : EMPTY_INNER_H;
+    const naturalInnerW = isFocused ? Math.max(gridW2, focusW) : gridW2;
+    const naturalInnerH = isFocused ? focusH + (visibleGridRows > 0 ? rowGap + gridH2 : 0) : gridH2;
+    const finalW2 = customW != null ? Math.max(minW, customW) : naturalInnerW + REGION_PAD_X * 2;
+    const naturalH = REGION_HEADER_H + naturalInnerH + REGION_PAD_BOTTOM;
+    const minH = REGION_HEADER_H + (isFocused ? focusH + rowGap : 0) + card.h + REGION_PAD_BOTTOM;
+    const finalH2 = customH != null ? Math.max(minH, customH) : naturalH;
+    const fitCount = Math.min(count2, fitCap);
+    return {
+      ...spec,
+      uids,
+      count: count2,
+      totalCount,
+      hidden: Math.max(0, count2 - fitCount),
+      hasMore: false,
+      shownCount: shownCount2,
+      totalSlots: shownCount2,
+      cols,
+      gridRows: visibleGridRows,
+      colGap,
+      rowGap,
+      gridW: Math.max(gridW2, finalW2 - REGION_PAD_X * 2),
+      gridH: gridH2,
+      isFocused,
+      focusW,
+      focusH,
+      scrollable,
+      fitCount,
+      customSize: custom != null,
+      w: finalW2,
+      h: finalH2
+    };
+  }
+  const slotCap = Number.isFinite(baseRowCap) ? cols * baseRowCap : count2;
   const hasMore = count2 > slotCap;
   const shownCount = hasMore ? Math.max(0, slotCap - 1) : count2;
   const hidden = count2 - shownCount;
   const totalSlots = shownCount + (hasMore ? 1 : 0);
   const gridRows = totalSlots > 0 ? Math.ceil(totalSlots / cols) : 0;
   const gridW = totalSlots > 0 ? cols * card.w + (cols - 1) * colGap : card.w;
-  const gridH = gridRows > 0 ? gridRows * card.h + (gridRows - 1) * rowGap : focusCategory === spec.id ? 0 : EMPTY_INNER_H;
-  const isFocused = focusCategory === spec.id;
-  const focusW = isFocused ? Math.max(card.w, center.w) : 0;
-  const focusH = isFocused ? Math.max(card.h * 2, center.h) : 0;
+  const gridH = gridRows > 0 ? gridRows * card.h + (gridRows - 1) * rowGap : isFocused ? 0 : EMPTY_INNER_H;
   const innerW = isFocused ? Math.max(gridW, focusW) : gridW;
   const innerH = isFocused ? focusH + (gridRows > 0 ? rowGap + gridH : 0) : gridH;
+  const finalW = customW != null ? Math.max(innerW + REGION_PAD_X * 2, customW) : innerW + REGION_PAD_X * 2;
+  const finalH = customH != null ? Math.max(REGION_HEADER_H + innerH + REGION_PAD_BOTTOM, customH) : REGION_HEADER_H + innerH + REGION_PAD_BOTTOM;
   return {
     ...spec,
     uids,
     count: count2,
+    totalCount: count2,
     hidden,
     hasMore,
     shownCount,
@@ -12468,8 +13459,11 @@ function prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, foc
     isFocused,
     focusW,
     focusH,
-    w: innerW + REGION_PAD_X * 2,
-    h: REGION_HEADER_H + innerH + REGION_PAD_BOTTOM
+    scrollable: false,
+    fitCount: shownCount,
+    customSize: custom != null,
+    w: finalW,
+    h: finalH
   };
 }
 function materializeBoxRegion(prepared, rx, ry, card) {
@@ -12477,12 +13471,19 @@ function materializeBoxRegion(prepared, rx, ry, card) {
     id: prepared.id,
     label: prepared.label,
     color: prepared.color,
+    ...Array.isArray(prepared.values) ? { values: prepared.values } : {},
     x: rx,
     y: ry,
     w: prepared.w,
     h: prepared.h,
     count: prepared.count,
+    totalCount: prepared.totalCount ?? prepared.count,
     hidden: prepared.hidden,
+    scrollable: Boolean(prepared.scrollable),
+    fitCount: prepared.fitCount ?? prepared.count,
+    cols: prepared.cols ?? 1,
+    uids: prepared.uids,
+    customSize: Boolean(prepared.customSize),
     status: prepared.status ?? null
   };
   let focusBox = null;
@@ -12609,9 +13610,9 @@ function placeCircularExact(specs, centerBox, gap) {
   }
   return base;
 }
-function placeHorizontal(specs, centerBox, gap) {
+function placeHorizontal(specs, centerBox, gap, regionGapOverride = null) {
   if (!specs.length) return [];
-  const regionGap = gap * 2;
+  const regionGap = regionGapOverride ?? gap * 2;
   const totalW = specs.reduce((sum, item) => sum + item.w, 0) + Math.max(0, specs.length - 1) * regionGap;
   const maxH = Math.max(...specs.map((item) => item.h));
   const rowTop = centerBox ? centerBox.y + centerBox.h / 2 + gap * 3 : -Math.round(maxH / 2);
@@ -12622,9 +13623,9 @@ function placeHorizontal(specs, centerBox, gap) {
     return pos;
   });
 }
-function placeVertical(specs, centerBox, gap) {
+function placeVertical(specs, centerBox, gap, regionGapOverride = null) {
   if (!specs.length) return [];
-  const regionGap = gap * 2;
+  const regionGap = regionGapOverride ?? gap * 2;
   const totalH = specs.reduce((sum, item) => sum + item.h, 0) + Math.max(0, specs.length - 1) * regionGap;
   const maxW = Math.max(...specs.map((item) => item.w));
   const colLeft = centerBox ? centerBox.x + centerBox.w / 2 + gap * 3 : -Math.round(maxW / 2);
@@ -12757,6 +13758,13 @@ function layoutFacets(classified, options = {}) {
   const gap = Number.isFinite(options?.gap) && options.gap > 0 ? options.gap : 12;
   const maxRows = options?.maxRows !== void 0 ? options.maxRows : 6;
   const expandedRegions = options?.expandedRegions instanceof Set ? options.expandedRegions : null;
+  const scrollOverflow = options?.scrollOverflow === true;
+  const filteredRegions = options?.filteredRegions instanceof Set ? options.filteredRegions : null;
+  const sizes = isPlainObject(options?.sizes) ? options.sizes : isPlainObject(classified?.preset?.sizes) ? classified.preset.sizes : null;
+  const hasOrderedFlow = classified?.preset?.flow?.ordered === true;
+  const flowCaptions = hasOrderedFlow && Array.isArray(classified?.preset?.flow?.captions) ? classified.preset.flow.captions.map((c) => typeof c === "string" ? c.trim() : "") : [];
+  const maxCaptionLen = flowCaptions.reduce((best, c) => Math.max(best, c.length), 0);
+  const flowGap = hasOrderedFlow ? Math.round(maxCaptionLen > 0 ? Math.max(gap * 6.5, Math.min(140, maxCaptionLen * 7.5 + 32)) : gap * 3.5) : null;
   const rawCategories = Array.isArray(classified?.categories) ? classified.categories : [];
   const rawFocus = typeof options?.focusCategory === "string" && options.focusCategory ? options.focusCategory : null;
   const focusCategory = rawFocus && rawCategories.some((cat) => cat.id === rawFocus) ? rawFocus : null;
@@ -12785,12 +13793,22 @@ function layoutFacets(classified, options = {}) {
     items.push(...built.items);
     more.push(...built.more);
   } else {
-    const prepared = rawCategories.map((cat) => prepareBoxSpec({ ...cat, status: null }, { card, center, gap, maxRows, expandedRegions, focusCategory }));
+    const prepared = rawCategories.map((cat) => prepareBoxSpec({ ...cat, status: null }, {
+      card,
+      center,
+      gap,
+      maxRows,
+      expandedRegions,
+      focusCategory,
+      sizes,
+      scrollOverflow,
+      filteredRegions
+    }));
     let positions = [];
-    if (effectiveLayout === "horizontal") positions = placeHorizontal(prepared, centerBox, gap);
-    else if (effectiveLayout === "vertical") positions = placeVertical(prepared, centerBox, gap);
+    if (effectiveLayout === "horizontal") positions = placeHorizontal(prepared, centerBox, gap, flowGap);
+    else if (effectiveLayout === "vertical") positions = placeVertical(prepared, centerBox, gap, flowGap);
     else if (effectiveLayout === "quadrants") positions = placeQuadrants(prepared, centerBox, gap);
-    else positions = placeCircularExact(prepared, centerBox, gap);
+    else positions = placeCircularExact(prepared, centerBox, hasOrderedFlow ? Math.max(gap, 18) : gap);
     for (let i = 0; i < prepared.length; i += 1) {
       const mat = materializeBoxRegion(prepared[i], positions[i].x, positions[i].y, card);
       regions.push(mat.region);
@@ -12833,7 +13851,16 @@ function layoutFacets(classified, options = {}) {
       mainMaxX = Math.max(mainMaxX, reg.x + reg.w / 2);
       mainMaxY = Math.max(mainMaxY, reg.y + reg.h / 2);
     }
-    const preparedStatus = statusSpecs.map((spec) => prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, focusCategory: null }));
+    const preparedStatus = statusSpecs.map((spec) => prepareBoxSpec(spec, {
+      card,
+      center,
+      gap,
+      maxRows,
+      expandedRegions,
+      focusCategory: null,
+      scrollOverflow,
+      filteredRegions
+    }));
     const statusGap = gap * 2;
     const totalStatusW = preparedStatus.reduce((sum, s) => sum + s.w, 0) + (preparedStatus.length - 1) * statusGap;
     const dockCenterX = Math.round((mainMinX + mainMaxX) / 2);
@@ -13104,9 +14131,777 @@ function facetEdges(geo) {
   }
   return out;
 }
+function arrowHeadPath(ex, ey, fromX, fromY, size = 7) {
+  const dx = ex - fromX;
+  const dy = ey - fromY;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const baseX = ex - ux * size;
+  const baseY = ey - uy * size;
+  const halfW = size * 0.52;
+  const x1 = Math.round((baseX + px * halfW) * 10) / 10;
+  const y1 = Math.round((baseY + py * halfW) * 10) / 10;
+  const x2 = Math.round((baseX - px * halfW) * 10) / 10;
+  const y2 = Math.round((baseY - py * halfW) * 10) / 10;
+  return `M${x1},${y1} L${ex},${ey} L${x2},${y2} Z`;
+}
+function pairFlowCandidates(a, b, allRegions) {
+  const aLeft = a.x - a.w / 2;
+  const aRight = a.x + a.w / 2;
+  const aTop = a.y - a.h / 2;
+  const aBottom = a.y + a.h / 2;
+  const bLeft = b.x - b.w / 2;
+  const bRight = b.x + b.w / 2;
+  const bTop = b.y - b.h / 2;
+  const bBottom = b.y + b.h / 2;
+  const cands = [];
+  const gapMargin = 2;
+  if (boxEncloses(b, a)) {
+    const sx = aRight + gapMargin;
+    const ex = bRight - 4;
+    const sy = a.y;
+    const ey = a.y;
+    const midX2 = (sx + ex) / 2;
+    cands.push({ sx, sy, c1x: midX2, c1y: sy, c2x: midX2, c2y: ey, ex, ey });
+    return cands;
+  }
+  if (aRight <= bLeft + 1) {
+    const overlapTop = Math.max(aTop, bTop);
+    const overlapBot = Math.min(aBottom, bBottom);
+    const anchorY = overlapTop < overlapBot ? Math.round((overlapTop + overlapBot) / 2) : Math.round((a.y + b.y) / 2);
+    const sx = aRight + gapMargin;
+    const ex = bLeft - gapMargin;
+    const sy = clampNum(anchorY, aTop + 14, aBottom - 14);
+    const ey = clampNum(anchorY, bTop + 14, bBottom - 14);
+    const midX2 = Math.round((sx + ex) / 2 * 10) / 10;
+    cands.push({ sx, sy, c1x: midX2, c1y: sy, c2x: midX2, c2y: ey, ex, ey });
+  }
+  if (bRight <= aLeft + 1) {
+    const overlapTop = Math.max(aTop, bTop);
+    const overlapBot = Math.min(aBottom, bBottom);
+    const anchorY = overlapTop < overlapBot ? Math.round((overlapTop + overlapBot) / 2) : Math.round((a.y + b.y) / 2);
+    const sx = aLeft - gapMargin;
+    const ex = bRight + gapMargin;
+    const sy = clampNum(anchorY, aTop + 14, aBottom - 14);
+    const ey = clampNum(anchorY, bTop + 14, bBottom - 14);
+    const midX2 = Math.round((sx + ex) / 2 * 10) / 10;
+    cands.push({ sx, sy, c1x: midX2, c1y: sy, c2x: midX2, c2y: ey, ex, ey });
+  }
+  if (aBottom <= bTop + 1) {
+    const overlapLeft = Math.max(aLeft, bLeft);
+    const overlapRight = Math.min(aRight, bRight);
+    const anchorX = overlapLeft < overlapRight ? Math.round((overlapLeft + overlapRight) / 2) : Math.round((a.x + b.x) / 2);
+    const sx = clampNum(anchorX, aLeft + 16, aRight - 16);
+    const ex = clampNum(anchorX, bLeft + 16, bRight - 16);
+    const sy = aBottom + gapMargin;
+    const ey = bTop - gapMargin;
+    const midY2 = Math.round((sy + ey) / 2 * 10) / 10;
+    cands.push({ sx, sy, c1x: sx, c1y: midY2, c2x: ex, c2y: midY2, ex, ey });
+  }
+  if (bBottom <= aTop + 1) {
+    const overlapLeft = Math.max(aLeft, bLeft);
+    const overlapRight = Math.min(aRight, bRight);
+    const anchorX = overlapLeft < overlapRight ? Math.round((overlapLeft + overlapRight) / 2) : Math.round((a.x + b.x) / 2);
+    const sx = clampNum(anchorX, aLeft + 16, aRight - 16);
+    const ex = clampNum(anchorX, bLeft + 16, bRight - 16);
+    const sy = aTop - gapMargin;
+    const ey = bBottom + gapMargin;
+    const midY2 = Math.round((sy + ey) / 2 * 10) / 10;
+    cands.push({ sx, sy, c1x: sx, c1y: midY2, c2x: ex, c2y: midY2, ex, ey });
+  }
+  let minX = Math.min(aLeft, bLeft);
+  let maxX = Math.max(aRight, bRight);
+  let minY = Math.min(aTop, bTop);
+  let maxY = Math.max(aBottom, bBottom);
+  for (const reg of allRegions) {
+    minX = Math.min(minX, reg.x - reg.w / 2);
+    maxX = Math.max(maxX, reg.x + reg.w / 2);
+    minY = Math.min(minY, reg.y - reg.h / 2);
+    maxY = Math.max(maxY, reg.y + reg.h / 2);
+  }
+  const pad3 = 26;
+  const midX = (a.x + b.x) / 2;
+  const midY = (a.y + b.y) / 2;
+  const radLen = Math.hypot(midX, midY);
+  if (radLen > 1) {
+    const ux = midX / radLen;
+    const uy = midY / radLen;
+    for (const push of [36, 72, 110]) {
+      const sx = a.x + (Math.abs(ux) >= Math.abs(uy) ? Math.sign(ux) * (a.w / 2 + gapMargin) : 0);
+      const sy = a.y + (Math.abs(uy) > Math.abs(ux) ? Math.sign(uy) * (a.h / 2 + gapMargin) : 0);
+      const ex = b.x + (Math.abs(ux) >= Math.abs(uy) ? Math.sign(ux) * (b.w / 2 + gapMargin) : 0);
+      const ey = b.y + (Math.abs(uy) > Math.abs(ux) ? Math.sign(uy) * (b.h / 2 + gapMargin) : 0);
+      cands.push({
+        sx,
+        sy,
+        c1x: Math.round((sx + ux * push) * 10) / 10,
+        c1y: Math.round((sy + uy * push) * 10) / 10,
+        c2x: Math.round((ex + ux * push) * 10) / 10,
+        c2y: Math.round((ey + uy * push) * 10) / 10,
+        ex,
+        ey
+      });
+    }
+  }
+  cands.push(
+    { sx: a.x, sy: aTop - gapMargin, c1x: a.x, c1y: minY - pad3, c2x: b.x, c2y: minY - pad3, ex: b.x, ey: bTop - gapMargin },
+    { sx: a.x, sy: aBottom + gapMargin, c1x: a.x, c1y: maxY + pad3, c2x: b.x, c2y: maxY + pad3, ex: b.x, ey: bBottom + gapMargin },
+    { sx: aRight + gapMargin, sy: a.y, c1x: maxX + pad3, c1y: a.y, c2x: maxX + pad3, c2y: b.y, ex: bRight + gapMargin, ey: b.y },
+    { sx: aLeft - gapMargin, sy: a.y, c1x: minX - pad3, c1y: a.y, c2x: minX - pad3, c2y: b.y, ex: bLeft - gapMargin, ey: b.y }
+  );
+  return cands;
+}
+function facetFlowArrows(geo, preset) {
+  if (!preset?.flow?.ordered) return [];
+  const regions = (Array.isArray(geo?.regions) ? geo.regions : []).filter((reg) => reg.status == null);
+  if (regions.length < 2) return [];
+  const captions = Array.isArray(preset.flow.captions) ? preset.flow.captions : [];
+  const centerBox = geo?.center;
+  const cardBoxes = [
+    ...Array.isArray(geo?.items) ? geo.items : [],
+    ...Array.isArray(geo?.more) ? geo.more : []
+  ];
+  const out = [];
+  for (let i = 0; i < regions.length - 1; i += 1) {
+    const fromReg = regions[i];
+    const toReg = regions[i + 1];
+    const isConcentricPair = boxEncloses(toReg, fromReg);
+    const obstacles = [];
+    if (centerBox && !isConcentricPair) {
+      obstacles.push({
+        minX: centerBox.x - centerBox.w / 2 - 2,
+        maxX: centerBox.x + centerBox.w / 2 + 2,
+        minY: centerBox.y - centerBox.h / 2 - 2,
+        maxY: centerBox.y + centerBox.h / 2 + 2
+      });
+    }
+    for (const other of geo.regions) {
+      if (other.id === fromReg.id || other.id === toReg.id) continue;
+      if (boxEncloses(other, fromReg) || boxEncloses(other, toReg)) continue;
+      obstacles.push({
+        minX: other.x - other.w / 2 - 2,
+        maxX: other.x + other.w / 2 + 2,
+        minY: other.y - other.h / 2 - 2,
+        maxY: other.y + other.h / 2 + 2
+      });
+    }
+    for (const card of cardBoxes) {
+      obstacles.push({
+        minX: card.x - card.w / 2 - 2,
+        maxX: card.x + card.w / 2 + 2,
+        minY: card.y - card.h / 2 - 2,
+        maxY: card.y + card.h / 2 + 2
+      });
+    }
+    const candidates = pairFlowCandidates(fromReg, toReg, geo.regions);
+    let chosen = null;
+    for (const cand of candidates) {
+      if (isConcentricPair) {
+        const hitCard = (() => {
+          let prevX = cand.sx;
+          let prevY = cand.sy;
+          for (let s = 1; s <= 40; s += 1) {
+            const t = s / 40;
+            const curX = bezierAt(cand.sx, cand.c1x, cand.c2x, cand.ex, t);
+            const curY = bezierAt(cand.sy, cand.c1y, cand.c2y, cand.ey, t);
+            for (const ob of obstacles) {
+              if (segmentHitsRect(prevX, prevY, curX, curY, ob.minX, ob.minY, ob.maxX, ob.maxY)) return true;
+            }
+            prevX = curX;
+            prevY = curY;
+          }
+          return false;
+        })();
+        if (!hitCard) {
+          chosen = cand;
+          break;
+        }
+      } else if (curveClearOfObstacles(cand, fromReg, toReg, obstacles)) {
+        chosen = cand;
+        break;
+      }
+    }
+    if (!chosen && candidates.length) chosen = candidates[0];
+    if (!chosen) continue;
+    const midX = Math.round(bezierAt(chosen.sx, chosen.c1x, chosen.c2x, chosen.ex, 0.5) * 10) / 10;
+    const midY = Math.round(bezierAt(chosen.sy, chosen.c1y, chosen.c2y, chosen.ey, 0.5) * 10) / 10;
+    const caption = typeof captions[i] === "string" ? captions[i].trim() : "";
+    const tangentFromX = Math.hypot(chosen.ex - chosen.c2x, chosen.ey - chosen.c2y) > 0.5 ? chosen.c2x : chosen.sx;
+    const tangentFromY = Math.hypot(chosen.ex - chosen.c2x, chosen.ey - chosen.c2y) > 0.5 ? chosen.c2y : chosen.sy;
+    out.push({
+      index: i,
+      fromId: fromReg.id,
+      toId: toReg.id,
+      caption,
+      sx: chosen.sx,
+      sy: chosen.sy,
+      c1x: chosen.c1x,
+      c1y: chosen.c1y,
+      c2x: chosen.c2x,
+      c2y: chosen.c2y,
+      ex: chosen.ex,
+      ey: chosen.ey,
+      midX,
+      midY,
+      d: `M${chosen.sx},${chosen.sy} C${chosen.c1x},${chosen.c1y} ${chosen.c2x},${chosen.c2y} ${chosen.ex},${chosen.ey}`,
+      arrowD: arrowHeadPath(chosen.ex, chosen.ey, tangentFromX, tangentFromY)
+    });
+  }
+  return out;
+}
+function presetToForm(preset) {
+  const src = preset && typeof preset === "object" ? preset : BUILTIN_PRESETS[0];
+  const source = VALID_SOURCES.has(src.source) ? src.source : "attribute";
+  const autoCategories = src.categories === "auto" && AUTO_SOURCES.has(source);
+  const rawCats = Array.isArray(src.categories) ? src.categories : [];
+  const categories = rawCats.map((cat, index) => {
+    const rawColor = typeof cat?.color === "string" ? cat.color.trim() : "";
+    const color = isHue(rawColor) ? rawColor.toLowerCase() : rawColor || HUES[index % HUES.length];
+    return {
+      id: typeof cat?.id === "string" ? cat.id.trim() : "",
+      label: typeof cat?.label === "string" ? cat.label : "",
+      color,
+      values: Array.isArray(cat?.values) ? [...cat.values] : [],
+      valuesText: Array.isArray(cat?.values) ? cat.values.join(", ") : "",
+      match: cat?.match ? JSON.parse(JSON.stringify(cat.match)) : null,
+      matchJson: cat?.match ? JSON.stringify(cat.match) : ""
+    };
+  });
+  const flowOrdered = src.flow?.ordered === true;
+  const rawCaptions = Array.isArray(src.flow?.captions) ? src.flow.captions : [];
+  const captions = [];
+  const captionSlots = Math.max(rawCaptions.length, Math.max(0, categories.length - 1));
+  for (let i = 0; i < captionSlots; i += 1) {
+    captions.push(typeof rawCaptions[i] === "string" ? rawCaptions[i] : "");
+  }
+  return {
+    id: typeof src.id === "string" ? src.id.trim() : "",
+    name: typeof src.name === "string" ? src.name : "",
+    help: typeof src.help === "string" ? src.help : "",
+    source,
+    attribute: source === "attribute" && typeof src.attribute === "string" ? src.attribute : "",
+    autoCategories,
+    categories,
+    layout: VALID_LAYOUTS.has(src.layout) ? src.layout : "circular",
+    edges: src.edges !== false,
+    focusInCategory: src.focusInCategory === true,
+    hideEmptyStatus: src.hideEmptyStatus !== false,
+    flowOrdered,
+    flowCaptions: captions,
+    sizes: cloneSizes(src.sizes)
+  };
+}
+function formToPreset(draft) {
+  if (!isPlainObject(draft)) {
+    return { ok: false, errors: ["Preset form data is invalid."] };
+  }
+  const source = typeof draft.source === "string" ? draft.source.trim() : "attribute";
+  const name = typeof draft.name === "string" ? draft.name.trim() : "";
+  const id = typeof draft.id === "string" && draft.id.trim() ? draft.id.trim() : slugify(name, "custom-preset");
+  const errors = [];
+  let categories;
+  if (draft.autoCategories && AUTO_SOURCES.has(source)) {
+    categories = "auto";
+  } else {
+    const rows = Array.isArray(draft.categories) ? draft.categories : [];
+    categories = rows.map((row, index) => {
+      const cat = {
+        ...typeof row?.id === "string" && row.id.trim() ? { id: row.id.trim() } : {},
+        label: typeof row?.label === "string" ? row.label.trim() : "",
+        color: typeof row?.color === "string" && row.color.trim() ? row.color.trim() : HUES[index % HUES.length]
+      };
+      if (source === "rule") {
+        if (typeof row?.matchJson === "string" && row.matchJson.trim()) {
+          try {
+            cat.match = JSON.parse(row.matchJson);
+          } catch {
+            errors.push(`Category ${index + 1} has invalid match rule JSON.`);
+          }
+        } else if (isPlainObject(row?.match)) {
+          cat.match = row.match;
+        }
+      } else if (typeof row?.valuesText === "string") {
+        cat.values = row.valuesText.split(",").map((part) => part.trim()).filter(Boolean);
+      } else if (Array.isArray(row?.values)) {
+        cat.values = row.values.map((part) => String(part ?? "").trim()).filter(Boolean);
+      } else {
+        cat.values = [];
+      }
+      return cat;
+    });
+  }
+  if (errors.length) {
+    return { ok: false, errors };
+  }
+  const raw = {
+    id,
+    name,
+    help: typeof draft.help === "string" ? draft.help.trim() : "",
+    source,
+    ...source === "attribute" ? { attribute: typeof draft.attribute === "string" ? draft.attribute.trim() : "" } : {},
+    categories,
+    layout: typeof draft.layout === "string" ? draft.layout.trim() : "circular",
+    edges: draft.edges !== false,
+    focusInCategory: draft.focusInCategory === true,
+    hideEmptyStatus: draft.hideEmptyStatus !== false
+  };
+  if (draft.sizes && isPlainObject(draft.sizes) && Object.keys(draft.sizes).length > 0) {
+    raw.sizes = draft.sizes;
+  }
+  if (draft.flowOrdered === true) {
+    const captions = Array.isArray(draft.flowCaptions) ? draft.flowCaptions.slice(0, Math.max(0, (Array.isArray(categories) ? categories.length : 0) - 1)).map((c) => typeof c === "string" ? c.trim() : "") : [];
+    raw.flow = { ordered: true, ...captions.some(Boolean) ? { captions } : {} };
+  }
+  return validatePreset(raw);
+}
+function neighborAttributeValues(facts, attributeName) {
+  const target = typeof attributeName === "string" ? attributeName.trim().toLowerCase() : "";
+  if (!target || !Array.isArray(facts)) return [];
+  const counts = /* @__PURE__ */ new Map();
+  for (const fact of facts) {
+    for (const val of attributeValues(fact, target)) {
+      counts.set(val, (counts.get(val) ?? 0) + 1);
+    }
+  }
+  return [...counts.keys()].sort((a, b) => compareAutoValues(a, b, counts));
+}
+function neighborAttributeNames(facts) {
+  if (!Array.isArray(facts)) return [];
+  const counts = /* @__PURE__ */ new Map();
+  for (const fact of facts) {
+    const attrs = fact?.attributes;
+    if (!attrs || typeof attrs !== "object") continue;
+    for (const [key, vals] of Object.entries(attrs)) {
+      if (!Array.isArray(vals) || !vals.length) continue;
+      const clean = key.trim();
+      if (!clean) continue;
+      counts.set(clean, (counts.get(clean) ?? 0) + 1);
+    }
+  }
+  return [...counts.keys()].sort((a, b) => compareAutoValues(a, b, counts));
+}
+function filterNodesByKeyword(uids, nodeByUid, keyword) {
+  const needle = String(keyword ?? "").trim().toLowerCase();
+  const list = Array.isArray(uids) ? uids : [];
+  if (!needle) return list;
+  return list.filter((uid) => {
+    const node = nodeByUid instanceof Map ? nodeByUid.get(uid) : nodeByUid?.[uid];
+    if (!node) return false;
+    const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
+    const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
+    return title.includes(needle) || alias.includes(needle);
+  });
+}
+
+// src/model/facet-write.js
+var FORBIDDEN_WRITE2 = [":harc", ":entity/attrs", ":attr/proxy"];
+var MIXED_SENTENCE_MESSAGE = "This value is written inside a sentence. Edit it in Roam.";
+var FACET_WRITE_REASONS = Object.freeze({
+  "mixed-sentence": MIXED_SENTENCE_MESSAGE,
+  "read-only": "That attribute is read-only and cannot be edited here.",
+  attribute: "Invalid attribute name.",
+  value: "That value cannot be written as an attribute value.",
+  missing: "Could not find that page or block.",
+  changed: "That block changed in Roam. Compass reloaded it; try again.",
+  have: "Already in that category.",
+  forbidden: "Refused a write that touched derived attribute data.",
+  locked: "Another Roam tab is writing this block.",
+  unverified: "The block was saved, but the value did not read back as expected. Check it in Roam.",
+  failed: "The write failed. Compass reloaded."
+});
+function facetWriteMessage(reason) {
+  return FACET_WRITE_REASONS[reason] ?? FACET_WRITE_REASONS.failed;
+}
+function refused3(reason, extra = {}) {
+  return { ok: false, ops: [], guards: [], reason, message: facetWriteMessage(reason), ...extra };
+}
+function hasForbidden(text) {
+  const s = String(text ?? "");
+  return FORBIDDEN_WRITE2.some((token) => s.includes(token));
+}
+function safePlan(plan) {
+  for (const op of plan.ops ?? []) {
+    if (op?.string != null && hasForbidden(op.string)) return refused3("forbidden");
+  }
+  return plan;
+}
+function isMixedSentence(text) {
+  const raw = String(text ?? "");
+  const allTokens = scanRefs(raw, { nested: false });
+  const valueTokens = allTokens.filter((token) => !token.classTag);
+  if (!valueTokens.length) return false;
+  let leftover = raw;
+  for (const token of [...allTokens].sort((a, b) => b.start - a.start)) {
+    leftover = leftover.slice(0, token.start) + " " + leftover.slice(token.end);
+  }
+  return leftover.trim() !== "";
+}
+function isWritableFacetPreset(preset) {
+  if (!preset || preset.source !== "attribute") return false;
+  const attr = typeof preset.attribute === "string" ? preset.attribute.trim() : "";
+  if (!attr || attr.includes("::") || /[[\]\r\n]/.test(attr)) return false;
+  return !isReadOnlyAttribute(attr);
+}
+function formatAttributeLine(prefix, tail) {
+  const cleanTail = String(tail ?? "").trim();
+  return cleanTail ? `${prefix} ${cleanTail}` : prefix;
+}
+function extractClassTagSuffix(text) {
+  const raw = String(text ?? "");
+  const tags = scanRefs(raw, { nested: false }).filter((token) => token.classTag).map((token) => token.raw);
+  return tags.join(" ");
+}
+function replaceTextKeepingClassTags(rawText, nextValue) {
+  const tagSuffix = extractClassTagSuffix(rawText);
+  return tagSuffix ? `${nextValue} ${tagSuffix}` : nextValue;
+}
+function blockHasAnyValue(block, valueSet) {
+  if (!block || typeof block.string !== "string" || !valueSet.size) return false;
+  const parsed = parseAttribute(block.string);
+  if (!parsed) return false;
+  if (isMixedSentence(parsed.tail)) {
+    const tokens = scanRefs(parsed.tail, { nested: false }).filter((t) => !t.classTag);
+    if (tokens.some((t) => t.type === "page" && valueSet.has(t.title))) return true;
+    for (const val of valueSet) {
+      if (parsed.tail.includes(val)) return true;
+    }
+    return false;
+  }
+  const shape = tailShape(parsed.tail);
+  if (shape.kind === "refs") {
+    return shape.values.some((t) => t.type === "page" && valueSet.has(t.title));
+  }
+  if (shape.kind === "text") {
+    return valueSet.has(stripClassTags(parsed.tail));
+  }
+  for (const child of block.children ?? []) {
+    if (typeof child?.string !== "string" || parseAttribute(child.string)) continue;
+    if (isMixedSentence(child.string)) {
+      const tokens = scanRefs(child.string, { nested: false }).filter((t) => !t.classTag);
+      if (tokens.some((t) => t.type === "page" && valueSet.has(t.title))) return true;
+      for (const val of valueSet) {
+        if (child.string.includes(val)) return true;
+      }
+      continue;
+    }
+    const cShape = tailShape(child.string);
+    if (cShape.kind === "refs") {
+      if (cShape.values.some((t) => t.type === "page" && valueSet.has(t.title))) return true;
+    } else if (valueSet.has(stripClassTags(child.string))) {
+      return true;
+    }
+  }
+  return false;
+}
+function selectExistingBlock(blocks, oldValues = []) {
+  const list = Array.isArray(blocks) ? blocks.filter((b) => b && typeof b.uid === "string" && typeof b.string === "string") : [];
+  if (!list.length) return null;
+  const oldSet = new Set(
+    (Array.isArray(oldValues) ? oldValues : []).map((v) => String(v ?? "").trim()).filter(Boolean)
+  );
+  if (oldSet.size > 0) {
+    const withOld = list.find((block) => blockHasAnyValue(block, oldSet));
+    if (withOld) return withOld;
+  }
+  const nonText = list.find((block) => {
+    const parsed = parseAttribute(block.string);
+    if (!parsed) return false;
+    if (isMixedSentence(parsed.tail)) return false;
+    return tailShape(parsed.tail).kind !== "text";
+  });
+  return nonText ?? list[0];
+}
+function formatValue(value, asRef) {
+  if (asRef) {
+    if (!linkableTitle(value)) return null;
+    return `[[${value}]]`;
+  }
+  return value;
+}
+function childHasValue(child, value) {
+  if (!child || typeof child.string !== "string") return false;
+  if (isMixedSentence(child.string)) return false;
+  const cShape = tailShape(child.string);
+  if (cShape.kind === "refs") {
+    return cShape.values.some((t) => t.type === "page" && t.title === value);
+  }
+  return stripClassTags(child.string) === value;
+}
+function planFacetSet({
+  entityUid,
+  attribute,
+  existing,
+  blocks,
+  metaBlockUid = null,
+  oldValues = [],
+  newValue,
+  preferRef = false
+} = {}) {
+  const ownerUid = typeof entityUid === "string" ? entityUid.trim() : "";
+  if (!ownerUid) return refused3("missing");
+  const attrName = typeof attribute === "string" ? attribute.trim() : "";
+  if (!attrName || attrName.includes("::") || /[[\]\r\n]/.test(attrName)) return refused3("attribute");
+  if (isReadOnlyAttribute(attrName)) return refused3("read-only");
+  const cleanNew = typeof newValue === "string" ? newValue.trim() : "";
+  if (!cleanNew || /[\r\n]/.test(cleanNew)) return refused3("value");
+  const oldSet = new Set(
+    (Array.isArray(oldValues) ? oldValues : []).map((v) => String(v ?? "").trim()).filter(Boolean)
+  );
+  const blockList = Array.isArray(blocks) ? blocks : existing ? [existing] : [];
+  const target = existing !== void 0 ? existing : selectExistingBlock(blockList, [...oldSet]);
+  if (target == null) {
+    const formatted2 = formatValue(cleanNew, Boolean(preferRef));
+    if (!formatted2) return refused3("value");
+    const string2 = `${attrName}:: ${formatted2}`;
+    const parentUid2 = typeof metaBlockUid === "string" && metaBlockUid ? metaBlockUid : ownerUid;
+    return safePlan({
+      ok: true,
+      mode: "create",
+      existed: false,
+      initialBlockCount: blockList.length,
+      ops: [{ op: "create", parentUid: parentUid2, order: "last", string: string2 }],
+      guards: [],
+      before: null,
+      after: string2,
+      expectedString: string2,
+      expectedValue: cleanNew,
+      attribute: attrName,
+      entityUid: ownerUid
+    });
+  }
+  if (typeof target.uid !== "string" || !target.uid || typeof target.string !== "string") {
+    return refused3("changed");
+  }
+  const parsed = parseAttribute(target.string);
+  if (!parsed || parsed.name.toLowerCase() !== attrName.toLowerCase()) return refused3("changed");
+  if (isReadOnlyAttribute(parsed.name)) return refused3("read-only");
+  if (isMixedSentence(parsed.tail)) return refused3("mixed-sentence");
+  const shape = tailShape(parsed.tail);
+  if (shape.kind === "refs") {
+    const formatted2 = formatValue(cleanNew, true);
+    if (!formatted2) return refused3("value");
+    const oldToken = shape.values.find((t) => t.type === "page" && oldSet.has(t.title));
+    if (oldToken) {
+      if (oldToken.title === cleanNew) return refused3("have");
+      const alreadyHasNew = shape.values.some((t) => t !== oldToken && t.type === "page" && t.title === cleanNew);
+      const nextTail = alreadyHasNew ? removeToken(parsed.tail, oldToken) : `${parsed.tail.slice(0, oldToken.start)}${formatted2}${parsed.tail.slice(oldToken.end)}`;
+      const nextString2 = formatAttributeLine(parsed.prefix, nextTail);
+      if (nextString2 === target.string) return refused3("have");
+      return safePlan({
+        ok: true,
+        mode: "update",
+        existed: true,
+        targetUid: target.uid,
+        ops: [{ op: "update", uid: target.uid, string: nextString2 }],
+        guards: [{ uid: target.uid, string: target.string }],
+        before: target.string,
+        after: nextString2,
+        previousString: target.string,
+        expectedString: nextString2,
+        expectedValue: cleanNew,
+        attribute: parsed.name,
+        entityUid: ownerUid
+      });
+    }
+    if (shape.values.some((t) => t.type === "page" && t.title === cleanNew)) return refused3("have");
+    const nextString = `${target.string.trimEnd()} ${formatted2}`;
+    return safePlan({
+      ok: true,
+      mode: "update",
+      existed: true,
+      targetUid: target.uid,
+      ops: [{ op: "update", uid: target.uid, string: nextString }],
+      guards: [{ uid: target.uid, string: target.string }],
+      before: target.string,
+      after: nextString,
+      previousString: target.string,
+      expectedString: nextString,
+      expectedValue: cleanNew,
+      attribute: parsed.name,
+      entityUid: ownerUid
+    });
+  }
+  if (shape.kind === "bare") {
+    const children = Array.isArray(target.children) ? target.children : [];
+    const valueChildren = children.filter((child) => typeof child?.string === "string" && !parseAttribute(child.string));
+    if (valueChildren.length === 0) {
+      const formatted3 = formatValue(cleanNew, Boolean(preferRef));
+      if (!formatted3) return refused3("value");
+      const nextString = `${target.string.trimEnd()} ${formatted3}`;
+      return safePlan({
+        ok: true,
+        mode: "update",
+        existed: true,
+        targetUid: target.uid,
+        ops: [{ op: "update", uid: target.uid, string: nextString }],
+        guards: [{ uid: target.uid, string: target.string }],
+        before: target.string,
+        after: nextString,
+        previousString: target.string,
+        expectedString: nextString,
+        expectedValue: cleanNew,
+        attribute: parsed.name,
+        entityUid: ownerUid
+      });
+    }
+    for (const child of valueChildren) {
+      if (isMixedSentence(child.string)) {
+        const tokens = scanRefs(child.string, { nested: false }).filter((t) => !t.classTag);
+        const touchesOld = oldSet.size > 0 && (tokens.some((t) => t.type === "page" && oldSet.has(t.title)) || [...oldSet].some((v) => child.string.includes(v)));
+        if (touchesOld) return refused3("mixed-sentence");
+        continue;
+      }
+      const cShape = tailShape(child.string);
+      if (cShape.kind === "refs") {
+        const oldToken = cShape.values.find((t) => t.type === "page" && oldSet.has(t.title));
+        if (!oldToken) continue;
+        const formatted3 = formatValue(cleanNew, true);
+        if (!formatted3) return refused3("value");
+        if (oldToken.title === cleanNew) return refused3("have");
+        const alreadyInSameChild = cShape.values.some((t) => t !== oldToken && t.type === "page" && t.title === cleanNew);
+        const nextChildString = alreadyInSameChild ? removeToken(child.string, oldToken) : `${child.string.slice(0, oldToken.start)}${formatted3}${child.string.slice(oldToken.end)}`;
+        if (nextChildString === child.string) return refused3("have");
+        return safePlan({
+          ok: true,
+          mode: "update",
+          existed: true,
+          targetUid: child.uid,
+          ops: [{ op: "update", uid: child.uid, string: nextChildString }],
+          guards: [
+            { uid: target.uid, string: target.string },
+            { uid: child.uid, string: child.string }
+          ],
+          before: `${target.string}
+  ${child.string}`,
+          after: `${target.string}
+  ${nextChildString}`,
+          previousString: child.string,
+          expectedString: nextChildString,
+          expectedValue: cleanNew,
+          attribute: parsed.name,
+          entityUid: ownerUid
+        });
+      }
+      const childText2 = stripClassTags(child.string);
+      if (oldSet.has(childText2)) {
+        if (childText2 === cleanNew) return refused3("have");
+        const nextChildString = replaceTextKeepingClassTags(child.string, cleanNew);
+        return safePlan({
+          ok: true,
+          mode: "update",
+          existed: true,
+          targetUid: child.uid,
+          ops: [{ op: "update", uid: child.uid, string: nextChildString }],
+          guards: [
+            { uid: target.uid, string: target.string },
+            { uid: child.uid, string: child.string }
+          ],
+          before: `${target.string}
+  ${child.string}`,
+          after: `${target.string}
+  ${nextChildString}`,
+          previousString: child.string,
+          expectedString: nextChildString,
+          expectedValue: cleanNew,
+          attribute: parsed.name,
+          entityUid: ownerUid
+        });
+      }
+    }
+    if (valueChildren.some((child) => childHasValue(child, cleanNew))) return refused3("have");
+    const hasRefChild = valueChildren.some((child) => !isMixedSentence(child.string) && tailShape(child.string).kind === "refs");
+    const hasTextChild = valueChildren.some((child) => !isMixedSentence(child.string) && tailShape(child.string).kind === "text");
+    const asRef = hasRefChild ? true : hasTextChild ? false : Boolean(preferRef);
+    const formatted2 = formatValue(cleanNew, asRef);
+    if (!formatted2) return refused3("value");
+    return safePlan({
+      ok: true,
+      mode: "create",
+      existed: true,
+      ops: [{ op: "create", parentUid: target.uid, order: "last", string: formatted2 }],
+      guards: [{ uid: target.uid, string: target.string }],
+      before: target.string,
+      after: `${target.string}
+  ${formatted2}`,
+      expectedString: formatted2,
+      expectedValue: cleanNew,
+      attribute: parsed.name,
+      entityUid: ownerUid
+    });
+  }
+  const currentText = stripClassTags(parsed.tail);
+  if (currentText === cleanNew) return refused3("have");
+  if (oldSet.has(currentText)) {
+    const nextTail = replaceTextKeepingClassTags(parsed.tail, cleanNew);
+    const nextString = formatAttributeLine(parsed.prefix, nextTail);
+    return safePlan({
+      ok: true,
+      mode: "update",
+      existed: true,
+      targetUid: target.uid,
+      ops: [{ op: "update", uid: target.uid, string: nextString }],
+      guards: [{ uid: target.uid, string: target.string }],
+      before: target.string,
+      after: nextString,
+      previousString: target.string,
+      expectedString: nextString,
+      expectedValue: cleanNew,
+      attribute: parsed.name,
+      entityUid: ownerUid
+    });
+  }
+  const formatted = formatValue(cleanNew, Boolean(preferRef));
+  if (!formatted) return refused3("value");
+  const string = `${parsed.name}:: ${formatted}`;
+  const parentUid = typeof target.parentUid === "string" && target.parentUid ? target.parentUid : ownerUid;
+  const order = Number.isFinite(target.order) ? target.order + 1 : "last";
+  return safePlan({
+    ok: true,
+    mode: "create",
+    existed: true,
+    ops: [{ op: "create", parentUid, order, string }],
+    guards: [{ uid: target.uid, string: target.string }],
+    before: target.string,
+    after: `${target.string}
+${string}`,
+    expectedString: string,
+    expectedValue: cleanNew,
+    attribute: parsed.name,
+    entityUid: ownerUid
+  });
+}
+function planFacetUndo(record) {
+  if (!record || typeof record !== "object") return refused3("missing");
+  const uid = typeof record.uid === "string" ? record.uid.trim() : "";
+  const writtenString = typeof record.writtenString === "string" ? record.writtenString : null;
+  if (!uid || writtenString == null) return refused3("missing");
+  if (record.mode === "create") {
+    return {
+      ok: true,
+      mode: "delete",
+      guards: [{ uid, string: writtenString, noChildren: true }],
+      ops: [{ op: "delete", uid }],
+      verify: { kind: "facet-undo", mode: "create", uid }
+    };
+  }
+  if (record.mode === "update" && typeof record.previousString === "string") {
+    return safePlan({
+      ok: true,
+      mode: "restore",
+      guards: [{ uid, string: writtenString }],
+      ops: [{ op: "update", uid, string: record.previousString }],
+      verify: { kind: "facet-undo", mode: "update", uid, expectedString: record.previousString }
+    });
+  }
+  return refused3("missing");
+}
 
 // src/view/features/facets.js
-var FOCUSABLE_SELECTOR = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), [tabindex="0"]';
+var FOCUSABLE_SELECTOR = 'button:not(:disabled), textarea:not(:disabled), input:not(:disabled), select:not(:disabled), [tabindex="0"]';
+var AUTO_SOURCES2 = /* @__PURE__ */ new Set(["attribute", "type", "kind"]);
 function stripBuiltin(preset) {
   const copy = {
     id: preset.id,
@@ -13123,7 +14918,9 @@ function stripBuiltin(preset) {
     layout: preset.layout,
     edges: preset.edges,
     focusInCategory: preset.focusInCategory,
-    hideEmptyStatus: preset.hideEmptyStatus
+    hideEmptyStatus: preset.hideEmptyStatus,
+    ...preset.sizes && Object.keys(preset.sizes).length ? { sizes: JSON.parse(JSON.stringify(preset.sizes)) } : {},
+    ...preset.flow?.ordered ? { flow: JSON.parse(JSON.stringify(preset.flow)) } : {}
   };
   return copy;
 }
@@ -13141,6 +14938,30 @@ function uniqueCopyPreset(source, existingPresets) {
     ...clean,
     id: nextId,
     name: `${source.name} copy`
+  };
+}
+function newBlankPreset(existingPresets) {
+  const taken = new Set(existingPresets.map((item) => item.id));
+  let id = "custom-facets";
+  let n = 2;
+  while (taken.has(id)) {
+    id = `custom-facets-${n}`;
+    n += 1;
+  }
+  return {
+    id,
+    name: "New preset",
+    help: "",
+    source: "attribute",
+    attribute: "Status",
+    categories: [
+      { id: "first", label: "First", values: ["Todo"], color: HUES[0] },
+      { id: "second", label: "Second", values: ["Done"], color: HUES[1] }
+    ],
+    layout: "horizontal",
+    edges: true,
+    focusInCategory: false,
+    hideEmptyStatus: true
   };
 }
 function placeBox(element, box) {
@@ -13173,14 +14994,65 @@ function createGearIcon(svgHelper) {
   icon.append(outer, inner);
   return icon;
 }
+function buildCardElement(ctx, node, regionId, itemKey, { hiddenByLenses, factsMap, showLabels, result, catLabelById, writable }) {
+  const cardEl = ctx.el("div", "compass-node compass-facet-card");
+  cardEl.dataset.uid = node.uid;
+  cardEl.dataset.key = itemKey;
+  cardEl.dataset.zone = node.zone;
+  cardEl.dataset.region = regionId;
+  cardEl.dataset.style = node.style;
+  cardEl.dataset.kind = node.kind;
+  if (writable) cardEl.dataset.writable = "true";
+  cardEl.tabIndex = 0;
+  cardEl.setAttribute("role", "button");
+  if (hiddenByLenses instanceof Set && hiddenByLenses.has(node.uid)) {
+    cardEl.classList.add("compass-fade");
+  }
+  if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
+    const info = ctx.typeInfo(node, factsMap);
+    ctx.applyHue?.(cardEl, info.hue);
+    cardEl.append(ctx.iconSpan(info.icon, "compass-node-icon"));
+  }
+  const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
+  const visibleTitle = hasAlias ? node.alias : node.title;
+  cardEl.append(fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node.parts));
+  const matchedIds = result.matches?.[node.uid];
+  if (Array.isArray(matchedIds) && matchedIds.length > 1) {
+    const matchedLabels = matchedIds.map((id) => catLabelById.get(id) || id).join(", ");
+    cardEl.title = `${node.title} — Matches: ${matchedLabels}`;
+    cardEl.setAttribute("aria-label", `${node.title}, Conflicting (${matchedLabels})`);
+  } else {
+    const why = node.label ? ` — ${node.label}` : "";
+    cardEl.title = `${node.title}${why}`;
+    cardEl.setAttribute("aria-label", `${node.title}${why}`);
+  }
+  return cardEl;
+}
 function createFacets(ctx) {
   let lastClassified = null;
+  let lastPreset = null;
+  let lastNeighborFacts = [];
+  let lastNodeByUid = /* @__PURE__ */ new Map();
+  let lastFactsMap = null;
+  let lastRenderContext = null;
   let helpOpen = false;
   let currentGearBtn = null;
   let editorOpen = false;
+  let editorMode = "form";
+  let formDraft = null;
   let returnFocusEl = null;
+  let suppressNextClick = false;
+  let activeDrag = null;
+  let activeResize = null;
+  let pendingConfirm = null;
+  let writeBusy = false;
+  let lastUndoRecord = null;
+  let undoTimer = null;
+  let openFilterRegion = null;
+  const categoryFilters = /* @__PURE__ */ new Map();
   const expandedByCenter = /* @__PURE__ */ new Map();
   const warnedFallbacks = /* @__PURE__ */ new Set();
+  const sessionSizesByPreset = /* @__PURE__ */ new Map();
   const hasDom = Boolean(ctx?.dom?.world && ctx?.dom?.root && typeof ctx?.el === "function");
   const layer = hasDom ? ctx.el("div", "compass-facets") : null;
   if (layer && ctx.lifecycle?.node) {
@@ -13188,6 +15060,11 @@ function createFacets(ctx) {
   } else if (layer) {
     ctx.dom.world.append(layer);
   }
+  const register = (target, event, handler) => {
+    if (!target || typeof target.addEventListener !== "function") return;
+    if (ctx.lifecycle?.event) ctx.lifecycle.event(target, event, handler);
+    else target.addEventListener(event, handler);
+  };
   function updateRegionEdgeHover(activeNode) {
     if (!layer || typeof layer.querySelectorAll !== "function") return;
     const edgeGroups = layer.querySelectorAll(".compass-facet-edge");
@@ -13207,29 +15084,110 @@ function createFacets(ctx) {
       grp.classList.toggle("is-dim", !hot);
     }
   }
-  if (layer && typeof layer.addEventListener === "function") {
-    const onOver = (event) => {
+  if (layer) {
+    register(layer, "pointerover", (event) => {
       const node = event.target?.closest?.(".compass-node") ?? null;
       updateRegionEdgeHover(node);
-    };
-    const onOut = (event) => {
+    });
+    register(layer, "pointerout", (event) => {
       const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
       if (!next || !layer.contains?.(next)) updateRegionEdgeHover(null);
-    };
-    if (ctx.lifecycle?.event) {
-      ctx.lifecycle.event(layer, "pointerover", onOver);
-      ctx.lifecycle.event(layer, "pointerout", onOut);
-    } else {
-      layer.addEventListener("pointerover", onOver);
-      layer.addEventListener("pointerout", onOut);
-    }
+    });
   }
-  let backdrop = null;
-  let dialogEl = null;
-  let listEl = null;
-  let jsonArea = null;
-  let errorsEl = null;
-  let loadedJsonSnapshot = "";
+  let dragGhost = null;
+  let confirmBackdrop = null;
+  let confirmTitleEl = null;
+  let confirmBodyEl = null;
+  let confirmCancelBtn = null;
+  let confirmSaveBtn = null;
+  let toastEl = null;
+  let toastMsgEl = null;
+  let toastUndoBtn = null;
+  function ensureDragGhost() {
+    if (dragGhost || !hasDom) return dragGhost;
+    dragGhost = ctx.el("div", "compass-facets-drag-ghost");
+    dragGhost.hidden = true;
+    if (ctx.lifecycle?.node) ctx.lifecycle.node(dragGhost, ctx.dom.root);
+    else ctx.dom.root.append(dragGhost);
+    return dragGhost;
+  }
+  function ensureConfirmDialog() {
+    if (confirmBackdrop || !hasDom) return confirmBackdrop;
+    confirmBackdrop = ctx.el("div", "compass-facets-confirm-backdrop");
+    confirmBackdrop.hidden = true;
+    const dialog = ctx.el("div", "compass-facets-confirm compass-panel");
+    dialog.setAttribute("role", "alertdialog");
+    dialog.setAttribute("aria-modal", "true");
+    dialog.setAttribute("aria-label", "Confirm attribute change");
+    confirmTitleEl = ctx.el("h2", "compass-facets-confirm-title compass-panel-title");
+    confirmBodyEl = ctx.el("div", "compass-facets-confirm-body");
+    const actions = ctx.el("div", "compass-facets-confirm-actions compass-panel-actions");
+    confirmCancelBtn = ctx.button("compass-facets-confirm-cancel", "Cancel");
+    confirmSaveBtn = ctx.button("compass-facets-confirm-save compass-btn-primary", "Save");
+    actions.append(confirmCancelBtn, confirmSaveBtn);
+    dialog.append(confirmTitleEl, confirmBodyEl, actions);
+    confirmBackdrop.append(dialog);
+    if (ctx.lifecycle?.node) ctx.lifecycle.node(confirmBackdrop, ctx.dom.root);
+    else ctx.dom.root.append(confirmBackdrop);
+    register(confirmBackdrop, "pointerdown", (event) => event.stopPropagation());
+    register(confirmBackdrop, "click", (event) => {
+      if (event.target === confirmBackdrop) closeConfirmDialog();
+    });
+    register(confirmCancelBtn, "click", () => closeConfirmDialog());
+    register(confirmSaveBtn, "click", ctx.guard(() => executePendingConfirm()));
+    register(confirmBackdrop, "keydown", (event) => {
+      if (confirmBackdrop.hidden || event.key !== "Tab") return;
+      const focusable = [confirmCancelBtn, confirmSaveBtn];
+      const index = focusable.indexOf(globalThis.document?.activeElement);
+      if (event.shiftKey && index <= 0) {
+        event.preventDefault();
+        confirmSaveBtn.focus();
+      } else if (!event.shiftKey && (index < 0 || index >= focusable.length - 1)) {
+        event.preventDefault();
+        confirmCancelBtn.focus();
+      }
+      event.stopPropagation();
+    });
+    return confirmBackdrop;
+  }
+  function closeConfirmDialog() {
+    pendingConfirm = null;
+    if (confirmBackdrop) confirmBackdrop.hidden = true;
+  }
+  function ensureToast() {
+    if (toastEl || !hasDom) return toastEl;
+    toastEl = ctx.el("div", "compass-facets-toast compass-panel");
+    toastEl.hidden = true;
+    toastEl.setAttribute("role", "status");
+    toastMsgEl = ctx.el("span", "compass-facets-toast-msg");
+    toastUndoBtn = ctx.button("compass-facets-undo", "Undo");
+    const dismissBtn = ctx.button("compass-facets-toast-close", "×", "Dismiss");
+    toastEl.append(toastMsgEl, toastUndoBtn, dismissBtn);
+    if (ctx.lifecycle?.node) ctx.lifecycle.node(toastEl, ctx.dom.root);
+    else ctx.dom.root.append(toastEl);
+    register(toastEl, "pointerdown", (event) => event.stopPropagation());
+    register(dismissBtn, "click", () => hideToast());
+    register(toastUndoBtn, "click", ctx.guard(() => runUndo()));
+    return toastEl;
+  }
+  function hideToast() {
+    lastUndoRecord = null;
+    if (undoTimer != null) {
+      ctx.cancel?.(undoTimer);
+      undoTimer = null;
+    }
+    if (toastEl) toastEl.hidden = true;
+  }
+  function showUndoToast(message, record) {
+    if (!ensureToast()) return;
+    lastUndoRecord = record;
+    toastMsgEl.textContent = message;
+    toastEl.hidden = false;
+    if (undoTimer != null) ctx.cancel?.(undoTimer);
+    undoTimer = ctx.later ? ctx.later(() => {
+      hideToast();
+    }, 1e4) : null;
+  }
   function readCustomList(settingsOverride = null) {
     const settings = settingsOverride ?? ctx?.state?.settings;
     if (Array.isArray(settings?.facetsPresets)) return settings.facetsPresets;
@@ -13280,18 +15238,398 @@ function createFacets(ctx) {
     if (!expandedByCenter.has(key)) expandedByCenter.set(key, /* @__PURE__ */ new Set());
     return expandedByCenter.get(key);
   }
-  function presets() {
-    return allPresets(readCustomList()).map(({ id, name, builtin }) => ({ id, name, builtin }));
+  function effectiveSizesFor(preset) {
+    if (!preset?.id) return null;
+    if (sessionSizesByPreset.has(preset.id)) {
+      const local = sessionSizesByPreset.get(preset.id);
+      return local && Object.keys(local).length ? local : null;
+    }
+    return preset.sizes && Object.keys(preset.sizes).length ? preset.sizes : null;
   }
-  function classified() {
-    if (viewSelection().view !== "facets") return null;
-    return lastClassified;
+  async function persistPresetSizes(preset, nextSizes) {
+    if (!preset?.id) return;
+    const clean = {};
+    for (const [key, entry] of Object.entries(nextSizes ?? {})) {
+      if (!key || !entry) continue;
+      const item = {};
+      if (Number.isFinite(entry.w)) item.w = Math.round(entry.w);
+      if (Number.isFinite(entry.h)) item.h = Math.round(entry.h);
+      if (item.w !== void 0 || item.h !== void 0) clean[key] = item;
+    }
+    sessionSizesByPreset.set(preset.id, Object.keys(clean).length ? clean : null);
+    const existingValid = [];
+    for (const item of readCustomList()) {
+      const res = validatePreset(item);
+      if (res.ok) existingValid.push(res.preset);
+    }
+    const base = stripBuiltin(preset);
+    if (Object.keys(clean).length) base.sizes = clean;
+    else delete base.sizes;
+    const builtinMatch = BUILTIN_PRESETS.find((b) => b.id === preset.id);
+    const checked = validatePreset(base);
+    if (!checked.ok) return;
+    const idx = existingValid.findIndex((item) => item.id === preset.id);
+    if (builtinMatch && !checked.preset.sizes && JSON.stringify(checked.preset) === JSON.stringify(validatePreset(builtinMatch).preset)) {
+      if (idx >= 0) existingValid.splice(idx, 1);
+    } else if (idx >= 0) {
+      existingValid[idx] = checked.preset;
+    } else {
+      existingValid.push(checked.preset);
+    }
+    await ctx?.saveSetting?.(SETTING_IDS.facetsPresets, existingValid);
+    ctx?.render?.();
   }
-  function clearView() {
-    lastClassified = null;
-    currentGearBtn = null;
-    if (layer) layer.replaceChildren();
+  function preferRefForAttribute(attributeName) {
+    const target = String(attributeName ?? "").trim().toLowerCase();
+    if (!target || typeof ctx.host?.pageAttributes !== "function") return false;
+    const sampleUids = [...lastNodeByUid.keys()].slice(0, 20);
+    if (!sampleUids.length) return false;
+    let refCount = 0;
+    let textCount = 0;
+    try {
+      const attrsByPage = ctx.host.pageAttributes(sampleUids) ?? {};
+      for (const uid of sampleUids) {
+        const entry = attrsByPage?.[uid]?.[target];
+        for (const val of entry?.values ?? []) {
+          if (typeof val?.uid === "string" && typeof val?.title === "string") refCount += 1;
+          else if (typeof val?.text === "string") textCount += 1;
+        }
+      }
+    } catch {
+      return false;
+    }
+    return refCount > textCount;
   }
+  function beginFacetDrop(uid, fromRegionId, targetRegionId) {
+    const preset = lastPreset;
+    const classified2 = lastClassified;
+    if (!preset || !classified2 || !isWritableFacetPreset(preset)) return;
+    if (!uid || !targetRegionId || fromRegionId === targetRegionId) return;
+    const node = lastNodeByUid.get(uid);
+    if (!node) return;
+    const targetCat = classified2.categories.find((c) => c.id === targetRegionId);
+    const newValue = Array.isArray(targetCat?.values) && targetCat.values.length > 0 ? targetCat.values[0] : "";
+    if (!newValue) return;
+    const sourceCat = classified2.categories.find((c) => c.id === fromRegionId);
+    const oldValues = Array.isArray(sourceCat?.values) ? sourceCat.values : [];
+    const info = typeof ctx.host?.attributeInfo === "function" ? ctx.host.attributeInfo(uid, preset.attribute) : (() => {
+      const blk = ctx.host?.attributeBlock?.(uid, preset.attribute);
+      return { blocks: blk ? [blk] : [], metaBlockUid: null };
+    })();
+    const preferRef = preferRefForAttribute(preset.attribute);
+    const plan = planFacetSet({
+      entityUid: uid,
+      attribute: preset.attribute,
+      blocks: info.blocks,
+      metaBlockUid: info.metaBlockUid,
+      oldValues,
+      newValue,
+      preferRef
+    });
+    if (!plan.ok) {
+      ctx?.setStatus?.(plan.message);
+      return;
+    }
+    if (!ensureConfirmDialog()) return;
+    pendingConfirm = {
+      uid,
+      pageTitle: node.title,
+      attribute: preset.attribute,
+      targetLabel: targetCat.label,
+      plan
+    };
+    confirmTitleEl.textContent = `Set ${preset.attribute} to ${newValue}?`;
+    confirmBodyEl.replaceChildren();
+    confirmBodyEl.append(
+      ctx.el("p", "compass-facets-confirm-page", `Page: ${node.title}`)
+    );
+    const compare = ctx.el("div", "compass-facets-confirm-compare");
+    const nowCard = ctx.el("div", "compass-facets-confirm-box compass-facets-confirm-now");
+    nowCard.append(
+      ctx.el("div", "compass-facets-confirm-label", "Now"),
+      ctx.el("pre", "compass-facets-confirm-code", plan.before ?? `No ${preset.attribute}:: block yet`)
+    );
+    const afterCard = ctx.el("div", "compass-facets-confirm-box compass-facets-confirm-after");
+    afterCard.append(
+      ctx.el("div", "compass-facets-confirm-label", "After"),
+      ctx.el("pre", "compass-facets-confirm-code", plan.after)
+    );
+    compare.append(nowCard, afterCard);
+    confirmBodyEl.append(compare);
+    confirmBackdrop.hidden = false;
+    confirmSaveBtn.focus({ preventScroll: true });
+  }
+  async function executePendingConfirm() {
+    if (!pendingConfirm || writeBusy) return;
+    const job = pendingConfirm;
+    closeConfirmDialog();
+    writeBusy = true;
+    try {
+      if (!job.plan.existed && typeof ctx.host?.attributeInfo === "function") {
+        const freshInfo = ctx.host.attributeInfo(job.uid, job.attribute);
+        if (freshInfo.blocks.length !== job.plan.initialBlockCount) {
+          ctx?.setStatus?.(facetWriteMessage("changed"));
+          ctx?.load?.();
+          return;
+        }
+      }
+      let result;
+      try {
+        result = await ctx.host.applyPlan({
+          lockUid: job.uid,
+          guards: job.plan.guards,
+          ops: job.plan.ops,
+          verify: {
+            kind: "facet-set",
+            entityUid: job.uid,
+            attribute: job.plan.attribute,
+            targetUid: job.plan.targetUid,
+            expectedString: job.plan.expectedString,
+            expectedValue: job.plan.expectedValue
+          }
+        });
+      } catch (error) {
+        console.error("[compass] facet write", error);
+        result = { ok: false, reason: "failed" };
+      }
+      if (!result?.ok) {
+        ctx?.setStatus?.(facetWriteMessage(result?.reason));
+        ctx?.load?.();
+        return;
+      }
+      const writtenUid = job.plan.mode === "create" ? result.ops?.find?.((op) => op.op === "create")?.uid ?? null : job.plan.targetUid;
+      const undoRecord = {
+        mode: job.plan.mode,
+        uid: writtenUid,
+        previousString: job.plan.previousString ?? null,
+        writtenString: job.plan.expectedString,
+        entityUid: job.uid,
+        attribute: job.plan.attribute,
+        pageTitle: job.pageTitle
+      };
+      ctx?.load?.();
+      showUndoToast(`Updated ${job.plan.attribute} on ${job.pageTitle}.`, undoRecord);
+    } finally {
+      writeBusy = false;
+    }
+  }
+  async function runUndo() {
+    if (!lastUndoRecord || writeBusy) return;
+    const record = lastUndoRecord;
+    const undoPlan = planFacetUndo(record);
+    if (!undoPlan.ok) {
+      hideToast();
+      ctx?.setStatus?.(undoPlan.message);
+      return;
+    }
+    writeBusy = true;
+    try {
+      let result;
+      try {
+        result = await ctx.host.applyPlan({
+          lockUid: record.entityUid,
+          guards: undoPlan.guards,
+          ops: undoPlan.ops,
+          verify: undoPlan.verify
+        });
+      } catch (error) {
+        console.error("[compass] facet undo", error);
+        result = { ok: false, reason: "failed" };
+      }
+      hideToast();
+      if (result?.ok) {
+        ctx?.setStatus?.("Undone.");
+      } else if (result?.reason === "changed") {
+        ctx?.setStatus?.("That block changed in Roam. Undo cancelled.");
+      } else {
+        ctx?.setStatus?.(facetWriteMessage(result?.reason));
+      }
+      ctx?.load?.();
+    } finally {
+      writeBusy = false;
+    }
+  }
+  function regionAtClientPoint(clientX, clientY, excludeRegionId) {
+    if (!layer || typeof layer.querySelectorAll !== "function") return null;
+    for (const regEl of layer.querySelectorAll(".compass-facet-region:not([data-status])")) {
+      const regId = regEl.dataset?.region;
+      if (!regId || regId === excludeRegionId) continue;
+      if (typeof regEl.getBoundingClientRect !== "function") continue;
+      const rect = regEl.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) continue;
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return regId;
+      }
+    }
+    return null;
+  }
+  function clearDropTargets() {
+    if (!layer || typeof layer.querySelectorAll !== "function") return;
+    for (const regEl of layer.querySelectorAll(".compass-facet-drop-target")) {
+      regEl.classList.remove("compass-facet-drop-target");
+    }
+  }
+  function cancelActivePointerOps() {
+    if (activeDrag) {
+      activeDrag.cardEl?.classList?.remove("compass-facets-card-dragging");
+      if (dragGhost) dragGhost.hidden = true;
+      clearDropTargets();
+      activeDrag = null;
+    }
+    if (activeResize) {
+      activeResize.regEl?.classList?.remove("compass-facet-resizing");
+      activeResize = null;
+    }
+  }
+  if (layer) {
+    register(layer, "pointerdown", (event) => {
+      if (event.button !== 0) return;
+      const resizeHandle = event.target?.closest?.(".compass-facet-resize");
+      if (resizeHandle) {
+        event.stopPropagation();
+        event.preventDefault();
+        const regionId = resizeHandle.dataset?.region;
+        const edge = resizeHandle.dataset?.edge || "se";
+        const regEl = resizeHandle.closest?.(".compass-facet-region");
+        if (!regionId || !regEl || !lastPreset) return;
+        const curW = parseFloat(regEl.style.width) || 200;
+        const curH = parseFloat(regEl.style.height) || 140;
+        activeResize = {
+          regionId,
+          edge,
+          regEl,
+          preset: lastPreset,
+          startX: event.clientX,
+          startY: event.clientY,
+          startW: curW,
+          startH: curH,
+          nextW: curW,
+          nextH: curH,
+          moved: false
+        };
+        regEl.classList.add("compass-facet-resizing");
+        return;
+      }
+      if (event.target?.closest?.(".compass-stack-head, .compass-stack-filter")) {
+        event.stopPropagation();
+        return;
+      }
+      const cardEl = event.target?.closest?.(".compass-facet-card[data-writable='true']");
+      if (cardEl && isWritableFacetPreset(lastPreset)) {
+        const uid = cardEl.dataset?.uid;
+        const fromRegion = cardEl.dataset?.region || "";
+        if (!uid) return;
+        activeDrag = {
+          uid,
+          fromRegion,
+          cardEl,
+          startX: event.clientX,
+          startY: event.clientY,
+          dragging: false,
+          targetRegion: null
+        };
+      }
+    });
+    register(layer, "dblclick", (event) => {
+      const resizeHandle = event.target?.closest?.(".compass-facet-resize");
+      if (!resizeHandle || !lastPreset) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const regionId = resizeHandle.dataset?.region;
+      if (!regionId) return;
+      const prev = { ...effectiveSizesFor(lastPreset) ?? {} };
+      delete prev[regionId];
+      ctx.guard(() => persistPresetSizes(lastPreset, prev))();
+    });
+    register(globalThis, "pointermove", (event) => {
+      if (activeResize) {
+        const dx2 = event.clientX - activeResize.startX;
+        const dy2 = event.clientY - activeResize.startY;
+        if (!activeResize.moved && Math.hypot(dx2, dy2) < 3) return;
+        activeResize.moved = true;
+        const zoom = ctx.state?.zoom || 1;
+        const nextW = activeResize.edge.includes("e") ? Math.max(140, Math.min(1200, Math.round(activeResize.startW + dx2 / zoom))) : activeResize.startW;
+        const nextH = activeResize.edge.includes("s") ? Math.max(84, Math.min(1200, Math.round(activeResize.startH + dy2 / zoom))) : activeResize.startH;
+        activeResize.nextW = nextW;
+        activeResize.nextH = nextH;
+        activeResize.regEl.style.width = `${nextW}px`;
+        activeResize.regEl.style.height = `${nextH}px`;
+        return;
+      }
+      if (!activeDrag) return;
+      const dx = event.clientX - activeDrag.startX;
+      const dy = event.clientY - activeDrag.startY;
+      if (!activeDrag.dragging && Math.hypot(dx, dy) < 5) return;
+      if (!activeDrag.dragging) {
+        activeDrag.dragging = true;
+        activeDrag.cardEl.classList.add("compass-facets-card-dragging");
+        const ghost = ensureDragGhost();
+        if (ghost) {
+          ghost.textContent = lastNodeByUid.get(activeDrag.uid)?.title ?? "";
+          ghost.hidden = false;
+        }
+      }
+      if (dragGhost && typeof ctx.dom.root.getBoundingClientRect === "function") {
+        const rootRect = ctx.dom.root.getBoundingClientRect();
+        dragGhost.style.left = `${event.clientX - rootRect.left + 12}px`;
+        dragGhost.style.top = `${event.clientY - rootRect.top + 12}px`;
+      }
+      const hitId = regionAtClientPoint(event.clientX, event.clientY, activeDrag.fromRegion);
+      const validHit = hitId && lastClassified?.categories?.some((c) => c.id === hitId && c.values?.length > 0) ? hitId : null;
+      activeDrag.targetRegion = validHit;
+      clearDropTargets();
+      if (validHit) {
+        const hitEl = layer.querySelector?.(`.compass-facet-region[data-region="${validHit}"]`);
+        hitEl?.classList?.add("compass-facet-drop-target");
+      }
+    });
+    const onPointerEnd = (event) => {
+      if (activeResize) {
+        const state2 = activeResize;
+        activeResize = null;
+        state2.regEl?.classList?.remove("compass-facet-resizing");
+        if (state2.moved) {
+          suppressNextClick = true;
+          ctx.later?.(() => {
+            suppressNextClick = false;
+          }, 0);
+          const prev = { ...effectiveSizesFor(state2.preset) ?? {} };
+          prev[state2.regionId] = { w: state2.nextW, h: state2.nextH };
+          ctx.guard(() => persistPresetSizes(state2.preset, prev))();
+        }
+        return;
+      }
+      if (!activeDrag) return;
+      const state = activeDrag;
+      activeDrag = null;
+      state.cardEl?.classList?.remove("compass-facets-card-dragging");
+      if (dragGhost) dragGhost.hidden = true;
+      clearDropTargets();
+      if (!state.dragging) return;
+      suppressNextClick = true;
+      ctx.later?.(() => {
+        suppressNextClick = false;
+      }, 0);
+      if (event.type === "pointercancel") return;
+      const dropRegion = regionAtClientPoint(event.clientX, event.clientY, state.fromRegion) ?? state.targetRegion;
+      if (dropRegion && dropRegion !== state.fromRegion) {
+        beginFacetDrop(state.uid, state.fromRegion, dropRegion);
+      }
+    };
+    register(globalThis, "pointerup", onPointerEnd);
+    register(globalThis, "pointercancel", onPointerEnd);
+  }
+  let backdrop = null;
+  let dialogEl = null;
+  let listEl = null;
+  let modeTitleEl = null;
+  let modeToggleBtn = null;
+  let formWrap = null;
+  let jsonWrap = null;
+  let jsonArea = null;
+  let errorsEl = null;
+  let loadedJsonSnapshot = "";
+  let catReorderDrag = null;
   function renderErrors(messages) {
     if (!errorsEl) return;
     errorsEl.replaceChildren();
@@ -13304,12 +15642,421 @@ function createFacets(ctx) {
     }
     errorsEl.hidden = false;
   }
-  function setEditorJson(presetObj) {
-    if (!jsonArea) return;
+  function currentDraftAsJsonText() {
+    if (!formDraft) return "{}";
+    const built = formToPreset(formDraft);
+    if (built.ok) return JSON.stringify(built.preset, null, 2);
+    const raw = {
+      id: formDraft.id || "custom-preset",
+      name: formDraft.name || "",
+      ...formDraft.help ? { help: formDraft.help } : {},
+      source: formDraft.source,
+      ...formDraft.source === "attribute" ? { attribute: formDraft.attribute } : {},
+      categories: formDraft.autoCategories && AUTO_SOURCES2.has(formDraft.source) ? "auto" : (formDraft.categories ?? []).map((row) => ({
+        ...row.id ? { id: row.id } : {},
+        label: row.label,
+        color: row.color,
+        ...formDraft.source === "rule" ? { match: row.match ?? {} } : { values: String(row.valuesText ?? "").split(",").map((s) => s.trim()).filter(Boolean) }
+      })),
+      layout: formDraft.layout,
+      edges: formDraft.edges !== false,
+      focusInCategory: formDraft.focusInCategory === true,
+      hideEmptyStatus: formDraft.hideEmptyStatus !== false,
+      ...formDraft.sizes ? { sizes: formDraft.sizes } : {},
+      ...formDraft.flowOrdered ? { flow: { ordered: true, captions: formDraft.flowCaptions ?? [] } } : {}
+    };
+    return JSON.stringify(raw, null, 2);
+  }
+  function setEditorPreset(presetObj, { keepMode = false } = {}) {
+    formDraft = presetToForm(presetObj);
+    if (!keepMode) editorMode = "form";
     const formatted = JSON.stringify(presetObj, null, 2);
-    jsonArea.value = formatted;
-    loadedJsonSnapshot = formatted;
+    if (jsonArea) {
+      jsonArea.value = formatted;
+      loadedJsonSnapshot = formatted;
+    }
     renderErrors([]);
+    syncEditorModeUi();
+    renderForm();
+  }
+  function syncEditorModeUi() {
+    if (!formWrap || !jsonWrap || !modeToggleBtn || !modeTitleEl) return;
+    const isJson = editorMode === "json";
+    formWrap.hidden = isJson;
+    jsonWrap.hidden = !isJson;
+    modeTitleEl.textContent = isJson ? "Preset JSON" : "Preset details";
+    modeToggleBtn.textContent = isJson ? "Edit as form" : "Edit as JSON";
+  }
+  function toggleEditorMode() {
+    if (editorMode === "form") {
+      const formatted = currentDraftAsJsonText();
+      if (jsonArea) {
+        jsonArea.value = formatted;
+        loadedJsonSnapshot = formatted;
+      }
+      editorMode = "json";
+      renderErrors([]);
+      syncEditorModeUi();
+      jsonArea?.focus({ preventScroll: true });
+      return;
+    }
+    const rawText = jsonArea?.value?.trim() ?? "";
+    if (!rawText) {
+      renderErrors(["Preset JSON cannot be empty."]);
+      return;
+    }
+    let parsed;
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      renderErrors(["Invalid JSON. Check quotes, commas, and brackets."]);
+      return;
+    }
+    const checked = validatePreset(parsed);
+    if (!checked.ok) {
+      renderErrors(checked.errors);
+      return;
+    }
+    formDraft = presetToForm(checked.preset);
+    editorMode = "form";
+    renderErrors([]);
+    syncEditorModeUi();
+    renderForm();
+  }
+  function moveCategoryRow(fromIndex, toIndex) {
+    if (!formDraft || !Array.isArray(formDraft.categories)) return;
+    const len = formDraft.categories.length;
+    if (fromIndex < 0 || fromIndex >= len || toIndex < 0 || toIndex >= len || fromIndex === toIndex) return;
+    const [moved] = formDraft.categories.splice(fromIndex, 1);
+    formDraft.categories.splice(toIndex, 0, moved);
+    renderForm();
+  }
+  function renderForm() {
+    if (!formWrap || !formDraft) return;
+    formWrap.replaceChildren();
+    const makeField = (labelText, control, extraClass = "") => {
+      const wrap = ctx.el("label", `compass-facets-field${extraClass ? ` ${extraClass}` : ""}`);
+      wrap.append(ctx.el("span", "compass-facets-field-label", labelText), control);
+      return wrap;
+    };
+    const topGrid = ctx.el("div", "compass-facets-form-grid");
+    const nameInput = ctx.el("input", "compass-facets-field-name");
+    nameInput.type = "text";
+    nameInput.value = formDraft.name;
+    nameInput.placeholder = "Preset name";
+    nameInput.setAttribute("aria-label", "Preset name");
+    nameInput.addEventListener("input", () => {
+      formDraft.name = nameInput.value;
+    });
+    topGrid.append(makeField("Name", nameInput));
+    const sourceSelect = ctx.el("select", "compass-facets-field-source");
+    sourceSelect.setAttribute("aria-label", "Source");
+    const sourceLabels = {
+      attribute: "Attribute",
+      role: "Role",
+      kind: "Kind",
+      type: "Type",
+      rule: "Rule"
+    };
+    for (const src of PRESET_SOURCES) {
+      const opt = ctx.el("option", "", sourceLabels[src] || src);
+      opt.value = src;
+      if (formDraft.source === src) opt.selected = true;
+      sourceSelect.append(opt);
+    }
+    sourceSelect.addEventListener("change", () => {
+      formDraft.source = sourceSelect.value;
+      if (!AUTO_SOURCES2.has(formDraft.source)) formDraft.autoCategories = false;
+      if (formDraft.source === "attribute" && !formDraft.attribute) {
+        const names = neighborAttributeNames(lastNeighborFacts);
+        formDraft.attribute = names[0] || "Status";
+      }
+      if (!formDraft.autoCategories && formDraft.categories.length < 2) {
+        while (formDraft.categories.length < 2) {
+          const idx = formDraft.categories.length;
+          formDraft.categories.push({
+            id: "",
+            label: `Category ${idx + 1}`,
+            color: HUES[idx % HUES.length],
+            values: [],
+            valuesText: "",
+            match: formDraft.source === "rule" ? { all: [{ field: "title", op: "contains", value: "" }] } : null,
+            matchJson: formDraft.source === "rule" ? '{"all":[{"field":"title","op":"contains","value":""}]}' : ""
+          });
+        }
+      }
+      renderForm();
+    });
+    topGrid.append(makeField("Source", sourceSelect));
+    formWrap.append(topGrid);
+    if (formDraft.source === "attribute") {
+      const attrInput = ctx.el("input", "compass-facets-field-attribute");
+      attrInput.type = "text";
+      attrInput.value = formDraft.attribute;
+      attrInput.placeholder = "Status";
+      attrInput.setAttribute("aria-label", "Attribute name");
+      attrInput.addEventListener("input", () => {
+        formDraft.attribute = attrInput.value;
+      });
+      attrInput.addEventListener("change", () => {
+        formDraft.attribute = attrInput.value;
+        renderForm();
+      });
+      const attrWrap = makeField("Attribute", attrInput, "compass-facets-field-wide");
+      const attrNames = neighborAttributeNames(lastNeighborFacts);
+      if (attrNames.length > 0) {
+        const chipRow = ctx.el("div", "compass-facets-val-suggestions");
+        for (const attrName of attrNames.slice(0, 8)) {
+          const chip = ctx.button("compass-facets-val-chip", attrName, `Use attribute ${attrName}`);
+          chip.addEventListener("click", () => {
+            formDraft.attribute = attrName;
+            renderForm();
+          });
+          chipRow.append(chip);
+        }
+        attrWrap.append(chipRow);
+      }
+      formWrap.append(attrWrap);
+    }
+    if (AUTO_SOURCES2.has(formDraft.source)) {
+      const autoLabel = ctx.el("label", "compass-facets-check");
+      const autoBox = ctx.el("input", "compass-facets-field-auto");
+      autoBox.type = "checkbox";
+      autoBox.checked = Boolean(formDraft.autoCategories);
+      autoBox.addEventListener("change", () => {
+        formDraft.autoCategories = autoBox.checked;
+        if (!formDraft.autoCategories && formDraft.categories.length < 2) {
+          const suggestions = formDraft.source === "attribute" ? neighborAttributeValues(lastNeighborFacts, formDraft.attribute) : [];
+          while (formDraft.categories.length < 2) {
+            const idx = formDraft.categories.length;
+            const suggested = suggestions[idx] || "";
+            formDraft.categories.push({
+              id: "",
+              label: suggested || `Category ${idx + 1}`,
+              color: HUES[idx % HUES.length],
+              values: suggested ? [suggested] : [],
+              valuesText: suggested,
+              match: null,
+              matchJson: ""
+            });
+          }
+        }
+        renderForm();
+      });
+      autoLabel.append(autoBox, ctx.el("span", "", "Automatic categories from current neighbors"));
+      formWrap.append(autoLabel);
+    }
+    if (!formDraft.autoCategories) {
+      const catSection = ctx.el("div", "compass-facets-cat-section");
+      const catHead = ctx.el("div", "compass-facets-cat-head");
+      catHead.append(ctx.el("span", "compass-facets-section-label", "Categories"));
+      const orderLabel = ctx.el("label", "compass-facets-check compass-facets-order-toggle");
+      const orderBox = ctx.el("input", "compass-facets-field-flow-ordered");
+      orderBox.type = "checkbox";
+      orderBox.checked = Boolean(formDraft.flowOrdered);
+      orderBox.addEventListener("change", () => {
+        formDraft.flowOrdered = orderBox.checked;
+        renderForm();
+      });
+      orderLabel.append(orderBox, ctx.el("span", "", "Show order"));
+      catHead.append(orderLabel);
+      catSection.append(catHead);
+      const catList = ctx.el("div", "compass-facets-cat-list");
+      const valueSuggestions = formDraft.source === "attribute" ? neighborAttributeValues(lastNeighborFacts, formDraft.attribute) : formDraft.source === "role" ? [...PRESET_ROLES] : formDraft.source === "kind" ? [...PRESET_KINDS] : [];
+      const rows = formDraft.categories;
+      for (let i = 0; i < rows.length; i += 1) {
+        const row = rows[i];
+        const rowEl = ctx.el("div", "compass-facets-cat-row");
+        rowEl.dataset.index = String(i);
+        const rowTop = ctx.el("div", "compass-facets-cat-row-top");
+        const handleBtn = ctx.button("compass-facets-cat-handle", "", "Drag to reorder category");
+        if (typeof ctx.iconSpan === "function") handleBtn.append(ctx.iconSpan("drag-handle-vertical"));
+        else handleBtn.textContent = "⋮⋮";
+        handleBtn.dataset.index = String(i);
+        handleBtn.addEventListener("pointerdown", (event) => {
+          if (event.button !== 0) return;
+          event.preventDefault();
+          event.stopPropagation();
+          catReorderDrag = { fromIndex: i, listEl: catList, overIndex: i };
+          rowEl.classList.add("is-reordering");
+        });
+        const labelInput = ctx.el("input", "compass-facets-cat-label");
+        labelInput.type = "text";
+        labelInput.value = row.label;
+        labelInput.placeholder = "Category label";
+        labelInput.setAttribute("aria-label", `Category ${i + 1} label`);
+        labelInput.addEventListener("input", () => {
+          row.label = labelInput.value;
+          row.id = "";
+        });
+        let valuesInput;
+        if (formDraft.source === "rule") {
+          valuesInput = ctx.el("input", "compass-facets-cat-values compass-facets-cat-rule");
+          valuesInput.type = "text";
+          valuesInput.value = row.matchJson || (row.match ? JSON.stringify(row.match) : "");
+          valuesInput.placeholder = '{"all":[{"field":"type","op":"is","value":"Task"}]}';
+          valuesInput.setAttribute("aria-label", `Category ${i + 1} rule JSON`);
+          valuesInput.addEventListener("input", () => {
+            row.matchJson = valuesInput.value;
+          });
+        } else {
+          valuesInput = ctx.el("input", "compass-facets-cat-values");
+          valuesInput.type = "text";
+          valuesInput.value = row.valuesText ?? "";
+          valuesInput.placeholder = "Values (comma-separated)";
+          valuesInput.setAttribute("aria-label", `Category ${i + 1} values`);
+          valuesInput.addEventListener("input", () => {
+            row.valuesText = valuesInput.value;
+          });
+        }
+        const delBtn = ctx.button("compass-facets-cat-delete", "", `Remove ${row.label || `category ${i + 1}`}`);
+        if (typeof ctx.iconSpan === "function") delBtn.append(ctx.iconSpan("cross"));
+        else delBtn.textContent = "×";
+        delBtn.addEventListener("click", () => {
+          formDraft.categories.splice(i, 1);
+          if (Array.isArray(formDraft.flowCaptions) && i < formDraft.flowCaptions.length) {
+            formDraft.flowCaptions.splice(i, 1);
+          }
+          renderForm();
+        });
+        rowTop.append(handleBtn, labelInput, valuesInput, delBtn);
+        rowEl.append(rowTop);
+        const hueRow = ctx.el("div", "compass-facets-cat-colors");
+        hueRow.setAttribute("role", "group");
+        hueRow.setAttribute("aria-label", `Category ${i + 1} color`);
+        for (const hue of HUES) {
+          const swatch = ctx.button("compass-facets-hue-btn", "", hue);
+          swatch.dataset.hue = hue;
+          swatch.style.setProperty("--compass-swatch-color", `var(--compass-hue-${hue})`);
+          const active = String(row.color ?? "").toLowerCase() === hue;
+          swatch.setAttribute("aria-pressed", active ? "true" : "false");
+          swatch.classList.toggle("is-active", active);
+          swatch.addEventListener("click", () => {
+            row.color = hue;
+            renderForm();
+          });
+          hueRow.append(swatch);
+        }
+        rowEl.append(hueRow);
+        if (valueSuggestions.length > 0 && formDraft.source !== "rule") {
+          const currentVals = new Set(
+            String(row.valuesText ?? "").split(",").map((s) => s.trim()).filter(Boolean)
+          );
+          const suggRow = ctx.el("div", "compass-facets-val-suggestions");
+          for (const val of valueSuggestions.slice(0, 10)) {
+            const chip = ctx.button(
+              `compass-facets-val-chip${currentVals.has(val) ? " is-picked" : ""}`,
+              val,
+              `Toggle value ${val}`
+            );
+            chip.dataset.value = val;
+            chip.addEventListener("click", () => {
+              const parts = String(row.valuesText ?? "").split(",").map((s) => s.trim()).filter(Boolean);
+              const existingIdx = parts.indexOf(val);
+              if (existingIdx >= 0) parts.splice(existingIdx, 1);
+              else parts.push(val);
+              row.valuesText = parts.join(", ");
+              row.values = parts;
+              renderForm();
+            });
+            suggRow.append(chip);
+          }
+          rowEl.append(suggRow);
+        }
+        catList.append(rowEl);
+        if (formDraft.flowOrdered && i < rows.length - 1) {
+          const between = ctx.el("div", "compass-facets-flow-between");
+          between.append(ctx.el("span", "compass-facets-flow-arrow-glyph", "↓"));
+          const capInput2 = ctx.el("input", "compass-facets-flow-caption");
+          capInput2.type = "text";
+          capInput2.dataset.step = String(i);
+          capInput2.value = formDraft.flowCaptions?.[i] ?? "";
+          capInput2.placeholder = "Step caption (optional)";
+          capInput2.setAttribute("aria-label", `Caption from category ${i + 1} to ${i + 2}`);
+          capInput2.addEventListener("input", () => {
+            if (!Array.isArray(formDraft.flowCaptions)) formDraft.flowCaptions = [];
+            formDraft.flowCaptions[i] = capInput2.value;
+          });
+          between.append(capInput2);
+          catList.append(between);
+        }
+      }
+      const addCatBtn = ctx.button("compass-facets-add-cat", "Add category");
+      addCatBtn.disabled = rows.length >= 7;
+      addCatBtn.addEventListener("click", () => {
+        if (formDraft.categories.length >= 7) return;
+        const usedHues = new Set(formDraft.categories.map((c) => String(c.color ?? "").toLowerCase()));
+        const nextHue = HUES.find((h) => !usedHues.has(h)) ?? HUES[formDraft.categories.length % HUES.length];
+        formDraft.categories.push({
+          id: "",
+          label: "",
+          color: nextHue,
+          values: [],
+          valuesText: "",
+          match: formDraft.source === "rule" ? { all: [{ field: "title", op: "contains", value: "" }] } : null,
+          matchJson: formDraft.source === "rule" ? '{"all":[{"field":"title","op":"contains","value":""}]}' : ""
+        });
+        renderForm();
+        const inputs = formWrap.querySelectorAll(".compass-facets-cat-label");
+        inputs[inputs.length - 1]?.focus?.();
+      });
+      catSection.append(catList, addCatBtn);
+      formWrap.append(catSection);
+    }
+    const optGrid = ctx.el("div", "compass-facets-form-grid compass-facets-options-grid");
+    const layoutSelect = ctx.el("select", "compass-facets-field-layout");
+    layoutSelect.setAttribute("aria-label", "Layout");
+    const layoutLabels = {
+      circular: "Circular",
+      concentric: "Concentric rings",
+      horizontal: "Horizontal columns",
+      vertical: "Vertical rows",
+      quadrants: "Quadrants (4)"
+    };
+    for (const lay of PRESET_LAYOUTS) {
+      const opt = ctx.el("option", "", layoutLabels[lay] || lay);
+      opt.value = lay;
+      if (formDraft.layout === lay) opt.selected = true;
+      layoutSelect.append(opt);
+    }
+    layoutSelect.addEventListener("change", () => {
+      formDraft.layout = layoutSelect.value;
+    });
+    optGrid.append(makeField("Layout", layoutSelect));
+    const centerSelect = ctx.el("select", "compass-facets-field-center");
+    centerSelect.setAttribute("aria-label", "Where the center sits");
+    for (const [val, text] of [["outside", "Outside categories"], ["inside", "Inside its category"]]) {
+      const opt = ctx.el("option", "", text);
+      opt.value = val;
+      if ((formDraft.focusInCategory ? "inside" : "outside") === val) opt.selected = true;
+      centerSelect.append(opt);
+    }
+    centerSelect.addEventListener("change", () => {
+      formDraft.focusInCategory = centerSelect.value === "inside";
+    });
+    optGrid.append(makeField("Center sits", centerSelect));
+    const unmatchedSelect = ctx.el("select", "compass-facets-field-unmatched");
+    unmatchedSelect.setAttribute("aria-label", "Unmatched neighbors");
+    for (const [val, text] of [["hide-empty", "Hide Unassigned when empty"], ["always-show", "Always show Unassigned"]]) {
+      const opt = ctx.el("option", "", text);
+      opt.value = val;
+      if ((formDraft.hideEmptyStatus ? "hide-empty" : "always-show") === val) opt.selected = true;
+      unmatchedSelect.append(opt);
+    }
+    unmatchedSelect.addEventListener("change", () => {
+      formDraft.hideEmptyStatus = unmatchedSelect.value === "hide-empty";
+    });
+    optGrid.append(makeField("Unmatched neighbors", unmatchedSelect));
+    formWrap.append(optGrid);
+    const edgesLabel = ctx.el("label", "compass-facets-check");
+    const edgesBox = ctx.el("input", "compass-facets-field-edges");
+    edgesBox.type = "checkbox";
+    edgesBox.checked = formDraft.edges !== false;
+    edgesBox.addEventListener("change", () => {
+      formDraft.edges = edgesBox.checked;
+    });
+    edgesLabel.append(edgesBox, ctx.el("span", "", "Show lines from center to categories"));
+    formWrap.append(edgesLabel);
   }
   function refreshEditorList(selectedId = null) {
     if (!listEl) return;
@@ -13336,16 +16083,14 @@ function createFacets(ctx) {
       if (!item.builtin) {
         const editBtn = ctx.button("compass-facets-action-edit", "Edit", `Edit ${item.name}`);
         editBtn.addEventListener("click", () => {
-          setEditorJson(stripBuiltin(item));
-          jsonArea?.focus();
+          setEditorPreset(stripBuiltin(item), { keepMode: true });
         });
         actions.append(editBtn);
       }
       const dupBtn = ctx.button("compass-facets-action-duplicate", "Duplicate", `Duplicate ${item.name}`);
       dupBtn.addEventListener("click", () => {
         const copy = uniqueCopyPreset(item, list);
-        setEditorJson(copy);
-        jsonArea?.focus();
+        setEditorPreset(copy, { keepMode: true });
       });
       actions.append(dupBtn);
       if (!item.builtin) {
@@ -13367,7 +16112,10 @@ function createFacets(ctx) {
             }
             const updatedAll = allPresets(nextList);
             const fallbackActive = findPreset(updatedAll, wasSelected ? BUILTIN_PRESETS[0].id : viewSelection().preset);
-            setEditorJson(fallbackActive.builtin ? uniqueCopyPreset(fallbackActive, updatedAll) : stripBuiltin(fallbackActive));
+            setEditorPreset(
+              fallbackActive.builtin ? uniqueCopyPreset(fallbackActive, updatedAll) : stripBuiltin(fallbackActive),
+              { keepMode: true }
+            );
             refreshEditorList(fallbackActive.id);
           })();
         });
@@ -13378,26 +16126,32 @@ function createFacets(ctx) {
     }
   }
   async function handleSavePreset() {
-    if (!jsonArea) return;
-    const rawText = jsonArea.value.trim();
-    if (!rawText) {
-      renderErrors(["Paste or write a preset JSON object before saving."]);
-      return;
+    let checked;
+    if (editorMode === "json") {
+      if (!jsonArea) return;
+      const rawText = jsonArea.value.trim();
+      if (!rawText) {
+        renderErrors(["Paste or write a preset JSON object before saving."]);
+        return;
+      }
+      let parsed;
+      try {
+        parsed = JSON.parse(rawText);
+      } catch {
+        renderErrors(["Invalid JSON. Check quotes, commas, and brackets."]);
+        return;
+      }
+      checked = validatePreset(parsed);
+    } else {
+      checked = formToPreset(formDraft);
     }
-    let parsed;
-    try {
-      parsed = JSON.parse(rawText);
-    } catch {
-      renderErrors(["Invalid JSON. Check quotes, commas, and brackets."]);
-      return;
-    }
-    const checked = validatePreset(parsed);
     if (!checked.ok) {
       renderErrors(checked.errors);
       return;
     }
     renderErrors([]);
     const saved = checked.preset;
+    sessionSizesByPreset.delete(saved.id);
     const existingValid = [];
     for (const item of readCustomList()) {
       const res = validatePreset(item);
@@ -13408,13 +16162,14 @@ function createFacets(ctx) {
     else existingValid.push(saved);
     await ctx?.saveSetting?.(SETTING_IDS.facetsPresets, existingValid);
     await selectPreset(saved.id);
-    setEditorJson(stripBuiltin(saved));
+    setEditorPreset(stripBuiltin(saved), { keepMode: true });
     refreshEditorList(saved.id);
     ctx?.setStatus?.(`Saved preset "${saved.name}".`);
   }
   function closePresetEditor({ restoreFocus = true } = {}) {
     if (!editorOpen || !backdrop) return;
     editorOpen = false;
+    catReorderDrag = null;
     backdrop.hidden = true;
     renderErrors([]);
     if (!restoreFocus) return;
@@ -13437,33 +16192,39 @@ function createFacets(ctx) {
     head.append(title, closeBtn);
     const body = ctx.el("div", "compass-facets-dialog-body");
     const sidebar = ctx.el("div", "compass-facets-dialog-sidebar");
-    const sidebarLabel = ctx.el("div", "compass-facets-section-label", "Presets");
+    const sidebarHead = ctx.el("div", "compass-facets-sidebar-head");
+    sidebarHead.append(ctx.el("div", "compass-facets-section-label", "Presets"));
+    const newPresetBtn = ctx.button("compass-facets-new", "New", "Create new preset");
+    sidebarHead.append(newPresetBtn);
     listEl = ctx.el("div", "compass-facets-preset-list");
-    sidebar.append(sidebarLabel, listEl);
+    sidebar.append(sidebarHead, listEl);
     const editorPane = ctx.el("div", "compass-facets-dialog-editor");
-    const editorLabel = ctx.el("div", "compass-facets-section-label", "Preset JSON");
+    const editorHead = ctx.el("div", "compass-facets-editor-head");
+    modeTitleEl = ctx.el("div", "compass-facets-section-label", "Preset details");
+    modeToggleBtn = ctx.button("compass-facets-mode-toggle", "Edit as JSON");
+    editorHead.append(modeTitleEl, modeToggleBtn);
+    formWrap = ctx.el("div", "compass-facets-form");
+    jsonWrap = ctx.el("div", "compass-facets-json-wrap");
+    jsonWrap.hidden = true;
     jsonArea = ctx.el("textarea", "compass-facets-json");
     jsonArea.rows = 14;
     jsonArea.spellcheck = false;
     jsonArea.setAttribute("aria-label", "Preset JSON");
+    jsonWrap.append(jsonArea);
     errorsEl = ctx.el("ul", "compass-facets-errors");
     errorsEl.hidden = true;
     const actionRow = ctx.el("div", "compass-facets-editor-actions compass-panel-actions");
-    const saveBtn = ctx.button("compass-facets-save compass-btn-primary", "Save");
-    const cancelBtn = ctx.button("compass-facets-cancel", "Cancel");
     const copyBtn = ctx.button("compass-facets-copy", "Copy JSON");
     const importBtn = ctx.button("compass-facets-import", "Import");
-    actionRow.append(saveBtn, cancelBtn, copyBtn, importBtn);
-    editorPane.append(editorLabel, jsonArea, errorsEl, actionRow);
+    const cancelBtn = ctx.button("compass-facets-cancel", "Cancel");
+    const saveBtn = ctx.button("compass-facets-save compass-btn-primary", "Save");
+    actionRow.append(copyBtn, importBtn, cancelBtn, saveBtn);
+    editorPane.append(editorHead, formWrap, jsonWrap, errorsEl, actionRow);
     body.append(sidebar, editorPane);
     dialogEl.append(head, body);
     backdrop.append(dialogEl);
     if (ctx.lifecycle?.node) ctx.lifecycle.node(backdrop, ctx.dom.root);
     else ctx.dom.root.append(backdrop);
-    const register = (target, event, handler) => {
-      if (ctx.lifecycle?.event) ctx.lifecycle.event(target, event, handler);
-      else target.addEventListener(event, handler);
-    };
     register(backdrop, "pointerdown", (event) => {
       event.stopPropagation();
     });
@@ -13472,9 +16233,16 @@ function createFacets(ctx) {
     });
     register(closeBtn, "click", () => closePresetEditor());
     register(cancelBtn, "click", () => closePresetEditor());
+    register(modeToggleBtn, "click", () => toggleEditorMode());
+    register(newPresetBtn, "click", () => {
+      const list = allPresets(readCustomList());
+      setEditorPreset(newBlankPreset(list), { keepMode: false });
+      formWrap?.querySelector?.(".compass-facets-field-name")?.focus?.();
+    });
     register(saveBtn, "click", ctx.guard(() => handleSavePreset()));
     register(copyBtn, "click", ctx.guard(async () => {
-      const ok = await copyText(jsonArea.value);
+      const text = editorMode === "json" ? jsonArea.value : currentDraftAsJsonText();
+      const ok = await copyText(text);
       ctx?.setStatus?.(ok ? "Copied preset JSON." : "Could not copy JSON.");
     }));
     register(importBtn, "click", ctx.guard(async () => {
@@ -13485,6 +16253,10 @@ function createFacets(ctx) {
         } catch {
           clip = "";
         }
+      }
+      if (editorMode !== "json") {
+        editorMode = "json";
+        syncEditorModeUi();
       }
       if (clip.trim() && clip.trim() !== jsonArea.value.trim()) {
         jsonArea.value = clip;
@@ -13502,6 +16274,36 @@ function createFacets(ctx) {
         jsonArea.focus();
       }
     }));
+    register(globalThis, "pointermove", (event) => {
+      if (!catReorderDrag) return;
+      const rows = [...catReorderDrag.listEl.querySelectorAll(".compass-facets-cat-row")];
+      let targetIdx = catReorderDrag.overIndex;
+      for (const rowEl of rows) {
+        const rect = rowEl.getBoundingClientRect();
+        if (event.clientY >= rect.top && event.clientY <= rect.bottom) {
+          targetIdx = Number(rowEl.dataset.index);
+          break;
+        }
+      }
+      catReorderDrag.overIndex = targetIdx;
+      for (const rowEl of rows) {
+        const idx = Number(rowEl.dataset.index);
+        rowEl.classList.toggle("is-drop-above", idx === targetIdx && targetIdx < catReorderDrag.fromIndex);
+        rowEl.classList.toggle("is-drop-below", idx === targetIdx && targetIdx > catReorderDrag.fromIndex);
+      }
+    });
+    const finishCatReorder = () => {
+      if (!catReorderDrag) return;
+      const { fromIndex, overIndex } = catReorderDrag;
+      catReorderDrag = null;
+      if (Number.isInteger(overIndex) && overIndex !== fromIndex) {
+        moveCategoryRow(fromIndex, overIndex);
+      } else {
+        renderForm();
+      }
+    };
+    register(globalThis, "pointerup", finishCatReorder);
+    register(globalThis, "pointercancel", finishCatReorder);
     register(backdrop, "keydown", (event) => {
       if (!editorOpen) return;
       if (event.key === "Escape") return;
@@ -13528,7 +16330,8 @@ function createFacets(ctx) {
         event.stopPropagation();
         return;
       }
-      if (event.target !== jsonArea && event.key !== "Enter" && event.key !== " ") {
+      const isField = event.target?.matches?.("input, textarea, select");
+      if (!isField && event.key !== "Enter" && event.key !== " ") {
         event.stopPropagation();
       }
     });
@@ -13539,11 +16342,29 @@ function createFacets(ctx) {
     returnFocusEl = globalThis.document?.activeElement ?? null;
     const list = allPresets(readCustomList());
     const active = findPreset(list, viewSelection().preset);
-    setEditorJson(active.builtin ? uniqueCopyPreset(active, list) : stripBuiltin(active));
+    setEditorPreset(active.builtin ? uniqueCopyPreset(active, list) : stripBuiltin(active), { keepMode: false });
     refreshEditorList(active.id);
     backdrop.hidden = false;
     editorOpen = true;
-    jsonArea?.focus({ preventScroll: true });
+    formWrap?.querySelector?.(".compass-facets-field-name")?.focus?.({ preventScroll: true });
+  }
+  function presets() {
+    return allPresets(readCustomList()).map(({ id, name, builtin }) => ({ id, name, builtin }));
+  }
+  function classified() {
+    if (viewSelection().view !== "facets") return null;
+    return lastClassified;
+  }
+  function clearView() {
+    lastClassified = null;
+    lastPreset = null;
+    lastRenderContext = null;
+    currentGearBtn = null;
+    openFilterRegion = null;
+    categoryFilters.clear();
+    cancelActivePointerOps();
+    closeConfirmDialog();
+    if (layer) layer.replaceChildren();
   }
   function buildCenterCard(hood, box, factMap = null) {
     const element = ctx.el("div", "compass-node compass-node-center");
@@ -13632,6 +16453,31 @@ function createFacets(ctx) {
       }
     };
   }
+  function populateStackCards(listContainer, reg, renderInfo) {
+    listContainer.replaceChildren();
+    const { nodeByUid, hiddenByLenses, factsMap, showLabels, result, catLabelById, writable } = renderInfo;
+    const query = categoryFilters.get(reg.id) ?? "";
+    const rawUids = reg.allUids ?? reg.uids ?? [];
+    const filteredUids = filterNodesByKeyword(rawUids, nodeByUid, query);
+    if (!filteredUids.length) {
+      listContainer.append(ctx.el("div", "compass-stack-empty", "No matching cards."));
+      return filteredUids.length;
+    }
+    for (const uid of filteredUids) {
+      const node = nodeByUid.get(uid);
+      if (!node) continue;
+      const cardEl = buildCardElement(ctx, node, reg.id, `${reg.id}:${uid}`, {
+        hiddenByLenses,
+        factsMap,
+        showLabels,
+        result,
+        catLabelById,
+        writable
+      });
+      listContainer.append(cardEl);
+    }
+    return filteredUids.length;
+  }
   function renderView({ hood, settings }) {
     const state = viewSelection(settings);
     if (state.view !== "facets") {
@@ -13641,11 +16487,14 @@ function createFacets(ctx) {
     if (!hood || !layer) return null;
     const list = allPresets(readCustomList(settings));
     const preset = findPreset(list, state.preset);
+    lastPreset = preset;
     const neighbors = (hood.nodes ?? []).filter((node) => node && node.kind !== "group");
     layer.replaceChildren();
     const headH = headerHeight(hood.center?.title ?? "", false);
     if (neighbors.length === 0) {
       lastClassified = classify(preset, []);
+      lastNeighborFacts = [];
+      lastNodeByUid = /* @__PURE__ */ new Map();
       const centerBox = { x: 0, y: 0, w: 240, h: headH };
       const emptyEl = ctx.el("p", "compass-facets-empty", "Nothing is connected here yet.");
       emptyEl.style.transform = `translate(-160px, ${centerBox.h / 2 + 28}px)`;
@@ -13667,49 +16516,176 @@ function createFacets(ctx) {
     }
     const queryNodes = hood.center?.uid ? [hood.center, ...neighbors] : neighbors;
     const factsMap = ctx.facts(queryNodes);
+    lastFactsMap = factsMap;
     const neighborFacts = neighbors.map((node) => factsMap.get(node.uid)).filter(Boolean);
+    lastNeighborFacts = neighborFacts;
     const result = classify(preset, neighborFacts);
     lastClassified = result;
+    const nodeByUid = new Map(neighbors.map((node) => [node.uid, node]));
+    lastNodeByUid = nodeByUid;
     let focusCategory = null;
     if (preset.focusInCategory && hood.center?.uid) {
       const centerFact = factsMap.get(hood.center.uid);
       focusCategory = centerCategory(preset, centerFact, result.categories);
     }
+    const filteredRegions = /* @__PURE__ */ new Set();
+    for (const [regId, query] of categoryFilters) {
+      if (query.trim()) filteredRegions.add(regId);
+    }
+    if (openFilterRegion) filteredRegions.add(openFilterRegion);
+    const classifiedForLayout = {
+      ...result,
+      categories: result.categories.map((cat) => {
+        const query = categoryFilters.get(cat.id) ?? "";
+        const filtered = query.trim() ? filterNodesByKeyword(cat.uids, nodeByUid, query) : cat.uids;
+        return { ...cat, uids: filtered, totalCount: cat.uids.length, allUids: cat.uids };
+      }),
+      unassigned: categoryFilters.get("unassigned")?.trim() ? filterNodesByKeyword(result.unassigned, nodeByUid, categoryFilters.get("unassigned")) : result.unassigned,
+      conflicting: categoryFilters.get("conflicting")?.trim() ? filterNodesByKeyword(result.conflicting, nodeByUid, categoryFilters.get("conflicting")) : result.conflicting
+    };
     const expandedRegions = expandedSetFor(hood.center?.uid, preset.id);
-    const geo = layoutFacets(result, { focusCategory, expandedRegions, center: { w: 240, h: headH } });
+    const activeSizes = effectiveSizesFor(preset);
+    const geo = layoutFacets(classifiedForLayout, {
+      focusCategory,
+      expandedRegions,
+      center: { w: 240, h: headH },
+      sizes: activeSizes,
+      scrollOverflow: preset.layout !== "concentric",
+      filteredRegions
+    });
     if (geo.fallback === "circular" && !warnedFallbacks.has(preset.id)) {
       warnedFallbacks.add(preset.id);
       ctx?.setStatus?.("Quadrants needs four categories. Showing a circle instead.");
     }
     const isConcentric = preset.layout === "concentric" && !geo.fallback;
+    const writable = isWritableFacetPreset(preset);
+    const catLabelById = new Map(result.categories.map((cat) => [cat.id, cat.label]));
+    const totalCountById = new Map([
+      ...result.categories.map((cat) => [cat.id, cat.uids.length]),
+      ["unassigned", result.unassigned.length],
+      ["conflicting", result.conflicting.length]
+    ]);
+    const allUidsById = new Map([
+      ...result.categories.map((cat) => [cat.id, cat.uids]),
+      ["unassigned", result.unassigned],
+      ["conflicting", result.conflicting]
+    ]);
+    const hiddenByLenses = ctx?.features?.get?.("lenses")?.hiddenFor?.(neighbors);
+    const showLabels = settings?.labels !== false;
+    const renderInfo = { nodeByUid, hiddenByLenses, factsMap, showLabels, result, catLabelById, writable };
+    lastRenderContext = renderInfo;
     const orderedRegions = isConcentric ? [
       ...[...geo.regions.filter((reg) => reg.status === null)].reverse(),
       ...geo.regions.filter((reg) => reg.status !== null)
     ] : geo.regions;
+    const drawnNodes = [];
+    const seenDrawn = /* @__PURE__ */ new Set();
+    const recordDrawn = (node) => {
+      if (!node || seenDrawn.has(node.uid)) return;
+      seenDrawn.add(node.uid);
+      drawnNodes.push(node);
+    };
+    let focusFilterInput = null;
     const regionContainer = ctx.el("div", "compass-facets-regions");
     for (const reg of orderedRegions) {
+      const regAllUids = allUidsById.get(reg.id) ?? reg.uids ?? [];
+      const regTotal = totalCountById.get(reg.id) ?? reg.totalCount ?? reg.count;
+      const activeQuery = categoryFilters.get(reg.id) ?? "";
+      const isStack = !isConcentric && (reg.scrollable || Boolean(activeQuery.trim()) || openFilterRegion === reg.id);
       const classes = ["compass-facet-region"];
       if (reg.status) classes.push("compass-facet-region-status");
       if (isConcentric && !reg.status) classes.push("compass-facet-region-ring");
+      if (isStack) classes.push("compass-stack");
       const regEl = ctx.el("div", classes.join(" "));
       regEl.dataset.paint = "region";
       regEl.dataset.region = reg.id;
       if (reg.status) regEl.dataset.status = reg.status;
-      else if (reg.color) {
-        const cssColor = isHue(reg.color) ? `var(--compass-hue-${reg.color.toLowerCase()})` : reg.color;
-        regEl.style.setProperty("--compass-facet-color", cssColor);
-      }
+      else regEl.style.setProperty("--compass-facet-color", facetColorCss(reg, preset));
       const labelEl = ctx.el("div", "compass-region-label");
       const nameSpan = ctx.el("span", "compass-region-name", reg.label);
-      const countSpan = ctx.el("span", "compass-region-count", String(reg.count));
-      labelEl.append(nameSpan, " ", countSpan);
-      regEl.append(labelEl);
+      if (isStack) {
+        const stackHead = ctx.el("div", "compass-stack-head");
+        const stackList = ctx.el("div", "compass-stack-list");
+        stackList.style.setProperty("--compass-stack-cols", String(reg.cols || 1));
+        const formatStackSummary = (matchedCount) => {
+          const shownCount = activeQuery.trim() ? matchedCount : Math.min(reg.fitCount || matchedCount, regTotal);
+          return `${shownCount} of ${regTotal}`;
+        };
+        if (openFilterRegion === reg.id) {
+          const filterInput = ctx.el("input", "compass-stack-filter");
+          filterInput.type = "search";
+          filterInput.value = activeQuery;
+          filterInput.placeholder = "Filter…";
+          filterInput.setAttribute("aria-label", `Filter ${reg.label}`);
+          filterInput.addEventListener("pointerdown", (event) => event.stopPropagation());
+          filterInput.addEventListener("input", () => {
+            categoryFilters.set(reg.id, filterInput.value);
+            const matchedCount = populateStackCards(
+              stackList,
+              { ...reg, allUids: regAllUids },
+              renderInfo
+            );
+            stackHead.dataset.summary = `${matchedCount} of ${regTotal}`;
+          });
+          filterInput.addEventListener("keydown", (event) => {
+            if (event.key === "Escape") {
+              event.preventDefault();
+              event.stopPropagation();
+              categoryFilters.delete(reg.id);
+              openFilterRegion = null;
+              ctx?.render?.();
+            }
+          });
+          filterInput.addEventListener("blur", () => {
+            if (!filterInput.value.trim() && openFilterRegion === reg.id) {
+              categoryFilters.delete(reg.id);
+              openFilterRegion = null;
+              ctx?.render?.();
+            }
+          });
+          stackHead.append(filterInput);
+          focusFilterInput = filterInput;
+        } else {
+          const headBtn = ctx.button(
+            "compass-stack-head-btn",
+            formatStackSummary(reg.count),
+            `Filter ${reg.label}`
+          );
+          headBtn.addEventListener("pointerdown", (event) => event.stopPropagation());
+          headBtn.addEventListener("click", (event) => {
+            event.preventDefault();
+            event.stopPropagation();
+            openFilterRegion = reg.id;
+            ctx?.render?.();
+          });
+          stackHead.append(headBtn);
+        }
+        labelEl.append(nameSpan, stackHead);
+        regEl.append(labelEl);
+        populateStackCards(stackList, { ...reg, allUids: regAllUids }, renderInfo);
+        for (const uid of reg.uids ?? []) recordDrawn(nodeByUid.get(uid));
+        regEl.append(stackList);
+      } else {
+        const countSpan = ctx.el("span", "compass-region-count", String(reg.count));
+        labelEl.append(nameSpan, " ", countSpan);
+        regEl.append(labelEl);
+      }
+      if (!isConcentric && !reg.status) {
+        for (const edge of ["e", "s", "se"]) {
+          const handle = ctx.el("div", `compass-facet-resize compass-facet-resize-${edge}`);
+          handle.dataset.region = reg.id;
+          handle.dataset.edge = edge;
+          handle.title = "Drag to resize · Double-click to reset";
+          regEl.append(handle);
+        }
+      }
       placeBox(regEl, reg);
       regionContainer.append(regEl);
     }
     layer.append(regionContainer);
     const regionCurves = preset.edges !== false ? facetEdges(geo) : [];
-    if (regionCurves.length > 0) {
+    const flowArrows = preset.flow?.ordered ? facetFlowArrows(geo, preset) : [];
+    if (regionCurves.length > 0 || flowArrows.length > 0) {
       const edgeSvg = ctx.svg("svg", "compass-edges compass-facets-edges");
       edgeSvg.setAttribute("width", "1");
       edgeSvg.setAttribute("height", "1");
@@ -13721,48 +16697,39 @@ function createFacets(ctx) {
         group.append(line);
         edgeSvg.append(group);
       }
+      for (const arrow of flowArrows) {
+        const group = ctx.svg("g", "compass-facet-flow");
+        group.dataset.from = arrow.fromId;
+        group.dataset.to = arrow.toId;
+        const line = ctx.svg("path", "compass-facet-flow-line");
+        line.setAttribute("d", arrow.d);
+        const head = ctx.svg("path", "compass-facet-flow-head");
+        head.setAttribute("d", arrow.arrowD);
+        group.append(line, head);
+        if (arrow.caption) {
+          const text = ctx.svg("text", "compass-facet-flow-caption");
+          text.setAttribute("x", String(arrow.midX));
+          text.setAttribute("y", String(arrow.midY - 6));
+          text.textContent = arrow.caption;
+          group.append(text);
+        }
+        edgeSvg.append(group);
+      }
       layer.append(edgeSvg);
     }
-    const nodeByUid = new Map(neighbors.map((node) => [node.uid, node]));
-    const catLabelById = new Map(result.categories.map((cat) => [cat.id, cat.label]));
-    const hiddenByLenses = ctx?.features?.get?.("lenses")?.hiddenFor?.(neighbors);
-    const drawnNodes = [];
     layer.append(buildCenterCard(hood, geo.center, factsMap));
-    const showLabels = settings?.labels !== false;
     for (const item of geo.items) {
       const node = nodeByUid.get(item.uid);
       if (!node) continue;
-      drawnNodes.push(node);
-      const cardEl = ctx.el("div", "compass-node compass-facet-card");
-      cardEl.dataset.uid = node.uid;
-      cardEl.dataset.key = item.key;
-      cardEl.dataset.zone = node.zone;
-      cardEl.dataset.region = item.zone;
-      cardEl.dataset.style = node.style;
-      cardEl.dataset.kind = node.kind;
-      cardEl.tabIndex = 0;
-      cardEl.setAttribute("role", "button");
-      if (hiddenByLenses instanceof Set && hiddenByLenses.has(node.uid)) {
-        cardEl.classList.add("compass-fade");
-      }
-      if (typeof ctx.typeInfo === "function" && typeof ctx.iconSpan === "function") {
-        const info = ctx.typeInfo(node, factsMap);
-        ctx.applyHue?.(cardEl, info.hue);
-        cardEl.append(ctx.iconSpan(info.icon, "compass-node-icon"));
-      }
-      const hasAlias = showLabels && typeof node.alias === "string" && node.alias.length > 0;
-      const visibleTitle = hasAlias ? node.alias : node.title;
-      cardEl.append(fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node.parts));
-      const matchedIds = result.matches?.[node.uid];
-      if (Array.isArray(matchedIds) && matchedIds.length > 1) {
-        const matchedLabels = matchedIds.map((id) => catLabelById.get(id) || id).join(", ");
-        cardEl.title = `${node.title} — Matches: ${matchedLabels}`;
-        cardEl.setAttribute("aria-label", `${node.title}, Conflicting (${matchedLabels})`);
-      } else {
-        const why = node.label ? ` — ${node.label}` : "";
-        cardEl.title = `${node.title}${why}`;
-        cardEl.setAttribute("aria-label", `${node.title}${why}`);
-      }
+      recordDrawn(node);
+      const cardEl = buildCardElement(ctx, node, item.zone, item.key, {
+        hiddenByLenses,
+        factsMap,
+        showLabels,
+        result,
+        catLabelById,
+        writable
+      });
       placeBox(cardEl, item);
       layer.append(cardEl);
     }
@@ -13785,6 +16752,16 @@ function createFacets(ctx) {
     }
     const header = buildHeader(preset, geo.bounds);
     layer.prepend(header.element);
+    if (focusFilterInput && typeof focusFilterInput.focus === "function") {
+      focusFilterInput.focus({ preventScroll: true });
+      const end = focusFilterInput.value.length;
+      if (typeof focusFilterInput.setSelectionRange === "function") {
+        try {
+          focusFilterInput.setSelectionRange(end, end);
+        } catch {
+        }
+      }
+    }
     return {
       view: "facets",
       geometry: {
@@ -13797,6 +16774,24 @@ function createFacets(ctx) {
         nodes: drawnNodes
       }
     };
+  }
+  function onStageClick(event) {
+    if (suppressNextClick) {
+      suppressNextClick = false;
+      return true;
+    }
+    if (event?.target?.closest?.(".compass-stack-head, .compass-stack-filter, .compass-facet-resize, .compass-facets-toast, .compass-facets-confirm")) {
+      return true;
+    }
+    return false;
+  }
+  function onWheel(event) {
+    const list = event?.target?.closest?.(".compass-stack-list");
+    if (!list) return false;
+    if (list.scrollHeight > list.clientHeight + 1) {
+      return true;
+    }
+    return false;
   }
   function commands() {
     const list = allPresets(readCustomList());
@@ -13835,12 +16830,36 @@ function createFacets(ctx) {
     ];
   }
   function onEscape() {
+    if (pendingConfirm && confirmBackdrop && !confirmBackdrop.hidden) {
+      closeConfirmDialog();
+      return true;
+    }
+    if (openFilterRegion) {
+      categoryFilters.delete(openFilterRegion);
+      openFilterRegion = null;
+      ctx?.render?.();
+      return true;
+    }
+    if (activeDrag || activeResize) {
+      cancelActivePointerOps();
+      return true;
+    }
     if (!editorOpen) return false;
     closePresetEditor({ restoreFocus: true });
     return true;
   }
+  function onNavigate(info) {
+    if (info?.changed) {
+      openFilterRegion = null;
+      categoryFilters.clear();
+      closeConfirmDialog();
+      cancelActivePointerOps();
+    }
+  }
   function onClose() {
     closePresetEditor({ restoreFocus: false });
+    closeConfirmDialog();
+    hideToast();
     helpOpen = false;
     clearView();
   }
@@ -13858,9 +16877,12 @@ function createFacets(ctx) {
     openPresetEditor,
     renderView,
     clearView,
+    onStageClick,
+    onWheel,
     commands,
     stageMenu,
     onEscape,
+    onNavigate,
     onClose,
     onSettings
   };
@@ -18786,14 +21808,14 @@ var FORBIDDEN2 = [":harc", ":entity/attrs", ":attr/proxy"];
 function same2(a, b) {
   return String(a ?? "").trim().toLowerCase() === String(b ?? "").trim().toLowerCase();
 }
-function hasForbidden(ops) {
+function hasForbidden2(ops) {
   return ops.some((op) => FORBIDDEN2.some((token) => String(op?.string ?? "").includes(token)));
 }
 function unlinkRefused(reason) {
   return { ops: [], reason, removesBlock: false, removesLabels: 0 };
 }
 function safeUnlink(ops, removesBlock, removesLabels = 0) {
-  if (hasForbidden(ops)) return unlinkRefused("forbidden");
+  if (hasForbidden2(ops)) return unlinkRefused("forbidden");
   return {
     ops,
     reason: null,
@@ -18805,7 +21827,7 @@ function flipRefused(reason) {
   return { ops: [], reason, guards: [] };
 }
 function safeFlip(ops, guards) {
-  if (hasForbidden(ops)) return flipRefused("forbidden");
+  if (hasForbidden2(ops)) return flipRefused("forbidden");
   return { ops, reason: null, guards };
 }
 function refsIn2(string) {
@@ -19982,10 +23004,10 @@ function createBoards(ctx) {
     dialog.setAttribute("aria-label", "Send map to board");
     const summary = el2("p", "compass-board-summary");
     dialog.append(summary);
-    const refused3 = !full && plan.cards.length > BASIC_LIMIT;
+    const refused4 = !full && plan.cards.length > BASIC_LIMIT;
     const sendBtn = button2("compass-board-send compass-btn-primary", "Send");
     const cancelBtn = button2("compass-board-cancel", "Cancel");
-    sendBtn.disabled = refused3 || plan.cards.length === 0;
+    sendBtn.disabled = refused4 || plan.cards.length === 0;
     function paintSummary() {
       summary.textContent = summaryFor(plan, board, full, drawArrows);
     }

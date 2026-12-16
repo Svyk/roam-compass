@@ -694,7 +694,7 @@ function tokenizePull(pattern) {
       i += 1;
       continue;
     }
-    if (ch === "[" || ch === "]" || ch === "{" || ch === "}") {
+    if (ch === "[" || ch === "]" || ch === "{" || ch === "}" || ch === "(" || ch === ")") {
       tokens.push(ch);
       i += 1;
       continue;
@@ -730,7 +730,17 @@ function parsePullPattern(pattern) {
     const entries = [];
     while (pos < tokens.length && tokens[pos] !== "]") {
       const tok = tokens[pos];
-      if (tok === "{") {
+      if (tok === "(") {
+        pos += 1;
+        const key = tokens[pos++];
+        let limit = null;
+        while (pos < tokens.length && tokens[pos] !== ")") {
+          if (tokens[pos] === ":limit") limit = Number(tokens[pos + 1]);
+          pos += 1;
+        }
+        if (tokens[pos] === ")") pos += 1;
+        entries.push({ kind: "join", key, spec: [{ kind: "attr", key: ":block/uid" }], limit });
+      } else if (tok === "{") {
         pos += 1;
         while (pos < tokens.length && tokens[pos] !== "}") {
           const key = tokens[pos++];
@@ -876,7 +886,8 @@ function evalPull(ent, spec, index, harcs, visited = new Set()) {
       const targets = readRelation(ent, entry.key, index);
       if (targets == null) continue;
       if (Array.isArray(targets)) {
-        const mapped = targets.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
+        const limited = Number.isFinite(entry.limit) ? targets.slice(0, entry.limit) : targets;
+        const mapped = limited.map((t) => evalPull(t, entry.spec, index, harcs)).filter(Boolean);
         if (mapped.length) out[entry.key] = mapped;
       } else {
         const item = evalPull(targets, entry.spec, index, harcs);

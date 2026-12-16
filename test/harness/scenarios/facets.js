@@ -119,6 +119,12 @@ export const SCENARIOS = {
     h.equal(edgeLineCount, categoryRegionCount, "one .compass-edge-line per category region in facets-roles");
     h.assert(edgeLineCount !== h.count(".compass-facets .compass-facet-card"), "edge count matches regions, not cards");
 
+    h.equal(findRegionByName(h, "Parents").style.getPropertyValue("--compass-facet-color"), "var(--compass-side-north)", "Parents uses north side token");
+    h.equal(findRegionByName(h, "Children").style.getPropertyValue("--compass-facet-color"), "var(--compass-side-south)", "Children uses south side token");
+    h.equal(findRegionByName(h, "Friends").style.getPropertyValue("--compass-facet-color"), "var(--compass-side-west)", "Friends uses west side token");
+    h.equal(findRegionByName(h, "Challengers").style.getPropertyValue("--compass-facet-color"), "var(--compass-side-east)", "Challengers uses east side token");
+    h.equal(findRegionByName(h, "Siblings").style.getPropertyValue("--compass-facet-color"), "var(--compass-hue-grey)", "Siblings uses neutral hue token");
+
     assertRegionsAndCardsClean(h);
   },
 
@@ -187,6 +193,10 @@ export const SCENARIOS = {
     facets.openPresetEditor();
     await h.wait(80);
 
+    // Switch from default Form mode to JSON mode
+    h.click(".compass-facets-mode-toggle");
+    await h.wait(40);
+
     const customPreset = {
       id: "project-quadrants",
       name: "Project quadrants",
@@ -228,11 +238,11 @@ export const SCENARIOS = {
     h.equal(h.count('.compass-facets [data-paint="region"]'), 4, "four quadrant regions remain unchanged");
 
     // Verify Tab focus trap inside dialog
-    h.q(".compass-facets-import").focus();
+    h.q(".compass-facets-save").focus();
     h.key("Tab");
     h.equal(h.focused(), h.q(".compass-facets-dialog-close"), "Tab wraps focus inside preset dialog");
     h.key("Tab", { shiftKey: true });
-    h.equal(h.focused(), h.q(".compass-facets-import"), "Shift+Tab wraps focus inside preset dialog");
+    h.equal(h.focused(), h.q(".compass-facets-save"), "Shift+Tab wraps focus inside preset dialog");
 
     // Close dialog via Escape so focus returns to gear and screenshot shows the four quadrants cleanly
     h.key("Escape");
@@ -241,6 +251,295 @@ export const SCENARIOS = {
     h.equal(h.focused(), h.q(".compass-facets-gear"), "focus returns to gear button");
 
     assertRegionsAndCardsClean(h);
+  },
+
+  "facets-form": async (h) => {
+    await h.open("p-alpha");
+    await h.features("views").set("facets", "status");
+    await h.wait(200);
+
+    h.click(".compass-facets-gear");
+    await h.wait(80);
+    h.assert(h.q(".compass-facets-form").hidden === false, "preset editor opens in form mode");
+    h.assert(h.q(".compass-facets-json-wrap").hidden === true, "JSON view is hidden until requested");
+
+    h.click(".compass-facets-new");
+    await h.wait(40);
+    h.type(".compass-facets-field-name", "Sprint workflow");
+
+    const attrChips = h.qa(".compass-facets-cat-row .compass-facets-val-chip").map((el) => el.textContent.trim());
+    h.assert(attrChips.includes("Doing") && attrChips.includes("Todo") && attrChips.includes("Done"), "attribute values offered from current neighbors");
+
+    // Fill 2 rows and add a 3rd category
+    const setRow = (idx, label, values) => {
+      const row = h.qa(".compass-facets-cat-row")[idx];
+      h.type(row.querySelector(".compass-facets-cat-label"), label);
+      h.type(row.querySelector(".compass-facets-cat-values"), values);
+    };
+    setRow(0, "Backlog", "Todo");
+    setRow(1, "Active", "Doing");
+    h.click(".compass-facets-add-cat");
+    await h.wait(30);
+    h.equal(h.count(".compass-facets-cat-row"), 3, "Add category appends a third row");
+    setRow(2, "Shipped", "Done");
+
+    // Recolor row 0 to purple and row 2 to green
+    h.click(h.qa(".compass-facets-cat-row")[0].querySelector('.compass-facets-hue-btn[data-hue="purple"]'));
+    await h.wait(20);
+    h.click(h.qa(".compass-facets-cat-row")[2].querySelector('.compass-facets-hue-btn[data-hue="green"]'));
+    await h.wait(20);
+
+    // Drag-reorder row 2 above row 0, verify, then move back
+    const dragRow = (fromIdx, toIdx) => {
+      const rows = h.qa(".compass-facets-cat-row");
+      const handle = rows[fromIdx].querySelector(".compass-facets-cat-handle");
+      const fromRect = handle.getBoundingClientRect();
+      const toRect = rows[toIdx].getBoundingClientRect();
+      handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: fromRect.left + 8, clientY: fromRect.top + 8 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: toRect.left + 8, clientY: toRect.top + toRect.height / 2 }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: toRect.left + 8, clientY: toRect.top + toRect.height / 2 }));
+    };
+    dragRow(2, 0);
+    await h.wait(40);
+    h.equal(h.qa(".compass-facets-cat-label")[0].value, "Shipped", "drag-reorder moves Shipped to first row");
+    dragRow(0, 2);
+    await h.wait(40);
+    h.equal(h.qa(".compass-facets-cat-label")[0].value, "Backlog", "drag-reorder restores Backlog to first row");
+
+    // Enable Show order and add captions between rows
+    h.click(".compass-facets-field-flow-ordered");
+    await h.wait(40);
+    const captionInputs = h.qa(".compass-facets-flow-caption");
+    h.equal(captionInputs.length, 2, "two flow caption inputs appear between three rows");
+    h.type(captionInputs[0], "Start");
+    h.type(captionInputs[1], "Complete");
+
+    // Round-trip through Edit as JSON and back to form
+    h.click(".compass-facets-mode-toggle");
+    await h.wait(40);
+    const jsonVal = JSON.parse(h.q(".compass-facets-json").value);
+    h.equal(jsonVal.flow?.ordered, true, "JSON reflects Show order");
+    h.equal(JSON.stringify(jsonVal.flow?.captions), JSON.stringify(["Start", "Complete"]), "JSON reflects flow captions");
+    h.equal(jsonVal.categories[0].color, "purple", "JSON reflects recolored category");
+    jsonVal.help = "Ordered sprint stages.";
+    h.type(".compass-facets-json", JSON.stringify(jsonVal, null, 2));
+    h.click(".compass-facets-mode-toggle");
+    await h.wait(40);
+    h.assert(h.q(".compass-facets-form").hidden === false, "valid JSON switches back to form");
+
+    h.click(".compass-facets-save");
+    await h.wait(250);
+    h.key("Escape");
+    await h.wait(100);
+
+    h.equal(h.count(".compass-facet-flow-line"), 2, "two flow arrows drawn for three ordered categories");
+    const renderedCaptions = h.qa(".compass-facet-flow-caption").map((el) => el.textContent.trim());
+    h.assert(renderedCaptions.includes("Start") && renderedCaptions.includes("Complete"), "flow captions rendered on arrows");
+
+    // Verify no flow arrow crosses any category card
+    const cardRects = h.qa(".compass-facets .compass-facet-card").map((el) => ({ el, rect: h.rect(el) }));
+    for (const pathEl of h.qa(".compass-facet-flow-line")) {
+      const total = pathEl.getTotalLength();
+      const ctm = pathEl.getScreenCTM();
+      for (let step = 1; step < 30; step += 1) {
+        const pt = pathEl.getPointAtLength((total * step) / 30);
+        const sx = ctm.a * pt.x + ctm.c * pt.y + ctm.e;
+        const sy = ctm.b * pt.x + ctm.d * pt.y + ctm.f;
+        for (const { el, rect } of cardRects) {
+          h.assert(!pointStrictlyInRect(sx, sy, rect, 1), `flow arrow does not cross card ${el.textContent.trim()}`);
+        }
+      }
+    }
+    assertRegionsAndCardsClean(h);
+  },
+
+  "facets-drag": async (h) => {
+    const g = h.harness.graph;
+    g.addPage("Mixed Note", { uid: "p-mixed" });
+    g.addBlock("p-mixed", "Status:: Working on [[Doing]] right now");
+    g.addBlock("p-alpha", "Child:: [[Mixed Note]]");
+
+    const dragCardToRegion = (cardEl, targetRegEl) => {
+      const from = cardEl.getBoundingClientRect();
+      const to = targetRegEl.getBoundingClientRect();
+      const sx = from.left + from.width / 2;
+      const sy = from.top + from.height / 2;
+      const ex = to.left + to.width / 2;
+      const ey = to.top + to.height / 2;
+      cardEl.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: sx, clientY: sy }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: (sx + ex) / 2, clientY: (sy + ey) / 2 }));
+      window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: ex, clientY: ey }));
+      window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: ex, clientY: ey }));
+    };
+
+    // 1. Role preset stays read-only (no draggable cards, no drop targets)
+    await h.open("p-alpha");
+    await h.features("views").set("facets", "roles");
+    await h.wait(200);
+    h.equal(h.count('.compass-facet-card[data-writable="true"]'), 0, "role preset cards are read-only");
+
+    // 2. Read-only attribute preset (BT_attrDue) stays read-only
+    await h.setting("compass-facets-presets", [
+      {
+        id: "ro-bt",
+        name: "Read-only BT",
+        source: "attribute",
+        attribute: "BT_attrDue",
+        layout: "horizontal",
+        categories: [
+          { id: "a", label: "A", values: ["A"], color: "blue" },
+          { id: "b", label: "B", values: ["B"], color: "teal" },
+        ],
+      },
+      {
+        id: "status-explicit",
+        name: "Status stages",
+        source: "attribute",
+        attribute: "Status",
+        layout: "horizontal",
+        categories: [
+          { id: "todo", label: "Todo", values: ["Todo"], color: "blue" },
+          { id: "doing", label: "Doing", values: ["Doing"], color: "amber" },
+          { id: "done", label: "Done", values: ["Done"], color: "green" },
+        ],
+      },
+    ]);
+    await h.features("views").set("facets", "ro-bt");
+    await h.wait(200);
+    h.equal(h.count('.compass-facet-card[data-writable="true"]'), 0, "BT_attr* preset cards are read-only");
+
+    // 3. Attribute preset: mixed sentence refusal
+    await h.features("views").set("facets", "status-explicit");
+    await h.wait(250);
+    const mixedCard = h.q('.compass-facet-card[data-uid="p-mixed"]');
+    const doneReg = findRegionByName(h, "Done");
+    h.assert(Boolean(mixedCard && doneReg), "Mixed Note card and Done region present");
+    dragCardToRegion(mixedCard, doneReg);
+    await h.wait(80);
+    h.equal(h.status(), "This value is written inside a sentence. Edit it in Roam.", "mixed sentence refused with exact copy");
+    h.assert(!h.q(".compass-facets-confirm-backdrop:not([hidden])"), "no confirm shown on mixed sentence refusal");
+
+    // 4. Drag Task One (Status:: Doing) to Done -> confirm shows title, Now, After -> Undo restores
+    const task1Card = h.q('.compass-facet-card[data-uid="p-task-1"]');
+    dragCardToRegion(task1Card, doneReg);
+    await h.wait(80);
+    h.assert(Boolean(h.q(".compass-facets-confirm-backdrop:not([hidden])")), "confirm dialog opens on valid drag");
+    h.assert(h.text(".compass-facets-confirm-page").includes("Task One"), "confirm shows page title");
+    h.equal(h.text(".compass-facets-confirm-now .compass-facets-confirm-code"), "Status:: Doing", "confirm shows Now block");
+    h.equal(h.text(".compass-facets-confirm-after .compass-facets-confirm-code"), "Status:: Done", "confirm shows After block");
+
+    // Re-read check: change block in Roam while confirm is open -> write stops
+    g.setBlock("b-t1-status", "Status:: Paused");
+    h.click(".compass-facets-confirm-save");
+    await h.wait(200);
+    h.assert(h.status().includes("changed"), "re-read before write stops when block changed");
+    g.setBlock("b-t1-status", "Status:: Doing");
+    await h.wait(350);
+
+    // Clean drag -> Save -> Undo -> verifies exact restore
+    dragCardToRegion(h.q('.compass-facet-card[data-uid="p-task-1"]'), findRegionByName(h, "Done"));
+    await h.wait(80);
+    h.click(".compass-facets-confirm-save");
+    await h.wait(350);
+    h.assert(cardsInRegion(h, "done").includes("Task One"), "Task One moved into Done after save");
+    h.assert(Boolean(h.q(".compass-facets-toast:not([hidden])")), "Undo toast is shown after write");
+
+    h.click(".compass-facets-undo");
+    await h.wait(350);
+    h.assert(cardsInRegion(h, "doing").includes("Task One"), "Undo restores Task One to Doing");
+
+    // Drag Programs (no Status:: block yet) into Todo -> Save -> Undo deletes created block -> then drag Task One once more to leave toast visible in screenshot
+    dragCardToRegion(h.q('.compass-facet-card[data-uid="p-programs"]'), findRegionByName(h, "Todo"));
+    await h.wait(80);
+    h.click(".compass-facets-confirm-save");
+    await h.wait(350);
+    h.assert(cardsInRegion(h, "todo").includes("Programs"), "Programs created Status:: Todo and moved to Todo");
+    h.click(".compass-facets-undo");
+    await h.wait(350);
+    h.assert(!cardsInRegion(h, "todo").includes("Programs"), "Undo deleted created Status:: block on Programs");
+
+    dragCardToRegion(h.q('.compass-facet-card[data-uid="p-task-1"]'), findRegionByName(h, "Done"));
+    await h.wait(80);
+    h.click(".compass-facets-confirm-save");
+    await h.wait(350);
+    h.assert(Boolean(h.q(".compass-facets-toast:not([hidden])")), "Undo toast visible for screenshot");
+  },
+
+  "facets-resize-filter": async (h) => {
+    const g = h.harness.graph;
+    g.addPage("Backlog Hub", { uid: "p-backlog-hub" });
+    for (let i = 1; i <= 20; i += 1) {
+      const num = String(i).padStart(2, "0");
+      const uid = `p-item-${num}`;
+      g.addPage(`Work Item ${num}`, { uid });
+      g.addBlock(uid, "Status:: Todo");
+      g.addBlock("p-backlog-hub", `Child:: [[Work Item ${num}]]`);
+    }
+    g.addPage("Finished Item", { uid: "p-item-done" });
+    g.addBlock("p-item-done", "Status:: Done");
+    g.addBlock("p-backlog-hub", "Child:: [[Finished Item]]");
+
+    await h.setting("compass-max-zone", "40");
+    await h.setting("compass-facets-presets", [
+      {
+        id: "backlog-board",
+        name: "Backlog board",
+        source: "attribute",
+        attribute: "Status",
+        layout: "horizontal",
+        categories: [
+          { id: "todo", label: "Todo", values: ["Todo"], color: "blue" },
+          { id: "done", label: "Done", values: ["Done"], color: "green" },
+        ],
+      },
+    ]);
+    await h.open("p-backlog-hub");
+    await h.features("views").set("facets", "backlog-board");
+    await h.wait(300);
+
+    const todoReg = findRegionByName(h, "Todo");
+    h.assert(Boolean(todoReg?.classList.contains("compass-stack")), "crowded Todo category renders as scrolling compass-stack");
+    const headBtn = todoReg.querySelector(".compass-stack-head .compass-stack-head-btn");
+    h.assert(Boolean(headBtn && headBtn.textContent.includes("of 20")), `quiet header shows N of 20 (got ${headBtn?.textContent})`);
+
+    // Click header -> turns into filter field -> type -> Esc clears
+    h.click(headBtn);
+    await h.wait(50);
+    const filterInput = h.q(".compass-stack-filter");
+    h.assert(Boolean(filterInput), "clicking stack header opens .compass-stack-filter input");
+    h.equal(h.focused(), filterInput, "filter input receives focus");
+    h.type(filterInput, "Item 05");
+    await h.wait(60);
+    const filteredCards = h.qa('.compass-facet-region[data-region="todo"] .compass-facet-card .compass-node-title').map((el) => el.textContent.trim());
+    h.equal(filteredCards.length, 1, "per-category filter narrows stack to 1 match");
+    h.equal(filteredCards[0], "Work Item 05", "matching card is Work Item 05");
+
+    h.key("Escape");
+    await h.wait(80);
+    h.assert(h.q(".compass-root").hidden === false, "Escape clears category filter without closing Compass");
+    h.equal(h.qa('.compass-facet-region[data-region="todo"] .compass-facet-card').length, 20, "all 20 cards restored after Escape");
+
+    // Drag resize border on Done region, verify persisted sizes, then double-click to reset
+    const doneReg = findRegionByName(h, "Done");
+    const origW = parseFloat(doneReg.style.width);
+    const handle = doneReg.querySelector(".compass-facet-resize-se");
+    const hRect = handle.getBoundingClientRect();
+    handle.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, button: 0, clientX: hRect.left + 4, clientY: hRect.top + 4 }));
+    window.dispatchEvent(new PointerEvent("pointermove", { bubbles: true, clientX: hRect.left + 90, clientY: hRect.top + 60 }));
+    window.dispatchEvent(new PointerEvent("pointerup", { bubbles: true, clientX: hRect.left + 90, clientY: hRect.top + 60 }));
+    await h.wait(150);
+
+    const resizedDone = findRegionByName(h, "Done");
+    const resizedW = parseFloat(resizedDone.style.width);
+    h.assert(resizedW > origW + 20, `Done region grew after border drag (${origW} -> ${resizedW})`);
+    const savedPresets = h.harness.extensionAPI.settings.get(SETTING_IDS.facetsPresets);
+    const savedBoard = savedPresets.find((p) => p.id === "backlog-board");
+    h.assert(Boolean(savedBoard?.sizes?.done?.w), "resized category size saved in preset.sizes");
+
+    h.dblclick(resizedDone.querySelector(".compass-facet-resize-se"));
+    await h.wait(150);
+    const resetDone = findRegionByName(h, "Done");
+    h.equal(parseFloat(resetDone.style.width), origW, "double-click on border resets category size");
   },
 
   "facets-back": async (h) => {

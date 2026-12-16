@@ -86,27 +86,32 @@ Compass only ever edits the one `Name::` block behind an edge. Before writing it
 
 ## Mind Map
 
-- Children are whatever Compass calls a child, so both views agree.
-- A chevron folds or unfolds a branch. `Alt+Enter` does the same for the selected node.
+- Children, parents, friends and challengers all follow Compass's directions, so both views agree.
+- A chevron folds or unfolds any branch: children grow in the tree direction, parents grow further up, and friends and challengers grow further out on their side. `Alt+Enter` toggles the selected node. The 300-node cap and the generations setting bound the tree.
 - **Expand one generation** and **Collapse one generation** are in the canvas context menu and the command palette.
-- A page that already appears higher in the map is drawn dashed with ↺ and is not expanded again, so circular links stop.
+- A page that appears more than once carries a **Repeated** caption under its card and is drawn dashed with ↺ at later appearances. Hovering or selecting any copy highlights every copy. Only the first appearance unfolds; later copies show a jump control that scrolls to the first.
+- Relations between two visible nodes that are not tree edges draw as thin lines behind the tree in the side hue of the relation when **Cross-links** (`compass-cross-links`) is on, capped at 200 lines with a quiet count.
 - The tree grows right, left or to both sides (Mind Map direction). It opens two generations deep by default (Mind Map generations).
 
 ## Facets
 
-Facets sorts the center's direct neighbors into labelled areas. It rearranges what is already connected. It does not search the graph and it does not write to it.
+Facets sorts the center's direct neighbors into labelled areas. It rearranges what is already connected and never scans the graph.
 
 Three presets are built in:
 
 | Preset | Sorts by |
 |---|---|
-| Local roles | The relationship each neighbor has to the center |
+| Local roles | The relationship each neighbor has to the center, using the same side hues as Compass |
 | By type | Each page's value for the Node type attribute (`Type::` by default) |
 | Status board | Each page's `Status::` value |
 
 Neighbors that match no category go to **Unassigned**. Neighbors that match more than one go to **Conflicting**.
 
-The gear on the canvas opens the preset editor. A preset is JSON: a source (`attribute`, `type`, `role`, `kind` or `rule`), two to seven categories with the values they match, and a layout (`circular`, `concentric`, `horizontal`, `vertical` or `quadrants`). Duplicate a built-in to start. Copy JSON and Import move presets between graphs.
+- **Preset editor.** The gear on the canvas opens a form to configure a preset without writing JSON: name, source (`attribute`, `type`, `role`, `kind` or `rule`), categories (label, values, eight hue swatches, drag to reorder, delete, **Add category**), layout (`circular`, `concentric`, `horizontal`, `vertical` or `quadrants`), center position, and unmatched neighbors. For an attribute source, the values field suggests values present on current neighbors. Switch **Edit as JSON** to view or edit the same preset as JSON; Copy JSON and Import move presets between graphs.
+- **Drag to set a value.** In a writable `attribute` preset, drag a neighbor card into another category to set that attribute on the neighbor's page to the category's first value. Compass confirms with the page title and the block before and after, preserves page references vs plain text, moves only the dragged value on multi-value blocks, re-reads right before writing, checks the read-back, and offers **Undo** in a toast. Blocks whose tail mixes text and references are never touched, and read-only attributes (`BT_attr*`, `Aliases`, `roam/*`) and `role`/`kind`/`rule`/`type` presets never offer drag.
+- **Category size.** Drag a category's border to resize it. Sizes are saved per preset; double-click a border to reset.
+- **Flow arrows.** Turn on **Show order** in the preset form (stored in `flow`) to draw neutral arrows from each category to the next without crossing cards, with optional step captions between rows.
+- **Per-category filter.** A crowded category scrolls inside its area and shows a quiet `N of M` header. Click the header to filter that category by keyword (same matching as Quick Filter; `Esc` clears).
 
 ## Views and lenses
 

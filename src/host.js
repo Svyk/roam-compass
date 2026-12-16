@@ -87,12 +87,15 @@ const RECENT_PAGES_QUERY = "[:find ?uid ?title ?edit ?create :where [?e :node/ti
 const RECENT_DRAWINGS_QUERY = `[:find ?uid ?edit :where [?b :block/uid ?uid] [?b :block/string ?s] [(clojure.string/includes? ?s "excalidraw")] [?b :edit/time ?edit]]`;
 export const ENTITY_PULL = `[:block/uid :node/title :block/string ${REFS_TEXT_PULL}]`;
 const GUARD_PULL = "[:block/uid :block/string]";
+const GUARD_CHILDREN_PULL = "[:block/uid :block/string (:block/children :limit 1)]";
 export const PAGE_ATTRIBUTES_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid ${REFS_TEXT_PULL}]} {:harc/v [:block/uid :node/title :block/string :harc/v-string ${REFS_TEXT_PULL}]}]} {:block/_refs [:block/uid :block/string]} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL} {:block/children [:block/uid :block/string :block/order ${PAGE_ATTR_REFS_PULL}]}]}]`;
 const PAGE_ATTRIBUTES_CAP = 200;
 const BLOCK_STRINGS_PULL = "[:block/uid :block/string]";
 const BLOCK_STRINGS_CAP = 50;
 const BLOCK_INFO_PULL = "[:block/uid :node/title :block/string {:block/page [:block/uid :node/title]}]";
 const PAGE_META_CHILDREN_PULL = "[:block/uid {:block/children [:block/uid :block/string :block/order]}]";
+const VISIBLE_RELATIONS_PULL = `[:block/uid :node/title :block/string {:harc/_e [{:harc/a [:node/title]} {:harc/a-source [:block/uid]} {:harc/v [:block/uid :node/title]}]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title]} {:block/children [:block/uid :block/string :block/order {:block/refs [:block/uid :node/title]}]}]}]`;
+const VISIBLE_RELATIONS_CAP = 320;
 export const ATTRIBUTE_USAGE_QUERY = `[:find ?title (count ?b)
  :where [?b :block/refs ?p]
         [?p :node/title ?title]
@@ -2480,9 +2483,10 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
         if (guardList.length && typeof api.pull !== "function") return { ok: false, reason: "unavailable" };
         for (const item of guardList) {
           if (typeof item?.uid !== "string" || !item.uid) return { ok: false, reason: "missing" };
-          const pulled = pull(api, GUARD_PULL, item.uid);
+          const pulled = pull(api, item.noChildren === true ? GUARD_CHILDREN_PULL : GUARD_PULL, item.uid);
           if (!pulled || typeof pulled[":block/string"] !== "string") return { ok: false, reason: "missing" };
           if (pulled[":block/string"] !== item.string) return { ok: false, reason: "changed" };
+          if (item.noChildren === true && asList(pulled[":block/children"]).length) return { ok: false, reason: "changed" };
         }
         const prepared = [];
         for (const raw of ops) {
@@ -2517,6 +2521,39 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
               (item) => item.attribute.toLowerCase() === invLower && assertionHasValue(item, verify.owner),
             );
             if (!hasNew) return { ok: false, reason: "unverified" };
+          } else if (verify.kind === "facet-set") {
+            const checkUid = verify.targetUid ?? prepared.find((op) => op.op === "create")?.uid ?? null;
+            if (checkUid && typeof verify.expectedString === "string") {
+              const readBack = pull(api, GUARD_PULL, checkUid);
+              if (!readBack || readBack[":block/string"] !== verify.expectedString) {
+                return { ok: false, reason: "unverified" };
+              }
+            }
+            if (typeof verify.entityUid === "string" && verify.entityUid && typeof verify.attribute === "string" && typeof verify.expectedValue === "string") {
+              const after = assertionsForEntity(api, verify.entityUid, proxyNames, { includeHarcs: false });
+              const attrLower = verify.attribute.trim().toLowerCase();
+              const expectedVal = verify.expectedValue.trim();
+              const hasValue = after.assertions.some((item) => (
+                item.attribute.toLowerCase() === attrLower
+                && (item.values ?? []).some((val) => (
+                  val?.title === expectedVal || val?.text === expectedVal || val?.string === expectedVal
+                ))
+              ));
+              if (!hasValue) return { ok: false, reason: "unverified" };
+            }
+          } else if (verify.kind === "facet-undo") {
+            const checkUid = verify.uid;
+            if (verify.mode === "create") {
+              const readBack = checkUid ? pull(api, GUARD_PULL, checkUid) : null;
+              if (readBack && typeof readBack[":block/string"] === "string") {
+                return { ok: false, reason: "unverified" };
+              }
+            } else if (verify.mode === "update" && checkUid && typeof verify.expectedString === "string") {
+              const readBack = pull(api, GUARD_PULL, checkUid);
+              if (!readBack || readBack[":block/string"] !== verify.expectedString) {
+                return { ok: false, reason: "unverified" };
+              }
+            }
           }
         }
         return { ok: true, ops: prepared };
@@ -2531,6 +2568,140 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     });
     queue = run.then(() => undefined, () => undefined);
     return run;
+  }
+
+  function attributeInfo(pageUid, attribute) {
+    const target = typeof attribute === "string" ? attribute.trim().toLowerCase() : "";
+    if (typeof pageUid !== "string" || !pageUid || !target) return { blocks: [], metaBlockUid: null };
+    try {
+      const api = currentApi()?.data;
+      if (typeof api?.pull !== "function") return { blocks: [], metaBlockUid: null };
+      const proxyNames = proxyAttributeNames(api);
+      const { pulled, assertions } = assertionsForEntity(api, pageUid, proxyNames, { includeHarcs: true });
+      const blocks = assertions
+        .filter((item) => typeof item?.attribute === "string" && item.attribute.toLowerCase() === target && item.source?.uid)
+        .map((item) => ({
+          uid: item.source.uid,
+          string: item.source.string,
+          order: Number.isFinite(item.source.order) ? item.source.order : null,
+          parentUid: item.source.parentUid ?? null,
+          children: (item.source.children ?? []).map((child) => ({
+            uid: child.uid,
+            string: child.string,
+            order: Number.isFinite(child.order) ? child.order : 0,
+          })),
+        }));
+      let metaBlockUid = null;
+      if (pulled) {
+        const direct = [...asList(pulled[":block/children"])]
+          .sort((a, b) => (a?.[":block/order"] ?? 0) - (b?.[":block/order"] ?? 0));
+        const metaBlock = direct.find(
+          (child) => typeof child?.[":block/uid"] === "string"
+            && typeof child?.[":block/string"] === "string"
+            && parseAttribute(child[":block/string"])?.name === "roam/meta",
+        );
+        if (metaBlock) metaBlockUid = metaBlock[":block/uid"];
+      }
+      return { blocks, metaBlockUid };
+    } catch (error) {
+      console.error("[compass] attribute info", error);
+      return { blocks: [], metaBlockUid: null };
+    }
+  }
+
+  function visibleRelations(uids) {
+    const api = currentApi()?.data;
+    if (!Array.isArray(uids) || typeof api?.pull !== "function") return [];
+    const clean = [];
+    const visibleSet = new Set();
+    for (const uid of uids) {
+      if (typeof uid !== "string" || !uid || visibleSet.has(uid)) continue;
+      visibleSet.add(uid);
+      clean.push(uid);
+      if (clean.length >= VISIBLE_RELATIONS_CAP) break;
+    }
+    if (clean.length < 2) return [];
+    const proxyNames = proxyAttributeNames(api);
+    const pulledMap = pullMany(api, VISIBLE_RELATIONS_PULL, clean);
+
+    const proxyChildUids = [];
+    for (const uid of clean) {
+      const pulled = pulledMap.get(uid);
+      if (!pulled) continue;
+      for (const child of asList(pulled[":block/children"])) {
+        const cUid = child?.[":block/uid"];
+        const cStr = child?.[":block/string"];
+        if (typeof cUid === "string" && cUid && typeof cStr === "string") {
+          const parsed = parseAttribute(cStr);
+          if (parsed && isProxyAttribute(parsed.name, proxyNames)) proxyChildUids.push(cUid);
+        }
+      }
+    }
+    const proxySubtrees = proxyChildUids.length ? pullMany(api, OUTLINE_PULL, proxyChildUids) : new Map();
+
+    const out = [];
+    for (const uid of clean) {
+      const pulled = pulledMap.get(uid);
+      if (!pulled) continue;
+      const seenSourceUids = new Set();
+      const typedPairs = new Set();
+
+      for (const harc of asList(pulled[":harc/_e"])) {
+        const attribute = attributeOf(harc);
+        if (!attribute) continue;
+        const srcUid = asList(harc[":harc/a-source"])[0]?.[":block/uid"];
+        if (typeof srcUid === "string" && srcUid) seenSourceUids.add(srcUid);
+        for (const val of asList(harc[":harc/v"])) {
+          const targetUid = val?.[":block/uid"];
+          if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+            const key = `${targetUid}\0${attribute.toLowerCase()}`;
+            if (!typedPairs.has(key)) {
+              typedPairs.add(key);
+              out.push({ source: uid, target: targetUid, kind: "typed", attribute });
+            }
+          }
+        }
+      }
+
+      const entityObj = typeof pulled[":block/string"] === "string"
+        ? { uid, string: pulled[":block/string"] }
+        : { uid, title: typeof pulled[":node/title"] === "string" ? pulled[":node/title"] : "" };
+      const rootTree = spliceProxySubtrees(buildRootTree(entityObj, pulled), proxySubtrees, proxyNames);
+      const derived = deriveEntityAssertions(rootTree, { proxyNames });
+      for (const assertion of derived) {
+        const srcUid = assertion.source?.uid;
+        if (srcUid && seenSourceUids.has(srcUid)) continue;
+        if (srcUid) seenSourceUids.add(srcUid);
+        for (const val of assertion.values ?? []) {
+          const targetUid = val?.uid;
+          if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+            const key = `${targetUid}\0${assertion.attribute.toLowerCase()}`;
+            if (!typedPairs.has(key)) {
+              typedPairs.add(key);
+              out.push({ source: uid, target: targetUid, kind: "typed", attribute: assertion.attribute });
+            }
+          }
+        }
+      }
+
+      const walkPlain = (nodes) => {
+        for (const node of nodes ?? []) {
+          if (!node || typeof node.string !== "string") continue;
+          const isAttr = Boolean(parseAttribute(node.string));
+          if (!isAttr) {
+            for (const ref of node.refs ?? []) {
+              const targetUid = ref?.uid;
+              if (typeof targetUid === "string" && targetUid && targetUid !== uid && visibleSet.has(targetUid)) {
+                out.push({ source: uid, target: targetUid, kind: "link", attribute: null });
+              }
+            }
+          }
+          if (Array.isArray(node.children) && node.children.length) walkPlain(node.children);
+        }
+      };
+      walkPlain(rootTree.children);
+    }
+    return out;
   }
 
   function attributeBlock(pageUid, attribute) {
@@ -2636,6 +2807,8 @@ export function createHost({ lifecycle, api: injectedApi } = {}) {
     blockStrings,
     applyPlan,
     attributeBlock,
+    attributeInfo,
+    visibleRelations,
     sourceBlock,
     graphName: currentGraphName,
     blockContextMenu() {

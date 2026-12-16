@@ -3,19 +3,56 @@ import { HUES, isHue } from "./hues.js";
 
 export const FACET_PALETTE = Object.freeze(HUES.slice(0, 7));
 
-const VALID_SOURCES = new Set(["attribute", "type", "role", "kind", "rule"]);
+export const ROLE_SIDE_TOKENS = Object.freeze({
+  parent: "var(--compass-side-north)",
+  child: "var(--compass-side-south)",
+  friend: "var(--compass-side-west)",
+  challenger: "var(--compass-side-east)",
+  previous: "var(--compass-side-seq)",
+  next: "var(--compass-side-seq)",
+  sibling: "var(--compass-hue-grey)",
+});
+
+export const PRESET_SOURCES = Object.freeze(["attribute", "type", "role", "kind", "rule"]);
+export const PRESET_LAYOUTS = Object.freeze(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
+export const PRESET_ROLES = Object.freeze(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
+export const PRESET_KINDS = Object.freeze(["page", "block", "drawing", "region", "board", "card", "empty"]);
+
+const VALID_SOURCES = new Set(PRESET_SOURCES);
 const AUTO_SOURCES = new Set(["attribute", "type", "kind"]);
-const VALID_LAYOUTS = new Set(["circular", "concentric", "horizontal", "vertical", "quadrants"]);
-const VALID_ROLES = new Set(["parent", "child", "friend", "challenger", "previous", "next", "sibling"]);
-const VALID_KINDS = new Set(["page", "block", "drawing", "region", "board", "card", "empty"]);
+const VALID_LAYOUTS = new Set(PRESET_LAYOUTS);
+const VALID_ROLES = new Set(PRESET_ROLES);
+const VALID_KINDS = new Set(PRESET_KINDS);
 const RULE_SINGLE_FIELDS = new Set(["title", "kind", "group", "type", "role", "zone", "style", "label"]);
 const RULE_OPS = new Set(["exists", "missing", "is", "is-not", "contains", "not-contains"]);
 const VALUE_OPS = new Set(["is", "is-not", "contains", "not-contains"]);
 const RESERVED_CATEGORY_IDS = new Set(["unassigned", "conflicting"]);
 const ID_PATTERN = /^[a-z0-9-]+$/;
 const LEGACY_COLOR_PATTERN = /^(#[0-9a-fA-F]{3,8}|(?:rgb|hsl)a?\(\s*[-0-9.,%\s/]+\))$/;
+const MIN_REGION_W = 140;
+const MAX_REGION_W = 1200;
+const MIN_REGION_H = 84;
+const MAX_REGION_H = 1200;
 
 const STATUS_NEUTRAL_COLOR = "grey";
+
+export function facetColorCss(category, preset = null) {
+  const isBuiltinRole = preset?.source === "role" && (preset?.builtin === true || preset?.id === "roles");
+  if (isBuiltinRole && category) {
+    const vals = Array.isArray(category.values) ? category.values : [];
+    const id = String(category.id ?? "").toLowerCase();
+    if (vals.includes("parent") || id === "parents") return ROLE_SIDE_TOKENS.parent;
+    if (vals.includes("child") || id === "children") return ROLE_SIDE_TOKENS.child;
+    if (vals.includes("friend") || id === "friends") return ROLE_SIDE_TOKENS.friend;
+    if (vals.includes("challenger") || id === "challengers") return ROLE_SIDE_TOKENS.challenger;
+    if (vals.length > 0 && vals.every((v) => v === "previous" || v === "next")) return ROLE_SIDE_TOKENS.previous;
+    if (vals.includes("sibling") || id === "siblings") return ROLE_SIDE_TOKENS.sibling;
+  }
+  const color = typeof category?.color === "string" ? category.color.trim() : "";
+  if (isHue(color)) return `var(--compass-hue-${color.toLowerCase()})`;
+  if (color) return color;
+  return "var(--compass-accent)";
+}
 
 export const BUILTIN_PRESETS = Object.freeze([
   Object.freeze({
@@ -73,6 +110,32 @@ function slugify(text, fallback) {
   return slug || fallback;
 }
 
+function cloneSizes(sizes) {
+  if (!isPlainObject(sizes)) return null;
+  const out = {};
+  let count = 0;
+  for (const [key, entry] of Object.entries(sizes)) {
+    if (!key || !isPlainObject(entry)) continue;
+    const item = {};
+    if (Number.isFinite(entry.w)) item.w = Math.round(entry.w);
+    if (Number.isFinite(entry.h)) item.h = Math.round(entry.h);
+    if (item.w !== undefined || item.h !== undefined) {
+      out[key] = item;
+      count += 1;
+    }
+  }
+  return count > 0 ? out : null;
+}
+
+function cloneFlow(flow) {
+  if (!isPlainObject(flow) || flow.ordered !== true) return null;
+  const captions = Array.isArray(flow.captions)
+    ? flow.captions.map((c) => (typeof c === "string" ? c.trim() : ""))
+    : [];
+  while (captions.length > 0 && captions[captions.length - 1] === "") captions.pop();
+  return captions.length > 0 ? { ordered: true, captions } : { ordered: true };
+}
+
 function clonePreset(preset, builtin) {
   const categories = Array.isArray(preset.categories)
     ? preset.categories.map((cat) => ({
@@ -89,6 +152,8 @@ function clonePreset(preset, builtin) {
         : { values: [...(cat.values ?? [])] }),
     }))
     : preset.categories;
+  const sizes = cloneSizes(preset.sizes);
+  const flow = cloneFlow(preset.flow);
   const out = {
     id: preset.id,
     name: preset.name,
@@ -100,6 +165,8 @@ function clonePreset(preset, builtin) {
     edges: preset.edges,
     focusInCategory: preset.focusInCategory,
     hideEmptyStatus: preset.hideEmptyStatus,
+    ...(sizes ? { sizes } : {}),
+    ...(flow ? { flow } : {}),
   };
   if (typeof builtin === "boolean") out.builtin = builtin;
   return out;
@@ -313,6 +380,63 @@ export function validatePreset(raw) {
     if (!errors.length) categories = normalized;
   }
 
+  let sizes = null;
+  if (raw.sizes !== undefined && raw.sizes !== null) {
+    if (!isPlainObject(raw.sizes)) {
+      errors.push("sizes must be an object mapping category ids to width and height.");
+    } else {
+      const normalizedSizes = {};
+      let sizeCount = 0;
+      for (const [key, entry] of Object.entries(raw.sizes)) {
+        const cleanKey = String(key ?? "").trim();
+        if (!cleanKey) continue;
+        if (!isPlainObject(entry)) {
+          errors.push(`Size for "${cleanKey}" must be an object with w and/or h.`);
+          continue;
+        }
+        const nextEntry = {};
+        if (entry.w !== undefined && entry.w !== null) {
+          const w = Number(entry.w);
+          if (!Number.isFinite(w) || w <= 0) {
+            errors.push(`Size width for "${cleanKey}" must be a positive number.`);
+          } else {
+            nextEntry.w = Math.round(clampNum(w, MIN_REGION_W, MAX_REGION_W));
+          }
+        }
+        if (entry.h !== undefined && entry.h !== null) {
+          const h = Number(entry.h);
+          if (!Number.isFinite(h) || h <= 0) {
+            errors.push(`Size height for "${cleanKey}" must be a positive number.`);
+          } else {
+            nextEntry.h = Math.round(clampNum(h, MIN_REGION_H, MAX_REGION_H));
+          }
+        }
+        if (nextEntry.w !== undefined || nextEntry.h !== undefined) {
+          normalizedSizes[cleanKey] = nextEntry;
+          sizeCount += 1;
+        }
+      }
+      if (sizeCount > 0) sizes = normalizedSizes;
+    }
+  }
+
+  let flow = null;
+  if (raw.flow !== undefined && raw.flow !== null) {
+    if (!isPlainObject(raw.flow)) {
+      errors.push("flow must be an object with ordered and optional captions.");
+    } else if (typeof raw.flow.ordered !== "boolean") {
+      errors.push("flow.ordered must be true or false.");
+    } else if (raw.flow.captions !== undefined && !Array.isArray(raw.flow.captions)) {
+      errors.push("flow.captions must be an array of strings.");
+    } else if (raw.flow.ordered) {
+      const captions = Array.isArray(raw.flow.captions)
+        ? raw.flow.captions.map((item) => (typeof item === "string" ? item.trim() : String(item ?? "").trim()))
+        : [];
+      while (captions.length > 0 && captions[captions.length - 1] === "") captions.pop();
+      flow = captions.length > 0 ? { ordered: true, captions } : { ordered: true };
+    }
+  }
+
   if (errors.length) {
     return { ok: false, errors };
   }
@@ -328,6 +452,8 @@ export function validatePreset(raw) {
     edges,
     focusInCategory,
     hideEmptyStatus,
+    ...(sizes ? { sizes } : {}),
+    ...(flow ? { flow } : {}),
   };
   return { ok: true, preset };
 }
@@ -501,6 +627,7 @@ export function classify(preset, facts = []) {
     id: cat.id,
     label: cat.label,
     color: cat.color,
+    ...(Array.isArray(cat.values) ? { values: [...cat.values] } : {}),
     uids: [],
   }));
   const unassigned = [];
@@ -577,32 +704,111 @@ function columnsForCount(count) {
   return 3;
 }
 
-function prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, focusCategory }) {
+function prepareBoxSpec(spec, {
+  card,
+  center,
+  gap,
+  maxRows,
+  expandedRegions,
+  focusCategory,
+  sizes = null,
+  scrollOverflow = false,
+  filteredRegions = null,
+}) {
   const uids = Array.isArray(spec.uids) ? spec.uids : [];
   const count = uids.length;
-  const cols = columnsForCount(count);
   const colGap = Math.max(8, gap);
   const rowGap = Math.max(8, Math.round(gap * 0.75));
+  const isFocused = focusCategory === spec.id;
+  const focusW = isFocused ? Math.max(card.w, center.w) : 0;
+  const focusH = isFocused ? Math.max(card.h * 2, center.h) : 0;
+  const custom = sizes && isPlainObject(sizes[spec.id]) ? sizes[spec.id] : null;
+  const customW = custom && Number.isFinite(custom.w) ? Math.round(clampNum(custom.w, MIN_REGION_W, MAX_REGION_W)) : null;
+  const customH = custom && Number.isFinite(custom.h) ? Math.round(clampNum(custom.h, MIN_REGION_H, MAX_REGION_H)) : null;
+
+  let cols = columnsForCount(count);
+  if (customW != null) {
+    const availInnerW = Math.max(card.w, customW - REGION_PAD_X * 2);
+    cols = Math.max(1, Math.floor((availInnerW + colGap) / (card.w + colGap)));
+  }
+
   const isExpanded = expandedRegions instanceof Set && expandedRegions.has(spec.id);
-  const rowCap = isExpanded || !Number.isFinite(maxRows) ? Infinity : Math.max(1, Math.trunc(maxRows));
-  const slotCap = Number.isFinite(rowCap) ? cols * rowCap : count;
+  const baseRowCap = isExpanded || !Number.isFinite(maxRows) ? Infinity : Math.max(1, Math.trunc(maxRows));
+
+  if (scrollOverflow) {
+    const minW = (isFocused ? Math.max(card.w, focusW) : card.w) + REGION_PAD_X * 2;
+    let visibleRowCap = baseRowCap;
+    if (customH != null) {
+      const availGridH = customH - REGION_HEADER_H - REGION_PAD_BOTTOM - (isFocused ? focusH + rowGap : 0);
+      visibleRowCap = Math.max(1, Math.floor((availGridH + rowGap) / (card.h + rowGap)));
+    }
+    const fitCap = Number.isFinite(visibleRowCap) ? cols * visibleRowCap : count;
+    const isFiltered = filteredRegions instanceof Set && filteredRegions.has(spec.id);
+    const totalCount = Number.isFinite(spec.totalCount) ? spec.totalCount : count;
+    const overflows = count > fitCap;
+    const scrollable = overflows || isFiltered || (customH != null && totalCount > fitCap);
+
+    const naturalGridRows = count > 0 ? Math.ceil(count / cols) : 0;
+    const visibleGridRows = scrollable
+      ? Math.max(1, Math.min(Number.isFinite(visibleRowCap) ? visibleRowCap : naturalGridRows || 1, Math.max(1, naturalGridRows)))
+      : naturalGridRows;
+    const shownCount = scrollable ? 0 : count;
+    const gridW = count > 0 ? cols * card.w + (cols - 1) * colGap : card.w;
+    const gridH = visibleGridRows > 0
+      ? visibleGridRows * card.h + (visibleGridRows - 1) * rowGap
+      : (isFocused ? 0 : EMPTY_INNER_H);
+    const naturalInnerW = isFocused ? Math.max(gridW, focusW) : gridW;
+    const naturalInnerH = isFocused ? focusH + (visibleGridRows > 0 ? rowGap + gridH : 0) : gridH;
+    const finalW = customW != null ? Math.max(minW, customW) : naturalInnerW + REGION_PAD_X * 2;
+    const naturalH = REGION_HEADER_H + naturalInnerH + REGION_PAD_BOTTOM;
+    const minH = REGION_HEADER_H + (isFocused ? focusH + rowGap : 0) + card.h + REGION_PAD_BOTTOM;
+    const finalH = customH != null ? Math.max(minH, customH) : naturalH;
+
+    const fitCount = Math.min(count, fitCap);
+    return {
+      ...spec,
+      uids,
+      count,
+      totalCount,
+      hidden: Math.max(0, count - fitCount),
+      hasMore: false,
+      shownCount,
+      totalSlots: shownCount,
+      cols,
+      gridRows: visibleGridRows,
+      colGap,
+      rowGap,
+      gridW: Math.max(gridW, finalW - REGION_PAD_X * 2),
+      gridH,
+      isFocused,
+      focusW,
+      focusH,
+      scrollable,
+      fitCount,
+      customSize: custom != null,
+      w: finalW,
+      h: finalH,
+    };
+  }
+
+  const slotCap = Number.isFinite(baseRowCap) ? cols * baseRowCap : count;
   const hasMore = count > slotCap;
   const shownCount = hasMore ? Math.max(0, slotCap - 1) : count;
   const hidden = count - shownCount;
   const totalSlots = shownCount + (hasMore ? 1 : 0);
   const gridRows = totalSlots > 0 ? Math.ceil(totalSlots / cols) : 0;
   const gridW = totalSlots > 0 ? cols * card.w + (cols - 1) * colGap : card.w;
-  const gridH = gridRows > 0 ? gridRows * card.h + (gridRows - 1) * rowGap : (focusCategory === spec.id ? 0 : EMPTY_INNER_H);
-  const isFocused = focusCategory === spec.id;
-  const focusW = isFocused ? Math.max(card.w, center.w) : 0;
-  const focusH = isFocused ? Math.max(card.h * 2, center.h) : 0;
+  const gridH = gridRows > 0 ? gridRows * card.h + (gridRows - 1) * rowGap : (isFocused ? 0 : EMPTY_INNER_H);
   const innerW = isFocused ? Math.max(gridW, focusW) : gridW;
   const innerH = isFocused ? focusH + (gridRows > 0 ? rowGap + gridH : 0) : gridH;
+  const finalW = customW != null ? Math.max(innerW + REGION_PAD_X * 2, customW) : innerW + REGION_PAD_X * 2;
+  const finalH = customH != null ? Math.max(REGION_HEADER_H + innerH + REGION_PAD_BOTTOM, customH) : REGION_HEADER_H + innerH + REGION_PAD_BOTTOM;
 
   return {
     ...spec,
     uids,
     count,
+    totalCount: count,
     hidden,
     hasMore,
     shownCount,
@@ -616,8 +822,11 @@ function prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, foc
     isFocused,
     focusW,
     focusH,
-    w: innerW + REGION_PAD_X * 2,
-    h: REGION_HEADER_H + innerH + REGION_PAD_BOTTOM,
+    scrollable: false,
+    fitCount: shownCount,
+    customSize: custom != null,
+    w: finalW,
+    h: finalH,
   };
 }
 
@@ -626,12 +835,19 @@ function materializeBoxRegion(prepared, rx, ry, card) {
     id: prepared.id,
     label: prepared.label,
     color: prepared.color,
+    ...(Array.isArray(prepared.values) ? { values: prepared.values } : {}),
     x: rx,
     y: ry,
     w: prepared.w,
     h: prepared.h,
     count: prepared.count,
+    totalCount: prepared.totalCount ?? prepared.count,
     hidden: prepared.hidden,
+    scrollable: Boolean(prepared.scrollable),
+    fitCount: prepared.fitCount ?? prepared.count,
+    cols: prepared.cols ?? 1,
+    uids: prepared.uids,
+    customSize: Boolean(prepared.customSize),
     status: prepared.status ?? null,
   };
 
@@ -770,9 +986,9 @@ function placeCircularExact(specs, centerBox, gap) {
   return base;
 }
 
-function placeHorizontal(specs, centerBox, gap) {
+function placeHorizontal(specs, centerBox, gap, regionGapOverride = null) {
   if (!specs.length) return [];
-  const regionGap = gap * 2;
+  const regionGap = regionGapOverride ?? gap * 2;
   const totalW = specs.reduce((sum, item) => sum + item.w, 0) + Math.max(0, specs.length - 1) * regionGap;
   const maxH = Math.max(...specs.map((item) => item.h));
   const rowTop = centerBox ? centerBox.y + centerBox.h / 2 + gap * 3 : -Math.round(maxH / 2);
@@ -784,9 +1000,9 @@ function placeHorizontal(specs, centerBox, gap) {
   });
 }
 
-function placeVertical(specs, centerBox, gap) {
+function placeVertical(specs, centerBox, gap, regionGapOverride = null) {
   if (!specs.length) return [];
-  const regionGap = gap * 2;
+  const regionGap = regionGapOverride ?? gap * 2;
   const totalH = specs.reduce((sum, item) => sum + item.h, 0) + Math.max(0, specs.length - 1) * regionGap;
   const maxW = Math.max(...specs.map((item) => item.w));
   const colLeft = centerBox ? centerBox.x + centerBox.w / 2 + gap * 3 : -Math.round(maxW / 2);
@@ -941,6 +1157,21 @@ export function layoutFacets(classified, options = {}) {
   const gap = Number.isFinite(options?.gap) && options.gap > 0 ? options.gap : 12;
   const maxRows = options?.maxRows !== undefined ? options.maxRows : 6;
   const expandedRegions = options?.expandedRegions instanceof Set ? options.expandedRegions : null;
+  const scrollOverflow = options?.scrollOverflow === true;
+  const filteredRegions = options?.filteredRegions instanceof Set ? options.filteredRegions : null;
+  const sizes = isPlainObject(options?.sizes)
+    ? options.sizes
+    : (isPlainObject(classified?.preset?.sizes) ? classified.preset.sizes : null);
+  const hasOrderedFlow = classified?.preset?.flow?.ordered === true;
+  const flowCaptions = hasOrderedFlow && Array.isArray(classified?.preset?.flow?.captions)
+    ? classified.preset.flow.captions.map((c) => (typeof c === "string" ? c.trim() : ""))
+    : [];
+  const maxCaptionLen = flowCaptions.reduce((best, c) => Math.max(best, c.length), 0);
+  const flowGap = hasOrderedFlow
+    ? Math.round(maxCaptionLen > 0
+      ? Math.max(gap * 6.5, Math.min(140, maxCaptionLen * 7.5 + 32))
+      : gap * 3.5)
+    : null;
 
   const rawCategories = Array.isArray(classified?.categories) ? classified.categories : [];
   const rawFocus = typeof options?.focusCategory === "string" && options.focusCategory ? options.focusCategory : null;
@@ -974,14 +1205,24 @@ export function layoutFacets(classified, options = {}) {
     more.push(...built.more);
   } else {
     const prepared = rawCategories.map((cat) => (
-      prepareBoxSpec({ ...cat, status: null }, { card, center, gap, maxRows, expandedRegions, focusCategory })
+      prepareBoxSpec({ ...cat, status: null }, {
+        card,
+        center,
+        gap,
+        maxRows,
+        expandedRegions,
+        focusCategory,
+        sizes,
+        scrollOverflow,
+        filteredRegions,
+      })
     ));
 
     let positions = [];
-    if (effectiveLayout === "horizontal") positions = placeHorizontal(prepared, centerBox, gap);
-    else if (effectiveLayout === "vertical") positions = placeVertical(prepared, centerBox, gap);
+    if (effectiveLayout === "horizontal") positions = placeHorizontal(prepared, centerBox, gap, flowGap);
+    else if (effectiveLayout === "vertical") positions = placeVertical(prepared, centerBox, gap, flowGap);
     else if (effectiveLayout === "quadrants") positions = placeQuadrants(prepared, centerBox, gap);
-    else positions = placeCircularExact(prepared, centerBox, gap);
+    else positions = placeCircularExact(prepared, centerBox, hasOrderedFlow ? Math.max(gap, 18) : gap);
 
     for (let i = 0; i < prepared.length; i += 1) {
       const mat = materializeBoxRegion(prepared[i], positions[i].x, positions[i].y, card);
@@ -1031,7 +1272,16 @@ export function layoutFacets(classified, options = {}) {
     }
 
     const preparedStatus = statusSpecs.map((spec) => (
-      prepareBoxSpec(spec, { card, center, gap, maxRows, expandedRegions, focusCategory: null })
+      prepareBoxSpec(spec, {
+        card,
+        center,
+        gap,
+        maxRows,
+        expandedRegions,
+        focusCategory: null,
+        scrollOverflow,
+        filteredRegions,
+      })
     ));
     const statusGap = gap * 2;
     const totalStatusW = preparedStatus.reduce((sum, s) => sum + s.w, 0)
@@ -1319,22 +1569,443 @@ export function facetEdges(geo) {
       }
     }
 
-    if (chosen) {
-      out.push({
-        regionId: reg.id,
-        side: chosen.side,
-        sx: chosen.sx,
-        sy: chosen.sy,
-        ex: chosen.ex,
-        ey: chosen.ey,
-        c1x: chosen.c1x,
-        c1y: chosen.c1y,
-        c2x: chosen.c2x,
-        c2y: chosen.c2y,
-        d: `M${chosen.sx},${chosen.sy} C${chosen.c1x},${chosen.c1y} ${chosen.c2x},${chosen.c2y} ${chosen.ex},${chosen.ey}`,
+      if (chosen) {
+        out.push({
+          regionId: reg.id,
+          side: chosen.side,
+          sx: chosen.sx,
+          sy: chosen.sy,
+          ex: chosen.ex,
+          ey: chosen.ey,
+          c1x: chosen.c1x,
+          c1y: chosen.c1y,
+          c2x: chosen.c2x,
+          c2y: chosen.c2y,
+          d: `M${chosen.sx},${chosen.sy} C${chosen.c1x},${chosen.c1y} ${chosen.c2x},${chosen.c2y} ${chosen.ex},${chosen.ey}`,
+        });
+      }
+    }
+
+    return out;
+  }
+
+// ---- flow arrows ----
+
+function arrowHeadPath(ex, ey, fromX, fromY, size = 7) {
+  const dx = ex - fromX;
+  const dy = ey - fromY;
+  const len = Math.hypot(dx, dy) || 1;
+  const ux = dx / len;
+  const uy = dy / len;
+  const px = -uy;
+  const py = ux;
+  const baseX = ex - ux * size;
+  const baseY = ey - uy * size;
+  const halfW = size * 0.52;
+  const x1 = Math.round((baseX + px * halfW) * 10) / 10;
+  const y1 = Math.round((baseY + py * halfW) * 10) / 10;
+  const x2 = Math.round((baseX - px * halfW) * 10) / 10;
+  const y2 = Math.round((baseY - py * halfW) * 10) / 10;
+  return `M${x1},${y1} L${ex},${ey} L${x2},${y2} Z`;
+}
+
+function pairFlowCandidates(a, b, allRegions) {
+  const aLeft = a.x - a.w / 2;
+  const aRight = a.x + a.w / 2;
+  const aTop = a.y - a.h / 2;
+  const aBottom = a.y + a.h / 2;
+  const bLeft = b.x - b.w / 2;
+  const bRight = b.x + b.w / 2;
+  const bTop = b.y - b.h / 2;
+  const bBottom = b.y + b.h / 2;
+
+  const cands = [];
+  const gapMargin = 2;
+
+  // Concentric: b encloses a
+  if (boxEncloses(b, a)) {
+    const sx = aRight + gapMargin;
+    const ex = bRight - 4;
+    const sy = a.y;
+    const ey = a.y;
+    const midX = (sx + ex) / 2;
+    cands.push({ sx, sy, c1x: midX, c1y: sy, c2x: midX, c2y: ey, ex, ey });
+    return cands;
+  }
+
+  // Horizontal gap: a strictly left of b
+  if (aRight <= bLeft + 1) {
+    const overlapTop = Math.max(aTop, bTop);
+    const overlapBot = Math.min(aBottom, bBottom);
+    const anchorY = overlapTop < overlapBot
+      ? Math.round((overlapTop + overlapBot) / 2)
+      : Math.round((a.y + b.y) / 2);
+    const sx = aRight + gapMargin;
+    const ex = bLeft - gapMargin;
+    const sy = clampNum(anchorY, aTop + 14, aBottom - 14);
+    const ey = clampNum(anchorY, bTop + 14, bBottom - 14);
+    const midX = Math.round(((sx + ex) / 2) * 10) / 10;
+    cands.push({ sx, sy, c1x: midX, c1y: sy, c2x: midX, c2y: ey, ex, ey });
+  }
+
+  // Horizontal gap: b strictly left of a
+  if (bRight <= aLeft + 1) {
+    const overlapTop = Math.max(aTop, bTop);
+    const overlapBot = Math.min(aBottom, bBottom);
+    const anchorY = overlapTop < overlapBot
+      ? Math.round((overlapTop + overlapBot) / 2)
+      : Math.round((a.y + b.y) / 2);
+    const sx = aLeft - gapMargin;
+    const ex = bRight + gapMargin;
+    const sy = clampNum(anchorY, aTop + 14, aBottom - 14);
+    const ey = clampNum(anchorY, bTop + 14, bBottom - 14);
+    const midX = Math.round(((sx + ex) / 2) * 10) / 10;
+    cands.push({ sx, sy, c1x: midX, c1y: sy, c2x: midX, c2y: ey, ex, ey });
+  }
+
+  // Vertical gap: a strictly above b
+  if (aBottom <= bTop + 1) {
+    const overlapLeft = Math.max(aLeft, bLeft);
+    const overlapRight = Math.min(aRight, bRight);
+    const anchorX = overlapLeft < overlapRight
+      ? Math.round((overlapLeft + overlapRight) / 2)
+      : Math.round((a.x + b.x) / 2);
+    const sx = clampNum(anchorX, aLeft + 16, aRight - 16);
+    const ex = clampNum(anchorX, bLeft + 16, bRight - 16);
+    const sy = aBottom + gapMargin;
+    const ey = bTop - gapMargin;
+    const midY = Math.round(((sy + ey) / 2) * 10) / 10;
+    cands.push({ sx, sy, c1x: sx, c1y: midY, c2x: ex, c2y: midY, ex, ey });
+  }
+
+  // Vertical gap: b strictly above a
+  if (bBottom <= aTop + 1) {
+    const overlapLeft = Math.max(aLeft, bLeft);
+    const overlapRight = Math.min(aRight, bRight);
+    const anchorX = overlapLeft < overlapRight
+      ? Math.round((overlapLeft + overlapRight) / 2)
+      : Math.round((a.x + b.x) / 2);
+    const sx = clampNum(anchorX, aLeft + 16, aRight - 16);
+    const ex = clampNum(anchorX, bLeft + 16, bRight - 16);
+    const sy = aTop - gapMargin;
+    const ey = bBottom + gapMargin;
+    const midY = Math.round(((sy + ey) / 2) * 10) / 10;
+    cands.push({ sx, sy, c1x: sx, c1y: midY, c2x: ex, c2y: midY, ex, ey });
+  }
+
+  // Perimeter detours around the outside of all regions (for circular / quadrant diagonal hops)
+  let minX = Math.min(aLeft, bLeft);
+  let maxX = Math.max(aRight, bRight);
+  let minY = Math.min(aTop, bTop);
+  let maxY = Math.max(aBottom, bBottom);
+  for (const reg of allRegions) {
+    minX = Math.min(minX, reg.x - reg.w / 2);
+    maxX = Math.max(maxX, reg.x + reg.w / 2);
+    minY = Math.min(minY, reg.y - reg.h / 2);
+    maxY = Math.max(maxY, reg.y + reg.h / 2);
+  }
+  const pad = 26;
+
+  // Outward bow along radial direction from origin (ideal for circular layout)
+  const midX = (a.x + b.x) / 2;
+  const midY = (a.y + b.y) / 2;
+  const radLen = Math.hypot(midX, midY);
+  if (radLen > 1) {
+    const ux = midX / radLen;
+    const uy = midY / radLen;
+    for (const push of [36, 72, 110]) {
+      const sx = a.x + (Math.abs(ux) >= Math.abs(uy) ? Math.sign(ux) * (a.w / 2 + gapMargin) : 0);
+      const sy = a.y + (Math.abs(uy) > Math.abs(ux) ? Math.sign(uy) * (a.h / 2 + gapMargin) : 0);
+      const ex = b.x + (Math.abs(ux) >= Math.abs(uy) ? Math.sign(ux) * (b.w / 2 + gapMargin) : 0);
+      const ey = b.y + (Math.abs(uy) > Math.abs(ux) ? Math.sign(uy) * (b.h / 2 + gapMargin) : 0);
+      cands.push({
+        sx,
+        sy,
+        c1x: Math.round((sx + ux * push) * 10) / 10,
+        c1y: Math.round((sy + uy * push) * 10) / 10,
+        c2x: Math.round((ex + ux * push) * 10) / 10,
+        c2y: Math.round((ey + uy * push) * 10) / 10,
+        ex,
+        ey,
       });
     }
   }
 
+  // Top, bottom, right, left outer corridor detours
+  cands.push(
+    { sx: a.x, sy: aTop - gapMargin, c1x: a.x, c1y: minY - pad, c2x: b.x, c2y: minY - pad, ex: b.x, ey: bTop - gapMargin },
+    { sx: a.x, sy: aBottom + gapMargin, c1x: a.x, c1y: maxY + pad, c2x: b.x, c2y: maxY + pad, ex: b.x, ey: bBottom + gapMargin },
+    { sx: aRight + gapMargin, sy: a.y, c1x: maxX + pad, c1y: a.y, c2x: maxX + pad, c2y: b.y, ex: bRight + gapMargin, ey: b.y },
+    { sx: aLeft - gapMargin, sy: a.y, c1x: minX - pad, c1y: a.y, c2x: minX - pad, c2y: b.y, ex: bLeft - gapMargin, ey: b.y },
+  );
+
+  return cands;
+}
+
+export function facetFlowArrows(geo, preset) {
+  if (!preset?.flow?.ordered) return [];
+  const regions = (Array.isArray(geo?.regions) ? geo.regions : []).filter((reg) => reg.status == null);
+  if (regions.length < 2) return [];
+
+  const captions = Array.isArray(preset.flow.captions) ? preset.flow.captions : [];
+  const centerBox = geo?.center;
+  const cardBoxes = [
+    ...(Array.isArray(geo?.items) ? geo.items : []),
+    ...(Array.isArray(geo?.more) ? geo.more : []),
+  ];
+
+  const out = [];
+  for (let i = 0; i < regions.length - 1; i += 1) {
+    const fromReg = regions[i];
+    const toReg = regions[i + 1];
+    const isConcentricPair = boxEncloses(toReg, fromReg);
+
+    const obstacles = [];
+    if (centerBox && !isConcentricPair) {
+      obstacles.push({
+        minX: centerBox.x - centerBox.w / 2 - 2,
+        maxX: centerBox.x + centerBox.w / 2 + 2,
+        minY: centerBox.y - centerBox.h / 2 - 2,
+        maxY: centerBox.y + centerBox.h / 2 + 2,
+      });
+    }
+    for (const other of geo.regions) {
+      if (other.id === fromReg.id || other.id === toReg.id) continue;
+      if (boxEncloses(other, fromReg) || boxEncloses(other, toReg)) continue;
+      obstacles.push({
+        minX: other.x - other.w / 2 - 2,
+        maxX: other.x + other.w / 2 + 2,
+        minY: other.y - other.h / 2 - 2,
+        maxY: other.y + other.h / 2 + 2,
+      });
+    }
+    for (const card of cardBoxes) {
+      obstacles.push({
+        minX: card.x - card.w / 2 - 2,
+        maxX: card.x + card.w / 2 + 2,
+        minY: card.y - card.h / 2 - 2,
+        maxY: card.y + card.h / 2 + 2,
+      });
+    }
+
+    const candidates = pairFlowCandidates(fromReg, toReg, geo.regions);
+    let chosen = null;
+    for (const cand of candidates) {
+      if (isConcentricPair) {
+        const hitCard = (() => {
+          let prevX = cand.sx;
+          let prevY = cand.sy;
+          for (let s = 1; s <= 40; s += 1) {
+            const t = s / 40;
+            const curX = bezierAt(cand.sx, cand.c1x, cand.c2x, cand.ex, t);
+            const curY = bezierAt(cand.sy, cand.c1y, cand.c2y, cand.ey, t);
+            for (const ob of obstacles) {
+              if (segmentHitsRect(prevX, prevY, curX, curY, ob.minX, ob.minY, ob.maxX, ob.maxY)) return true;
+            }
+            prevX = curX;
+            prevY = curY;
+          }
+          return false;
+        })();
+        if (!hitCard) {
+          chosen = cand;
+          break;
+        }
+      } else if (curveClearOfObstacles(cand, fromReg, toReg, obstacles)) {
+        chosen = cand;
+        break;
+      }
+    }
+    if (!chosen && candidates.length) chosen = candidates[0];
+    if (!chosen) continue;
+
+    const midX = Math.round(bezierAt(chosen.sx, chosen.c1x, chosen.c2x, chosen.ex, 0.5) * 10) / 10;
+    const midY = Math.round(bezierAt(chosen.sy, chosen.c1y, chosen.c2y, chosen.ey, 0.5) * 10) / 10;
+    const caption = typeof captions[i] === "string" ? captions[i].trim() : "";
+    const tangentFromX = Math.hypot(chosen.ex - chosen.c2x, chosen.ey - chosen.c2y) > 0.5 ? chosen.c2x : chosen.sx;
+    const tangentFromY = Math.hypot(chosen.ex - chosen.c2x, chosen.ey - chosen.c2y) > 0.5 ? chosen.c2y : chosen.sy;
+
+    out.push({
+      index: i,
+      fromId: fromReg.id,
+      toId: toReg.id,
+      caption,
+      sx: chosen.sx,
+      sy: chosen.sy,
+      c1x: chosen.c1x,
+      c1y: chosen.c1y,
+      c2x: chosen.c2x,
+      c2y: chosen.c2y,
+      ex: chosen.ex,
+      ey: chosen.ey,
+      midX,
+      midY,
+      d: `M${chosen.sx},${chosen.sy} C${chosen.c1x},${chosen.c1y} ${chosen.c2x},${chosen.c2y} ${chosen.ex},${chosen.ey}`,
+      arrowD: arrowHeadPath(chosen.ex, chosen.ey, tangentFromX, tangentFromY),
+    });
+  }
+
   return out;
+}
+
+// ---- form model & neighbor helpers ----
+
+export function presetToForm(preset) {
+  const src = preset && typeof preset === "object" ? preset : BUILTIN_PRESETS[0];
+  const source = VALID_SOURCES.has(src.source) ? src.source : "attribute";
+  const autoCategories = src.categories === "auto" && AUTO_SOURCES.has(source);
+  const rawCats = Array.isArray(src.categories) ? src.categories : [];
+  const categories = rawCats.map((cat, index) => {
+    const rawColor = typeof cat?.color === "string" ? cat.color.trim() : "";
+    const color = isHue(rawColor) ? rawColor.toLowerCase() : (rawColor || HUES[index % HUES.length]);
+    return {
+      id: typeof cat?.id === "string" ? cat.id.trim() : "",
+      label: typeof cat?.label === "string" ? cat.label : "",
+      color,
+      values: Array.isArray(cat?.values) ? [...cat.values] : [],
+      valuesText: Array.isArray(cat?.values) ? cat.values.join(", ") : "",
+      match: cat?.match ? JSON.parse(JSON.stringify(cat.match)) : null,
+      matchJson: cat?.match ? JSON.stringify(cat.match) : "",
+    };
+  });
+  const flowOrdered = src.flow?.ordered === true;
+  const rawCaptions = Array.isArray(src.flow?.captions) ? src.flow.captions : [];
+  const captions = [];
+  const captionSlots = Math.max(rawCaptions.length, Math.max(0, categories.length - 1));
+  for (let i = 0; i < captionSlots; i += 1) {
+    captions.push(typeof rawCaptions[i] === "string" ? rawCaptions[i] : "");
+  }
+  return {
+    id: typeof src.id === "string" ? src.id.trim() : "",
+    name: typeof src.name === "string" ? src.name : "",
+    help: typeof src.help === "string" ? src.help : "",
+    source,
+    attribute: source === "attribute" && typeof src.attribute === "string" ? src.attribute : "",
+    autoCategories,
+    categories,
+    layout: VALID_LAYOUTS.has(src.layout) ? src.layout : "circular",
+    edges: src.edges !== false,
+    focusInCategory: src.focusInCategory === true,
+    hideEmptyStatus: src.hideEmptyStatus !== false,
+    flowOrdered,
+    flowCaptions: captions,
+    sizes: cloneSizes(src.sizes),
+  };
+}
+
+export function formToPreset(draft) {
+  if (!isPlainObject(draft)) {
+    return { ok: false, errors: ["Preset form data is invalid."] };
+  }
+  const source = typeof draft.source === "string" ? draft.source.trim() : "attribute";
+  const name = typeof draft.name === "string" ? draft.name.trim() : "";
+  const id = typeof draft.id === "string" && draft.id.trim()
+    ? draft.id.trim()
+    : slugify(name, "custom-preset");
+
+  const errors = [];
+  let categories;
+  if (draft.autoCategories && AUTO_SOURCES.has(source)) {
+    categories = "auto";
+  } else {
+    const rows = Array.isArray(draft.categories) ? draft.categories : [];
+    categories = rows.map((row, index) => {
+      const cat = {
+        ...(typeof row?.id === "string" && row.id.trim() ? { id: row.id.trim() } : {}),
+        label: typeof row?.label === "string" ? row.label.trim() : "",
+        color: typeof row?.color === "string" && row.color.trim()
+          ? row.color.trim()
+          : HUES[index % HUES.length],
+      };
+      if (source === "rule") {
+        if (typeof row?.matchJson === "string" && row.matchJson.trim()) {
+          try {
+            cat.match = JSON.parse(row.matchJson);
+          } catch {
+            errors.push(`Category ${index + 1} has invalid match rule JSON.`);
+          }
+        } else if (isPlainObject(row?.match)) {
+          cat.match = row.match;
+        }
+      } else if (typeof row?.valuesText === "string") {
+        cat.values = row.valuesText.split(",").map((part) => part.trim()).filter(Boolean);
+      } else if (Array.isArray(row?.values)) {
+        cat.values = row.values.map((part) => String(part ?? "").trim()).filter(Boolean);
+      } else {
+        cat.values = [];
+      }
+      return cat;
+    });
+  }
+
+  if (errors.length) {
+    return { ok: false, errors };
+  }
+
+  const raw = {
+    id,
+    name,
+    help: typeof draft.help === "string" ? draft.help.trim() : "",
+    source,
+    ...(source === "attribute" ? { attribute: typeof draft.attribute === "string" ? draft.attribute.trim() : "" } : {}),
+    categories,
+    layout: typeof draft.layout === "string" ? draft.layout.trim() : "circular",
+    edges: draft.edges !== false,
+    focusInCategory: draft.focusInCategory === true,
+    hideEmptyStatus: draft.hideEmptyStatus !== false,
+  };
+
+  if (draft.sizes && isPlainObject(draft.sizes) && Object.keys(draft.sizes).length > 0) {
+    raw.sizes = draft.sizes;
+  }
+  if (draft.flowOrdered === true) {
+    const captions = Array.isArray(draft.flowCaptions)
+      ? draft.flowCaptions.slice(0, Math.max(0, (Array.isArray(categories) ? categories.length : 0) - 1))
+        .map((c) => (typeof c === "string" ? c.trim() : ""))
+      : [];
+    raw.flow = { ordered: true, ...(captions.some(Boolean) ? { captions } : {}) };
+  }
+
+  return validatePreset(raw);
+}
+
+export function neighborAttributeValues(facts, attributeName) {
+  const target = typeof attributeName === "string" ? attributeName.trim().toLowerCase() : "";
+  if (!target || !Array.isArray(facts)) return [];
+  const counts = new Map();
+  for (const fact of facts) {
+    for (const val of attributeValues(fact, target)) {
+      counts.set(val, (counts.get(val) ?? 0) + 1);
+    }
+  }
+  return [...counts.keys()].sort((a, b) => compareAutoValues(a, b, counts));
+}
+
+export function neighborAttributeNames(facts) {
+  if (!Array.isArray(facts)) return [];
+  const counts = new Map();
+  for (const fact of facts) {
+    const attrs = fact?.attributes;
+    if (!attrs || typeof attrs !== "object") continue;
+    for (const [key, vals] of Object.entries(attrs)) {
+      if (!Array.isArray(vals) || !vals.length) continue;
+      const clean = key.trim();
+      if (!clean) continue;
+      counts.set(clean, (counts.get(clean) ?? 0) + 1);
+    }
+  }
+  return [...counts.keys()].sort((a, b) => compareAutoValues(a, b, counts));
+}
+
+export function filterNodesByKeyword(uids, nodeByUid, keyword) {
+  const needle = String(keyword ?? "").trim().toLowerCase();
+  const list = Array.isArray(uids) ? uids : [];
+  if (!needle) return list;
+  return list.filter((uid) => {
+    const node = nodeByUid instanceof Map ? nodeByUid.get(uid) : nodeByUid?.[uid];
+    if (!node) return false;
+    const title = typeof node.title === "string" ? node.title.toLowerCase() : "";
+    const alias = typeof node.alias === "string" ? node.alias.toLowerCase() : "";
+    return title.includes(needle) || alias.includes(needle);
+  });
 }

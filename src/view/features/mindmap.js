@@ -1,10 +1,14 @@
 import { hiddenUids } from "../../model/batch7.js";
 import { headerHeight } from "../../model/layout.js";
 import {
+  CROSS_LINK_CAP,
+  allOccurrences,
   buildTree,
   collapseGeneration,
   expandGeneration,
+  findOccurrence,
   layoutTree,
+  mindMapCrossLinks,
   toggleFold,
   treeOutline,
 } from "../../model/mindmap.js";
@@ -13,23 +17,10 @@ import { edgeSideFor } from "../../model/types.js";
 import { SETTING_IDS } from "../../settings.js";
 import { fillLabel } from "../label.js";
 
-const EXPANDED_SOUTH = new Set(["south"]);
+const EXPANDED_ALL = new Set(["north", "south", "west", "east"]);
 
 function emptyState() {
   return { folded: new Set(), opened: new Set(), limits: new Map() };
-}
-
-function findOccurrence(root, key) {
-  if (!root || !key) return null;
-  if (root.key === key) return root;
-  const stack = [...(root.children ?? [])];
-  while (stack.length > 0) {
-    const cur = stack.pop();
-    if (!cur) continue;
-    if (cur.key === key) return cur;
-    for (const kid of cur.children ?? []) stack.push(kid);
-  }
-  return null;
 }
 
 function placeElement(element, box) {
@@ -39,6 +30,9 @@ function placeElement(element, box) {
 }
 
 function chevronPath(status, side) {
+  if (side === "north") {
+    return status === "open" ? "M2.2 3.6 L5 6.6 L7.8 3.6" : "M2.2 6.4 L5 3.4 L7.8 6.4";
+  }
   if (status === "open") return "M2.2 3.6 L5 6.6 L7.8 3.6";
   return side === "left" ? "M6.3 2.2 L3.3 5 L6.3 7.8" : "M3.7 2.2 L6.7 5 L3.7 7.8";
 }
@@ -80,28 +74,81 @@ export function createMindMap(ctx) {
     };
   }
 
-  const childCache = new Map();
+  const neighborhoodCache = new Map();
+  let relationCache = null;
   const stateByRoot = new Map();
   const itemEls = new Map();
 
   let layer = null;
+  let crossEdgesEl = null;
   let edgesEl = null;
   let emptyEl = null;
+  let crossNoteEl = null;
   let lastTree = null;
+  let lastPlaced = null;
   let lastDirection = null;
   let pendingFit = false;
   let lastNoticeKey = "";
+  let hoveredRepeatUid = null;
+  let focusedRepeatUid = null;
+
+  const bindEvent = (target, type, fn) => {
+    if (!target || typeof target.addEventListener !== "function") return;
+    if (ctx.lifecycle?.event) ctx.lifecycle.event(target, type, fn);
+    else target.addEventListener(type, fn);
+  };
+
+  function syncRepeatHighlight() {
+    if (!layer || !lastTree) return;
+    const dupes = lastTree.duplicateUids;
+    const active = (hoveredRepeatUid && dupes?.has(hoveredRepeatUid))
+      ? hoveredRepeatUid
+      : ((focusedRepeatUid && dupes?.has(focusedRepeatUid)) ? focusedRepeatUid : null);
+    for (const element of itemEls.values()) {
+      element.classList?.toggle?.("compass-mm-copy-hot", Boolean(active && element.dataset?.uid === active));
+    }
+  }
 
   if (ctx.dom?.world) {
     layer = ctx.el("div", "compass-mindmap");
     layer.hidden = true;
+    crossEdgesEl = ctx.svg("svg", "compass-edges compass-mm-cross-edges");
+    crossEdgesEl.setAttribute("width", "1");
+    crossEdgesEl.setAttribute("height", "1");
     edgesEl = ctx.svg("svg", "compass-edges compass-mm-edges");
     edgesEl.setAttribute("width", "1");
     edgesEl.setAttribute("height", "1");
     emptyEl = ctx.el("p", "compass-mm-empty", "Nothing branches from here yet.");
     emptyEl.hidden = true;
-    layer.append(edgesEl, emptyEl);
+    layer.append(crossEdgesEl, edgesEl, emptyEl);
     ctx.lifecycle.node(layer, ctx.dom.world);
+
+    if (ctx.dom?.stage) {
+      crossNoteEl = ctx.el("div", "compass-mm-cross-note");
+      crossNoteEl.hidden = true;
+      ctx.lifecycle.node(crossNoteEl, ctx.dom.stage);
+    }
+
+    bindEvent(layer, "pointerover", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      hoveredRepeatUid = nodeEl?.dataset?.uid || null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "pointerout", (event) => {
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      hoveredRepeatUid = next && layer.contains?.(next) ? (next.dataset?.uid || null) : null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "focusin", (event) => {
+      const nodeEl = event.target?.closest?.(".compass-node") ?? null;
+      focusedRepeatUid = nodeEl?.dataset?.uid || null;
+      syncRepeatHighlight();
+    });
+    bindEvent(layer, "focusout", (event) => {
+      const next = event.relatedTarget?.closest?.(".compass-node") ?? null;
+      focusedRepeatUid = next && layer.contains?.(next) ? (next.dataset?.uid || null) : null;
+      syncRepeatHighlight();
+    });
   }
 
   function isActive() {
@@ -126,39 +173,55 @@ export function createMindMap(ctx) {
     return dir === "left" || dir === "balanced" ? dir : "right";
   }
 
-  function childrenOf(uid, modelSettings) {
-    if (childCache.has(uid)) return childCache.get(uid);
-    let kids = [];
+  function cachedNeighborhood(uid, modelSettings) {
+    if (neighborhoodCache.has(uid)) return neighborhoodCache.get(uid);
+    const entry = { north: [], south: [], west: [], east: [], all: [] };
     try {
       const snap = ctx.host.snapshot(uid, modelSettings);
       if (snap && !snap.missing) {
         const sub = buildNeighborhood(snap, modelSettings, {
-          expanded: EXPANDED_SOUTH,
+          expanded: EXPANDED_ALL,
           regionLabel: plexusRegionLabels(plexusApi()),
         });
-        kids = sub.nodes.filter((node) => node.zone === "south");
+        entry.all = sub.nodes;
+        for (const node of sub.nodes) {
+          if (node.zone === "north") entry.north.push(node);
+          else if (node.zone === "south") entry.south.push(node);
+          else if (node.zone === "west") entry.west.push(node);
+          else if (node.zone === "east") entry.east.push(node);
+        }
       }
     } catch (error) {
       console.error("[compass] mindmap", error);
     }
-    childCache.set(uid, kids);
-    return kids;
+    neighborhoodCache.set(uid, entry);
+    return entry;
+  }
+
+  function neighborsOf(uid, zone, modelSettings) {
+    return cachedNeighborhood(uid, modelSettings)[zone] ?? [];
   }
 
   function clearLayer() {
     for (const element of itemEls.values()) element.remove();
     itemEls.clear();
+    if (crossEdgesEl) crossEdgesEl.replaceChildren();
     if (edgesEl) edgesEl.replaceChildren();
     if (emptyEl) emptyEl.hidden = true;
+    if (crossNoteEl) crossNoteEl.hidden = true;
     if (layer) layer.hidden = true;
     lastTree = null;
+    lastPlaced = null;
     lastDirection = null;
     pendingFit = false;
     lastNoticeKey = "";
+    hoveredRepeatUid = null;
+    focusedRepeatUid = null;
   }
 
   function onSettings() {
-    childCache.clear();
+    neighborhoodCache.clear();
+    relationCache = null;
   }
 
   function clearView() {
@@ -166,11 +229,12 @@ export function createMindMap(ctx) {
   }
 
   function onClose() {
-    childCache.clear();
+    neighborhoodCache.clear();
+    relationCache = null;
     clearLayer();
   }
 
-  function renderRootNode(center, box, factMap) {
+  function renderRootNode(center, box, factMap, isDuplicate) {
     const key = center.uid;
     let element = itemEls.get(key);
     if (!element) {
@@ -180,7 +244,9 @@ export function createMindMap(ctx) {
       layer.append(element);
       itemEls.set(key, element);
     }
-    element.className = "compass-node compass-node-center";
+    element.className = isDuplicate
+      ? "compass-node compass-node-center compass-mm-has-repeat"
+      : "compass-node compass-node-center";
     element.dataset.uid = center.uid;
     element.dataset.key = key;
     element.dataset.zone = "center";
@@ -195,7 +261,7 @@ export function createMindMap(ctx) {
       ? ctx.centerTypeName(center, info)
       : (info.type || (center.kind === "block" ? "Block" : "Page"));
     const hasPeek = Boolean(ctx.features?.get?.("peek"));
-    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
+    const sig = `center|${center.kind}|${center.title}|${info.icon}|${info.hue ?? ""}|${typeLabel}|${hasPeek ? 1 : 0}|${isDuplicate ? 1 : 0}|${JSON.stringify(center.parts ?? null)}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const head = ctx.el("div", "compass-center-head");
@@ -205,6 +271,7 @@ export function createMindMap(ctx) {
       chip.append(ctx.el("span", "compass-type-name", typeLabel));
       const title = fillLabel(ctx.el("span", "compass-node-title"), center.title, center.parts);
       head.append(chip, title);
+      const children = [head];
       if (typeof ctx.iconButton === "function") {
         const actions = ctx.el("div", "compass-center-actions");
         const peekBtn = ctx.iconButton("compass-center-btn compass-center-peek", "document-open", "Peek");
@@ -222,15 +289,17 @@ export function createMindMap(ctx) {
           void ctx.toggleOutline?.();
         });
         actions.append(peekBtn, outlineBtn);
-        element.replaceChildren(head, actions);
-      } else {
-        element.replaceChildren(head);
+        children.push(actions);
       }
+      if (isDuplicate) {
+        children.push(ctx.el("span", "compass-mm-repeat-caption", "Repeated"));
+      }
+      element.replaceChildren(...children);
     }
     placeElement(element, box);
   }
 
-  function renderItemNode(item, node, occ, isFaded, factMap) {
+  function renderItemNode(item, node, occ, isFaded, factMap, isDuplicate, firstKey) {
     let element = itemEls.get(item.key);
     if (!element) {
       element = ctx.el("div");
@@ -243,6 +312,7 @@ export function createMindMap(ctx) {
     const isRepeat = item.status === "repeat";
     const classes = ["compass-node"];
     if (isRepeat) classes.push("compass-mm-repeat");
+    if (isDuplicate) classes.push("compass-mm-has-repeat");
     if (isFaded) classes.push("compass-fade");
     element.className = classes.join(" ");
 
@@ -277,16 +347,25 @@ export function createMindMap(ctx) {
     }
 
     const isTreeBranch = Boolean(occ) && (item.status === "open" || item.status === "folded");
-    const cachedKids = childCache.get(item.uid);
+    const cachedDir = neighborhoodCache.get(item.uid);
+    const cacheZone = occ?.branch === "parents"
+      ? "north"
+      : occ?.branch === "friends"
+        ? "west"
+        : occ?.branch === "challengers"
+          ? "east"
+          : "south";
+    const cachedKids = cachedDir?.[cacheZone];
     const knownCount = occ?.childCount != null
       ? occ.childCount
       : (Array.isArray(cachedKids) ? cachedKids.length : null);
 
-    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : (node?.parts ?? null))}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}`;
+    const sig = `${visibleTitle}|${info.icon}|${info.hue ?? ""}|${JSON.stringify(hasAlias ? null : (node?.parts ?? null))}|${item.status}|${item.side}|${isTreeBranch ? 1 : 0}|${knownCount ?? ""}|${isDuplicate ? 1 : 0}|${firstKey ?? ""}`;
     if (element._mmSig !== sig) {
       element._mmSig = sig;
       const iconEl = typeof ctx.iconSpan === "function" ? ctx.iconSpan(info.icon, "compass-node-icon") : null;
       const titleSpan = fillLabel(ctx.el("span", "compass-node-title"), visibleTitle, hasAlias ? null : node?.parts);
+      let kids;
       if (isTreeBranch) {
         const expanded = item.status === "open";
         const label = expanded ? `Fold ${fullTitle}` : `Expand ${fullTitle}`;
@@ -294,16 +373,25 @@ export function createMindMap(ctx) {
         chev.tabIndex = -1;
         chev.dataset.key = item.key;
         chev.setAttribute("aria-expanded", expanded ? "true" : "false");
-        if (item.side === "left") element.replaceChildren(...(iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan]));
-        else element.replaceChildren(...(iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev]));
+        if (item.side === "left") kids = iconEl ? [chev, iconEl, titleSpan] : [chev, titleSpan];
+        else kids = iconEl ? [iconEl, titleSpan, chev] : [titleSpan, chev];
       } else if (isRepeat) {
         const mark = ctx.el("span", "compass-mm-repeat-mark", "↺");
         mark.setAttribute("aria-hidden", "true");
-        if (item.side === "left") element.replaceChildren(...(iconEl ? [mark, iconEl, titleSpan] : [mark, titleSpan]));
-        else element.replaceChildren(...(iconEl ? [iconEl, titleSpan, mark] : [titleSpan, mark]));
+        const jumpBtn = ctx.button("compass-mm-jump", "", `Jump to first appearance of ${fullTitle}`);
+        jumpBtn.tabIndex = -1;
+        jumpBtn.dataset.targetKey = firstKey || "";
+        if (typeof ctx.iconSpan === "function") jumpBtn.append(ctx.iconSpan("locate"));
+        else jumpBtn.textContent = "↗";
+        if (item.side === "left") kids = iconEl ? [jumpBtn, mark, iconEl, titleSpan] : [jumpBtn, mark, titleSpan];
+        else kids = iconEl ? [iconEl, titleSpan, mark, jumpBtn] : [titleSpan, mark, jumpBtn];
       } else {
-        element.replaceChildren(...(iconEl ? [iconEl, titleSpan] : [titleSpan]));
+        kids = iconEl ? [iconEl, titleSpan] : [titleSpan];
       }
+      if (isDuplicate) {
+        kids.push(ctx.el("span", "compass-mm-repeat-caption", "Repeated"));
+      }
+      element.replaceChildren(...kids);
     }
 
     placeElement(element, item);
@@ -335,6 +423,44 @@ export function createMindMap(ctx) {
     return set;
   }
 
+  function collectCrossRelations(hood, visibleUids) {
+    const out = [];
+    if (typeof ctx.host?.visibleRelations === "function") {
+      try {
+        const key = [...new Set(visibleUids)].sort().join("\u0001");
+        if (!relationCache || relationCache.key !== key) {
+          relationCache = { key, rels: ctx.host.visibleRelations(visibleUids) ?? [] };
+        }
+        out.push(...relationCache.rels);
+      } catch (error) {
+        console.error("[compass] mindmap cross relations", error);
+      }
+    }
+    const visibleSet = new Set(visibleUids);
+    const addFromNodes = (ownerUid, nodes) => {
+      for (const node of nodes ?? []) {
+        if (!node?.uid || node.uid === ownerUid || !visibleSet.has(node.uid)) continue;
+        if (node.style === "typed") {
+          const typedEv = node.evidence?.find?.((ev) => ev?.kind === "typed");
+          out.push({
+            source: ownerUid,
+            target: node.uid,
+            kind: "typed",
+            attribute: typedEv?.attribute ?? null,
+            side: edgeSideFor(node),
+          });
+        } else if (node.style === "link") {
+          out.push({ source: ownerUid, target: node.uid, kind: "link", attribute: null });
+        }
+      }
+    };
+    if (hood?.center?.uid) addFromNodes(hood.center.uid, hood.nodes);
+    for (const [uid, entry] of neighborhoodCache) {
+      if (visibleSet.has(uid)) addFromNodes(uid, entry.all);
+    }
+    return out;
+  }
+
   function renderView({ hood, settings, navigate }) {
     if (!isActive() || !hood?.center || !layer) return null;
 
@@ -347,45 +473,57 @@ export function createMindMap(ctx) {
     }
     lastDirection = direction;
 
-    let children = hood.nodes.filter((node) => node.zone === "south");
-    if (hood.overflow?.south && ctx.state?.snapshot) {
+    let rootNodes = hood.nodes;
+    const hasAnyOverflow = Boolean(
+      hood.overflow?.south || hood.overflow?.north || hood.overflow?.west || hood.overflow?.east,
+    );
+    if (hasAnyOverflow && ctx.state?.snapshot) {
       let fullHood = buildNeighborhood(ctx.state.snapshot, settings?.model, {
-        expanded: EXPANDED_SOUTH,
+        expanded: EXPANDED_ALL,
         regionLabel: plexusRegionLabels(plexusApi()),
       });
       if (ctx.features?.pipe) fullHood = ctx.features.pipe("transformHood", fullHood);
-      children = fullHood.nodes.filter((node) => node.zone === "south");
+      rootNodes = fullHood.nodes;
     }
-    const parents = hood.nodes.filter((node) => node.zone === "north");
-    const peers = hood.nodes.filter((node) => node.zone === "west" || node.zone === "east");
+    const children = rootNodes.filter((node) => node.zone === "south");
+    const parents = rootNodes.filter((node) => node.zone === "north");
+    const peers = rootNodes.filter((node) => node.zone === "west" || node.zone === "east");
 
     const built = buildTree({
       root: hood.center,
       children,
       parents,
       peers,
-      childrenOf: (uid) => childrenOf(uid, settings?.model),
+      childrenOf: (uid) => neighborsOf(uid, "south", settings?.model),
+      parentsOf: (uid) => neighborsOf(uid, "north", settings?.model),
+      friendsOf: (uid) => neighborsOf(uid, "west", settings?.model),
+      challengersOf: (uid) => neighborsOf(uid, "east", settings?.model),
       state: stateFor(rootUid),
       generations,
     });
     lastTree = built;
 
     const headH = headerHeight(hood.center.title, false);
-    const placed = layoutTree(built, { direction, root: { w: 240, h: headH } });
+    const hasRepeats = (built.duplicateUids?.size ?? 0) > 0;
+    const placed = layoutTree(built, {
+      direction,
+      root: { w: 240, h: headH },
+      vGap: hasRepeats ? 18 : 10,
+    });
+    lastPlaced = placed;
 
     const occByKey = new Map();
-    const walkOcc = (occ) => {
-      occByKey.set(occ.key, occ);
-      for (const child of occ.children) walkOcc(child);
-    };
-    walkOcc(built.root);
-
     const nodeByKey = new Map();
-    for (const [key, occ] of occByKey) {
-      if (occ.depth > 0) nodeByKey.set(key, occ.node);
+    for (const occ of allOccurrences(built)) {
+      occByKey.set(occ.key, occ);
+      if (occ.depth > 0 && occ.node) nodeByKey.set(occ.key, occ.node);
     }
-    for (const parent of built.parents) nodeByKey.set(`parent:${parent.uid}`, parent);
-    for (const peer of built.peers) nodeByKey.set(`peer:${peer.uid}`, peer);
+    for (const parent of built.parents) {
+      if (!nodeByKey.has(`parent:${parent.uid}`)) nodeByKey.set(`parent:${parent.uid}`, parent);
+    }
+    for (const peer of built.peers) {
+      if (!nodeByKey.has(`peer:${peer.uid}`)) nodeByKey.set(`peer:${peer.uid}`, peer);
+    }
 
     const drawnNodes = [];
     const seenNodeUids = new Set();
@@ -408,17 +546,50 @@ export function createMindMap(ctx) {
     }
 
     const factMap = typeof ctx.facts === "function" ? ctx.facts(drawnNodes) : null;
-    renderRootNode(hood.center, placed.center, factMap);
+    const dupes = built.duplicateUids ?? new Set();
+    renderRootNode(hood.center, placed.center, factMap, dupes.has(rootUid));
     for (const item of placed.items) {
       if (item.kind === "more") {
         renderMoreItem(item);
       } else {
         const node = nodeByKey.get(item.key);
         const occ = occByKey.get(item.key) ?? null;
-        renderItemNode(item, node, occ, hidden.has(item.uid), factMap);
+        const firstKey = item.firstKey ?? built.firstKeyByUid?.get?.(item.uid) ?? "";
+        renderItemNode(item, node, occ, hidden.has(item.uid), factMap, dupes.has(item.uid), firstKey);
       }
     }
 
+    // Cross-links behind tree (Section 8)
+    crossEdgesEl.replaceChildren();
+    if (crossNoteEl) crossNoteEl.hidden = true;
+    if (settings?.crossLinks === true) {
+      const visibleUids = [rootUid, ...drawnNodes.map((n) => n.uid)];
+      const rawRels = collectCrossRelations(hood, visibleUids);
+      const cross = mindMapCrossLinks({
+        placed,
+        rootUid,
+        relations: rawRels,
+        settings: settings?.model,
+        cap: CROSS_LINK_CAP,
+      });
+      for (const edge of cross.edges) {
+        const group = ctx.svg("g", "compass-edge compass-cross compass-mm-cross");
+        group.dataset.source = edge.source;
+        group.dataset.target = edge.target;
+        group.dataset.side = edge.side;
+        group.dataset.style = edge.kind;
+        const path = ctx.svg("path", "compass-edge-line");
+        path.setAttribute("d", edge.d);
+        group.append(path);
+        crossEdgesEl.append(group);
+      }
+      if (cross.truncated && crossNoteEl) {
+        crossNoteEl.textContent = `${cross.cap} of ${cross.total} cross-links shown`;
+        crossNoteEl.hidden = false;
+      }
+    }
+
+    // Tree edges
     edgesEl.replaceChildren();
     const itemByKey = new Map(placed.items.map((item) => [item.key, item]));
     for (const link of placed.links) {
@@ -433,8 +604,8 @@ export function createMindMap(ctx) {
       if (sourceUid) group.dataset.source = sourceUid;
       if (targetNode?.style) group.dataset.style = targetNode.style;
       else if (targetItem?.kind === "more") group.dataset.style = "more";
-      if (link.side === "north") group.dataset.side = "north";
-      else if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      if (targetNode) group.dataset.side = edgeSideFor(targetNode);
+      else if (link.side === "north") group.dataset.side = "north";
       else group.dataset.side = "south";
       const path = ctx.svg("path", "compass-edge-line");
       path.setAttribute("d", shape.d);
@@ -442,7 +613,11 @@ export function createMindMap(ctx) {
       edgesEl.append(group);
     }
 
-    const isEmptyRoot = built.root.children.length === 0 && built.parents.length === 0;
+    syncRepeatHighlight();
+
+    const isEmptyRoot = built.root.children.length === 0
+      && (built.parentBranches?.length ?? built.parents.length) === 0
+      && (built.peerBranches?.length ?? built.peers.length) === 0;
     emptyEl.hidden = !isEmptyRoot;
     const bounds = { ...placed.bounds };
     if (isEmptyRoot) {
@@ -506,13 +681,36 @@ export function createMindMap(ctx) {
     }
   }
 
+  function jumpToFirst(targetKey) {
+    if (!targetKey || !lastPlaced || !lastTree) return;
+    const box = targetKey === lastTree.root.key
+      ? lastPlaced.center
+      : lastPlaced.items.find((item) => item.key === targetKey);
+    if (!box) return;
+    const zoom = ctx.state?.zoom || 1;
+    ctx.setCamera?.({ panX: -box.x * zoom, panY: -box.y * zoom }, true);
+    const targetEl = itemEls.get(targetKey);
+    if (targetEl) {
+      targetEl.focus?.({ preventScroll: true });
+      focusedRepeatUid = targetEl.dataset?.uid || null;
+      syncRepeatHighlight();
+    }
+  }
+
   function onStageClick(event) {
     if (!isActive() || !lastTree) return false;
     const target = event?.target;
+    const jumpBtn = target?.closest?.(".compass-mm-jump");
+    if (jumpBtn) {
+      event.preventDefault?.();
+      event.stopPropagation?.();
+      jumpToFirst(jumpBtn.dataset?.targetKey);
+      return true;
+    }
     const chevron = target?.closest?.(".compass-mm-chevron");
     if (chevron) {
       event.preventDefault?.();
-      const occ = findOccurrence(lastTree.root, chevron.dataset?.key);
+      const occ = findOccurrence(lastTree, chevron.dataset?.key);
       if (occ) {
         const rootUid = lastTree.root.uid;
         stateByRoot.set(rootUid, toggleFold(stateFor(rootUid), occ, currentGenerations()));
@@ -543,7 +741,7 @@ export function createMindMap(ctx) {
 
   function onStageDoubleClick(event) {
     if (!isActive()) return false;
-    if (event?.target?.closest?.(".compass-mm-chevron, .compass-mm-more")) {
+    if (event?.target?.closest?.(".compass-mm-chevron, .compass-mm-more, .compass-mm-jump")) {
       event.preventDefault?.();
       return true;
     }
@@ -559,7 +757,7 @@ export function createMindMap(ctx) {
     const nodeEl = activeEl?.closest?.(".compass-node") ?? event.target?.closest?.(".compass-node");
     const key = nodeEl?.dataset?.key;
     if (!key) return false;
-    const occ = findOccurrence(lastTree.root, key);
+    const occ = findOccurrence(lastTree, key);
     if (!occ) return false;
     if (occ.depth > 0 && (occ.status === "open" || occ.status === "folded")) {
       const rootUid = lastTree.root.uid;

@@ -3012,6 +3012,519 @@
   font-weight: 600;
 }
 
+/* Drop targets & drag ghost */
+.compass-root .compass-facet-region.compass-facet-drop-target {
+  border-color: var(--compass-accent);
+  border-width: 2px;
+  border-top-width: 3px;
+  background: color-mix(in srgb, var(--compass-accent) 14%, var(--compass-paper));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--compass-accent) 26%, transparent);
+}
+
+.compass-root .compass-facets .compass-facet-card[data-writable="true"] {
+  cursor: grab;
+}
+
+.compass-root .compass-facets .compass-facet-card.compass-facets-card-dragging {
+  opacity: 0.45;
+  cursor: grabbing;
+}
+
+.compass-root .compass-facets-drag-ghost {
+  position: absolute;
+  z-index: 30;
+  pointer-events: none;
+  max-width: 220px;
+  padding: 5px 10px;
+  border: 1px solid var(--compass-accent);
+  border-radius: 8px;
+  background: var(--compass-paper);
+  color: var(--compass-ink);
+  font-size: 13px;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: var(--compass-shadow);
+}
+
+.compass-root .compass-facets-drag-ghost[hidden] {
+  display: none;
+}
+
+/* Category border resize handles */
+.compass-root .compass-facet-resize {
+  position: absolute;
+  pointer-events: auto;
+  z-index: 3;
+}
+
+.compass-root .compass-facet-resize-e {
+  top: 6px;
+  right: -4px;
+  bottom: 10px;
+  width: 8px;
+  cursor: ew-resize;
+}
+
+.compass-root .compass-facet-resize-s {
+  left: 6px;
+  right: 10px;
+  bottom: -4px;
+  height: 8px;
+  cursor: ns-resize;
+}
+
+.compass-root .compass-facet-resize-se {
+  right: -4px;
+  bottom: -4px;
+  width: 12px;
+  height: 12px;
+  cursor: nwse-resize;
+}
+
+.compass-root .compass-facet-region.compass-facet-resizing {
+  border-color: var(--compass-accent);
+}
+
+/* Flow arrows */
+.compass-root .compass-facets-edges .compass-facet-flow-line {
+  fill: none;
+  stroke: var(--compass-muted);
+  stroke-width: 1.5;
+  opacity: 0.85;
+}
+
+.compass-root .compass-facets-edges .compass-facet-flow-head {
+  fill: var(--compass-muted);
+  stroke: none;
+  opacity: 0.9;
+}
+
+.compass-root .compass-facets-edges .compass-facet-flow-caption {
+  fill: var(--compass-ink);
+  font-size: 11px;
+  font-weight: 500;
+  text-anchor: middle;
+  paint-order: stroke;
+  stroke: var(--compass-paper);
+  stroke-width: 4px;
+  stroke-linejoin: round;
+}
+
+/* Scrolling category stacks & per-category filter */
+.compass-root .compass-facet-region.compass-stack {
+  display: flex;
+  flex-direction: column;
+  pointer-events: auto;
+  overflow: hidden;
+}
+
+.compass-root .compass-facet-region.compass-stack .compass-region-label {
+  flex: none;
+  height: 30px;
+  padding: 4px 10px 2px 12px;
+}
+
+.compass-root .compass-stack-head {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  pointer-events: auto;
+}
+
+.compass-root .compass-stack-head-btn {
+  padding: 1px 6px;
+  border-color: transparent;
+  border-radius: 9px;
+  background: color-mix(in srgb, var(--compass-ink) 9%, var(--compass-paper));
+  color: var(--compass-muted);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.3;
+  white-space: nowrap;
+}
+
+.compass-root .compass-stack-head-btn:hover {
+  border-color: var(--compass-line);
+  color: var(--compass-ink);
+  background: var(--compass-hover);
+}
+
+.compass-root .compass-stack-filter {
+  width: 112px;
+  height: 22px;
+  box-sizing: border-box;
+  padding: 1px 6px;
+  border: 1px solid var(--compass-accent);
+  border-radius: 5px;
+  background: var(--compass-paper);
+  color: var(--compass-ink);
+  font-size: 11.5px;
+  font-weight: 400;
+}
+
+.compass-root .compass-stack-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: repeat(var(--compass-stack-cols, 1), minmax(0, 1fr));
+  align-content: start;
+  gap: 8px 10px;
+  padding: 4px 12px 10px;
+  overflow-y: auto;
+  pointer-events: auto;
+}
+
+.compass-root .compass-stack-list .compass-node.compass-facet-card {
+  position: relative;
+  top: auto;
+  left: auto;
+  width: 100%;
+  height: 32px;
+  transform: none;
+  box-sizing: border-box;
+}
+
+.compass-root .compass-stack-empty {
+  grid-column: 1 / -1;
+  padding: 8px 4px;
+  color: var(--compass-muted);
+  font-size: 12px;
+  text-align: center;
+}
+
+/* Preset editor form */
+.compass-root .compass-facets-sidebar-head,
+.compass-root .compass-facets-editor-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.compass-root .compass-facets-sidebar-head .compass-facets-section-label,
+.compass-root .compass-facets-editor-head .compass-facets-section-label {
+  margin-bottom: 0;
+}
+
+.compass-root .compass-facets-new,
+.compass-root .compass-facets-mode-toggle {
+  padding: 2px 8px;
+  font-size: 11.5px;
+}
+
+.compass-root .compass-facets-form {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  font-size: 12.5px;
+}
+
+.compass-root .compass-facets-form[hidden],
+.compass-root .compass-facets-json-wrap[hidden] {
+  display: none;
+}
+
+.compass-root .compass-facets-json-wrap {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+}
+
+.compass-root .compass-facets-form-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 10px;
+}
+
+.compass-root .compass-facets-options-grid {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.compass-root .compass-facets-field {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.compass-root .compass-facets-field-wide {
+  grid-column: 1 / -1;
+}
+
+.compass-root .compass-facets-field-label {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-facets-form input[type="text"],
+.compass-root .compass-facets-form select {
+  box-sizing: border-box;
+  width: 100%;
+  height: 28px;
+  padding: 2px 8px;
+  border: 1px solid var(--compass-line);
+  border-radius: 5px;
+  background: var(--compass-paper);
+  color: var(--compass-ink);
+  font: inherit;
+  font-size: 12.5px;
+}
+
+.compass-root .compass-facets-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+.compass-root .compass-facets-cat-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compass-root .compass-facets-cat-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.compass-root .compass-facets-cat-head .compass-facets-section-label {
+  margin-bottom: 0;
+}
+
+.compass-root .compass-facets-cat-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.compass-root .compass-facets-cat-row {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--compass-ink) 2%, var(--compass-paper));
+}
+
+.compass-root .compass-facets-cat-row.is-reordering {
+  opacity: 0.6;
+  border-color: var(--compass-accent);
+}
+
+.compass-root .compass-facets-cat-row.is-drop-above {
+  border-top: 2px solid var(--compass-accent);
+}
+
+.compass-root .compass-facets-cat-row.is-drop-below {
+  border-bottom: 2px solid var(--compass-accent);
+}
+
+.compass-root .compass-facets-cat-row-top {
+  display: grid;
+  grid-template-columns: 24px minmax(90px, 1fr) minmax(120px, 1.5fr) 24px;
+  align-items: center;
+  gap: 6px;
+}
+
+.compass-root .compass-facets-cat-handle,
+.compass-root .compass-facets-cat-delete {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border-color: transparent;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-facets-cat-handle {
+  cursor: grab;
+}
+
+.compass-root .compass-facets-cat-colors {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  padding-left: 30px;
+}
+
+.compass-root .compass-facets-hue-btn {
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--compass-swatch-color, var(--compass-accent));
+}
+
+.compass-root .compass-facets-hue-btn:hover {
+  background: var(--compass-swatch-color, var(--compass-accent));
+  transform: scale(1.12);
+}
+
+.compass-root .compass-facets-hue-btn.is-active {
+  border-color: var(--compass-ink);
+  box-shadow: 0 0 0 1px var(--compass-paper) inset;
+}
+
+.compass-root .compass-facets-val-suggestions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  padding-left: 30px;
+}
+
+.compass-root .compass-facets-field .compass-facets-val-suggestions {
+  padding-left: 0;
+}
+
+.compass-root .compass-facets-val-chip {
+  padding: 1px 6px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 10px;
+  font-size: 11px;
+  color: var(--compass-muted);
+  background: var(--compass-paper);
+}
+
+.compass-root .compass-facets-val-chip.is-picked {
+  border-color: var(--compass-accent);
+  color: var(--compass-ink);
+  background: color-mix(in srgb, var(--compass-accent) 12%, var(--compass-paper));
+}
+
+.compass-root .compass-facets-flow-between {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 0 8px 0 36px;
+}
+
+.compass-root .compass-facets-flow-arrow-glyph {
+  color: var(--compass-muted);
+  font-size: 12px;
+  line-height: 1;
+}
+
+.compass-root .compass-facets-flow-caption {
+  height: 24px !important;
+  font-size: 11.5px !important;
+}
+
+.compass-root .compass-facets-add-cat {
+  align-self: flex-start;
+  padding: 3px 10px;
+  font-size: 12px;
+}
+
+/* Confirm dialog for drag-to-set */
+.compass-root .compass-facets-confirm-backdrop {
+  position: absolute;
+  inset: 0;
+  z-index: 28;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+  background: color-mix(in srgb, var(--compass-ink) 26%, transparent);
+}
+
+.compass-root .compass-facets-confirm-backdrop[hidden] {
+  display: none;
+}
+
+.compass-root .compass-facets-confirm {
+  width: min(460px, 100%);
+}
+
+.compass-root .compass-facets-confirm-page {
+  margin: 0 0 8px;
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-facets-confirm-compare {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.compass-root .compass-facets-confirm-box {
+  padding: 6px 8px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--compass-ink) 3%, var(--compass-paper));
+}
+
+.compass-root .compass-facets-confirm-after {
+  border-color: color-mix(in srgb, var(--compass-accent) 45%, var(--compass-line));
+}
+
+.compass-root .compass-facets-confirm-label {
+  margin-bottom: 3px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  color: var(--compass-muted);
+}
+
+.compass-root .compass-facets-confirm-code {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+/* Undo toast */
+.compass-root .compass-facets-toast {
+  position: absolute;
+  left: 50%;
+  bottom: 18px;
+  z-index: 26;
+  transform: translateX(-50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 7px 12px;
+  font-size: 12.5px;
+}
+
+.compass-root .compass-facets-toast[hidden] {
+  display: none;
+}
+
+.compass-root .compass-facets-undo {
+  padding: 2px 8px;
+  border-color: var(--compass-accent);
+  color: var(--compass-accent);
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.compass-root .compass-facets-toast-close {
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border-color: transparent;
+  font-size: 14px;
+  line-height: 1;
+}
+
 /* keys */
 .compass-root .compass-help-guide-list {
   margin: 0;
@@ -4055,6 +4568,120 @@
   .compass-root .compass-mindmap .compass-mm-more {
     transition: none;
   }
+}
+
+/* Repeats: caption under card, copy highlight, jump control */
+.compass-root .compass-mindmap .compass-node.compass-mm-has-repeat {
+  overflow: visible;
+}
+
+.compass-root .compass-mindmap .compass-mm-repeat-caption {
+  position: absolute;
+  top: calc(100% + 2px);
+  left: 6px;
+  font-size: 10px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--compass-muted);
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+.compass-root .compass-mindmap .compass-node.compass-mm-copy-hot {
+  border-color: var(--compass-accent);
+  background: color-mix(in srgb, var(--compass-accent) 12%, var(--compass-paper));
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--compass-accent) 32%, transparent);
+}
+
+.compass-root .compass-mindmap .compass-mm-jump {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 1px solid var(--compass-line);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--compass-ink) 6%, var(--compass-paper));
+  color: var(--compass-muted);
+  font-size: 11px;
+  line-height: 1;
+}
+
+.compass-root .compass-mindmap .compass-mm-jump:hover {
+  border-color: var(--compass-accent);
+  color: var(--compass-accent);
+  background: var(--compass-hover);
+}
+
+/* Cross-links behind tree */
+.compass-root .compass-mindmap .compass-mm-cross-edges {
+  z-index: 0;
+  pointer-events: none;
+}
+
+.compass-root .compass-mindmap .compass-mm-edges {
+  z-index: 1;
+}
+
+.compass-root .compass-mindmap .compass-node {
+  z-index: 2;
+}
+
+.compass-root .compass-mindmap .compass-mm-cross .compass-edge-line {
+  fill: none;
+  stroke: var(--compass-line);
+  stroke-width: 1.1;
+  opacity: 0.45;
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-side="north"] .compass-edge-line {
+  stroke: var(--compass-side-north);
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-side="south"] .compass-edge-line {
+  stroke: var(--compass-side-south);
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-side="west"] .compass-edge-line {
+  stroke: var(--compass-side-west);
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-side="east"] .compass-edge-line {
+  stroke: var(--compass-side-east);
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-side="seq"] .compass-edge-line {
+  stroke: var(--compass-side-seq);
+}
+
+.compass-root .compass-mindmap .compass-mm-cross[data-style="link"] .compass-edge-line {
+  stroke: var(--compass-muted);
+  stroke-dasharray: 4 3;
+}
+
+.compass-root .compass-mindmap .compass-mm-cross.compass-edge-hot .compass-edge-line {
+  stroke-width: 1.8;
+  opacity: 0.95;
+}
+
+.compass-root .compass-mm-cross-note {
+  position: absolute;
+  left: 14px;
+  bottom: 12px;
+  z-index: 4;
+  padding: 2px 8px;
+  border: 1px solid var(--compass-faint);
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--compass-paper) 92%, transparent);
+  color: var(--compass-muted);
+  font-size: 11.5px;
+  pointer-events: none;
+}
+
+.compass-root .compass-mm-cross-note[hidden] {
+  display: none;
 }
 
 /* more */
