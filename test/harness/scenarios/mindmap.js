@@ -22,6 +22,15 @@ export const SCENARIOS = {
     h.assert(!initial.includes("Detail A1"), "Detail A1 is not drawn before expanding Subtask A");
     h.noOverlap(".compass-node");
 
+    // Hide here on the center applies below the first generation too.
+    await h.features("busy").hideHere("p-subtask-a");
+    await h.wait(300);
+    h.assert(!drawnTitles(h).includes("Subtask A"), "Subtask A hidden on the center is not drawn under Task One");
+    h.assert(drawnTitles(h).includes("Subtask B"), "its sibling Subtask B stays");
+    await h.features("busy").unhideHere("p-subtask-a");
+    await h.wait(300);
+    h.assert(drawnTitles(h).includes("Subtask A"), "Subtask A is drawn again after Show");
+
     const subtaskA = findNodeByTitle(h, "Subtask A");
     const subtaskAChevron = subtaskA?.querySelector(".compass-mm-chevron");
     h.assert(Boolean(subtaskAChevron), "Subtask A has a chevron");

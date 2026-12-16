@@ -332,6 +332,10 @@ export function createPeek(ctx) {
     });
   }
 
+  function escapeLayer() {
+    return isOpen() && contains(globalThis.document?.activeElement) ? "peek" : "panel";
+  }
+
   function open(rawNode, options = {}) {
     const resolved = resolveNode(rawNode);
     if (!resolved || !isPeekableNode(resolved)) {
@@ -631,6 +635,7 @@ export function createPeek(ctx) {
     isOpen,
     contains,
     guardKey,
+    escapeLayer,
     reposition,
     onNavigate,
     onClose,

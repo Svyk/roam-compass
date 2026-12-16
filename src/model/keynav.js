@@ -6,15 +6,16 @@ export const SHORTCUTS = Object.freeze([
   Object.freeze({ keys: "Alt+0", action: "Select the center card", group: "Move and select" }),
   Object.freeze({ keys: "Letters, digits, Space", action: "Type to select a visible node", group: "Move and select" }),
   Object.freeze({ keys: "Tab / Shift+Tab", action: "Next or previous match while selecting", group: "Move and select" }),
-  Object.freeze({ keys: "Escape", action: "Clear phrase, exit Zen or close Compass", group: "Move and select" }),
+  Object.freeze({ keys: "Escape", action: "Close the innermost open layer, one per press, then Compass", group: "Move and select" }),
   Object.freeze({ keys: "Enter", action: "Center the selected node", group: "Actions" }),
-  Object.freeze({ keys: "Space", action: "Peek at the selected node", group: "Actions" }),
-  Object.freeze({ keys: "Shift+Enter", action: "Open the selected node in the sidebar", group: "Actions" }),
-  Object.freeze({ keys: "Ctrl/Cmd+Enter", action: "Open the selected node in the main window", group: "Actions" }),
+  Object.freeze({ keys: "Space", action: "Peek at the selected node", group: "Actions", needs: "mount" }),
+  Object.freeze({ keys: "Shift+Enter", action: "Open the selected node in the sidebar", group: "Actions", needs: "sidebar" }),
+  Object.freeze({ keys: "Ctrl/Cmd+Enter", action: "Open the selected node in the main window", group: "Actions", needs: "sidebar" }),
+  Object.freeze({ keys: "Alt+Enter", action: "Fold or unfold the selected branch in Mind Map", group: "Actions" }),
   Object.freeze({ keys: "Backspace / Shift+Backspace", action: "Back or forward in history", group: "Actions" }),
   Object.freeze({ keys: "Alt+Left / Alt+Right", action: "Back or forward from the center", group: "Actions" }),
-  Object.freeze({ keys: "Ctrl/Cmd+Arrow keys", action: "Add a related page on that side", group: "Actions" }),
-  Object.freeze({ keys: "Alt+P", action: "Pin or unpin the selected node", group: "Actions" }),
+  Object.freeze({ keys: "Ctrl/Cmd+Arrow keys", action: "Add a related page on that side", group: "Actions", needs: "write" }),
+  Object.freeze({ keys: "Alt+P", action: "Pin or unpin the selected node", group: "Actions", needs: "write" }),
   Object.freeze({ keys: "Alt+B", action: "Open pins", group: "Actions" }),
   Object.freeze({ keys: "Alt+C", action: "Open calendar", group: "Actions" }),
   Object.freeze({ keys: "Alt+H", action: "Open Footprints", group: "Actions" }),
@@ -23,6 +24,15 @@ export const SHORTCUTS = Object.freeze([
   Object.freeze({ keys: "Alt+.", action: "Open the command palette", group: "Actions" }),
   Object.freeze({ keys: "Alt+?", action: "Show this guide", group: "Actions" }),
 ]);
+
+// The rows that work on this host: a row with a `needs` capability is dropped when that flag is false.
+export function shortcutsFor(can = {}, { standalone = false } = {}) {
+  return SHORTCUTS
+    .filter((item) => !item.needs || can?.[item.needs] !== false)
+    .map((item) => (standalone && item.keys === "Escape"
+      ? { ...item, action: "Close the innermost open layer, one per press" }
+      : item));
+}
 
 function keyOf(item) {
   if (typeof item?.key === "string" && item.key) return item.key;

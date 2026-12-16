@@ -1019,6 +1019,13 @@ export function createBusy(ctx) {
     return false;
   }
 
+  function escapeLayer() {
+    for (const st of sideState.values()) {
+      if (st.filterOpen) return "popover";
+    }
+    return "mode";
+  }
+
   function onEscape() {
     for (const [side, st] of sideState) {
       if (st.filterOpen || st.filter) {
@@ -1077,6 +1084,7 @@ export function createBusy(ctx) {
     onWheel,
     onKey,
     onEscape,
+    escapeLayer,
     nodeMenu,
     edgeMenu,
   };

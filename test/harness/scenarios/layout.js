@@ -92,7 +92,20 @@ export const SCENARIOS = {
     h.assert(subTitles.includes("Subtask B"), "Task One shows Subtask B sub-row");
     h.noOverlap(".compass-node");
 
-    const subtaskA = subRows.find((el) => el.textContent.trim() === "Subtask A");
+    // Hide here on the center also hides a sub-row.
+    await h.features("busy").hideHere("p-subtask-a");
+    await h.wait(300);
+    const taskOneAfter = h.qa('.compass-node[data-zone="south"]')
+      .find((el) => h.text(el.querySelector(".compass-node-title")) === "Task One");
+    const subAfter = Array.from(taskOneAfter?.querySelectorAll(".compass-sub") ?? []).map((el) => el.textContent.trim());
+    h.assert(!subAfter.includes("Subtask A"), "Subtask A hidden on the center has no sub-row");
+    h.assert(subAfter.includes("Subtask B"), "Subtask B keeps its sub-row");
+    await h.features("busy").unhideHere("p-subtask-a");
+    await h.wait(300);
+
+    const subtaskA = Array.from(h.qa('.compass-node[data-zone="south"]')
+      .find((el) => h.text(el.querySelector(".compass-node-title")) === "Task One")
+      ?.querySelectorAll(".compass-sub") ?? []).find((el) => el.textContent.trim() === "Subtask A");
     h.assert(Boolean(subtaskA), "Subtask A sub-row is clickable");
     h.click(subtaskA);
     await h.wait(450);

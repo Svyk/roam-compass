@@ -386,8 +386,8 @@ export function createLenses(ctx) {
     const count = hiddenFor(candidates).size;
     if (count > 0) {
       badgeEl.hidden = false;
-      badgeEl.textContent = String(count);
-      const label = count === 1 ? "Views and lenses (1 hidden)" : `Views and lenses (${count} hidden)`;
+      badgeEl.textContent = formatCount(count);
+      const label = count === 1 ? "Views and lenses (1 hidden)" : `Views and lenses (${formatCount(count)} hidden)`;
       barBtn.title = label;
       barBtn.setAttribute("aria-label", label);
     } else {

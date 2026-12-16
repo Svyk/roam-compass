@@ -52,7 +52,7 @@ function buildChevron(ctx, status, side, count, label) {
 
   const hasCount = typeof count === "number" && Number.isFinite(count) && count > 0;
   if (hasCount) {
-    const num = ctx.el("span", "compass-mm-count", String(count));
+    const num = ctx.el("span", "compass-mm-count", formatCount(count));
     if (side === "left") btn.append(num, icon);
     else btn.append(icon, num);
   } else {
@@ -200,8 +200,10 @@ export function createMindMap(ctx) {
     return entry;
   }
 
-  function neighborsOf(uid, zone, modelSettings) {
-    return cachedNeighborhood(uid, modelSettings)[zone] ?? [];
+  function neighborsOf(uid, zone, modelSettings, rootUid = "") {
+    const list = cachedNeighborhood(uid, modelSettings)[zone] ?? [];
+    const hiddenOnRoot = rootUid ? ctx.hiddenHere?.(rootUid) : null;
+    return hiddenOnRoot?.size ? list.filter((node) => !hiddenOnRoot.has(node.uid)) : list;
   }
 
   function clearLayer() {
@@ -502,10 +504,10 @@ export function createMindMap(ctx) {
       children,
       parents,
       peers,
-      childrenOf: (uid) => neighborsOf(uid, "south", settings?.model),
-      parentsOf: (uid) => neighborsOf(uid, "north", settings?.model),
-      friendsOf: (uid) => neighborsOf(uid, "west", settings?.model),
-      challengersOf: (uid) => neighborsOf(uid, "east", settings?.model),
+      childrenOf: (uid) => neighborsOf(uid, "south", settings?.model, rootUid),
+      parentsOf: (uid) => neighborsOf(uid, "north", settings?.model, rootUid),
+      friendsOf: (uid) => neighborsOf(uid, "west", settings?.model, rootUid),
+      challengersOf: (uid) => neighborsOf(uid, "east", settings?.model, rootUid),
       state: stateFor(rootUid),
       generations,
     });

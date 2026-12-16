@@ -1,3 +1,4 @@
+import { formatCount } from "../../model/count.js";
 import { isReadOnlyAttribute } from "../../model/neighborhood.js";
 import {
   BUILTIN_TYPES,
@@ -674,7 +675,7 @@ export function createWords(ctx) {
       const tdUses = ctx.el(
         "td",
         "compass-words-col-uses",
-        cachedUsage == null ? "—" : String(word.uses ?? 0),
+        cachedUsage == null ? "—" : formatCount(word.uses ?? 0),
       );
 
       // 3. Side cell (single non-wrapping row of 8 chips + quiet detail mark at end of line)
@@ -972,7 +973,7 @@ export function createWords(ctx) {
       nameWrap.append(previewIcon, labelSpan);
       tdName.append(nameWrap);
 
-      const tdUses = ctx.el("td", "compass-types-col-uses", row.uses == null ? "—" : String(row.uses));
+      const tdUses = ctx.el("td", "compass-types-col-uses", row.uses == null ? "—" : formatCount(row.uses));
 
       const tdIcon = ctx.el("td", "compass-types-col-icon");
       const iconBtn = ctx.button("compass-types-icon-btn", "", `Choose icon for ${row.name}`);
@@ -1377,7 +1378,7 @@ export function createWords(ctx) {
       const nameSpan = ctx.el("span", "compass-set-type-name", row.name);
       btn.append(ic, nameSpan);
       if (row.uses != null && row.uses > 0) {
-        btn.append(ctx.el("span", "compass-set-type-uses", String(row.uses)));
+        btn.append(ctx.el("span", "compass-set-type-uses", formatCount(row.uses)));
       }
       btn.addEventListener("click", ctx.guard(() => applySetType(row.name)));
       setTypeList.append(btn);
@@ -1625,6 +1626,10 @@ export function createWords(ctx) {
     activeTab = "types";
     syncActiveTab();
   });
+  ctx.lifecycle.add(() => {
+    cancelScan();
+    cancelTypeScan();
+  });
   ctx.lifecycle.event(scanBtn, "click", ctx.guard(() => startScan()));
   ctx.lifecycle.event(cancelScanBtn, "click", () => {
     if (activeTab === "types") cancelTypeScan();
@@ -1790,8 +1795,10 @@ export function createWords(ctx) {
     return true;
   }
 
-  function onKey() {
-    return panelOpen || assignOpen || setTypeOpen || iconPopOpen;
+  function onKey(event) {
+    if (!(panelOpen || assignOpen || setTypeOpen || iconPopOpen)) return false;
+    if (event?.key === "Tab" || event?.key === "Enter" || event?.key === " ") return false;
+    return true;
   }
 
   function onClose() {
