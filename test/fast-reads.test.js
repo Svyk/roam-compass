@@ -1251,3 +1251,72 @@ test("drawingRows finds drawings past the 1,000-backlink cap with exactly one fa
   assert.equal(DRAWING_ON_PAGE_PULL, "[{:block/children [:block/uid :block/string :block/order]}]");
   assert.equal(EXCALIDRAW_FALLBACK_PULL, "[{(:block/_refs :limit nil) [:block/uid :block/string :edit/time {:block/refs [:block/uid]}]}]");
 });
+
+// ---- 6. The merged tree reads no more than unit P's own branch did ----
+
+test("snapshots on the merged tree make the same calls as unit P's branch, plus the one hub count query", () => {
+  // { q, pull, pull_many } measured on unit P's branch tip with the same graphs.
+  const EXPECTED = {
+    false: {
+      "p-alpha": [2, 2, 7],
+      "p-beta": [2, 2, 3],
+      "12-15-2026": [2, 2, 6],
+      "hub 30 prose": [2, 2, 1],
+      "hub 3000 prose": [2, 2, 1],
+      "hub 30 refs": [2, 2, 4],
+      "hub 3000 refs": [2, 2, 4],
+    },
+    true: {
+      "p-alpha": [2, 2, 5],
+      "p-beta": [2, 2, 1],
+      "12-15-2026": [2, 2, 6],
+      "hub 30 prose": [2, 2, 1],
+      "hub 3000 prose": [2, 2, 1],
+      "hub 30 refs": [2, 2, 2],
+      "hub 3000 refs": [2, 2, 4],
+    },
+  };
+  // Only a page with exactly 1,000 pulled backlinks (here: 3,000 linking blocks) adds G's count query.
+  const COUNT_QUERY_PAGES = new Set(["hub 3000 prose", "hub 3000 refs"]);
+
+  const hubGraph = (count, kind) => {
+    const graph = createGraph(new Date(2026, 11, 15));
+    const hubUid = graph.addPage("Hub Page", { uid: "p-hub" });
+    const blocks = [];
+    for (let i = 0; i < count; i += 1) {
+      const string = kind === "prose"
+        ? `Discussed [[Hub Page]] in note ${i}`
+        : (i % 2 === 0 ? "Parent:: [[Hub Page]]" : "[[Hub Page]]");
+      blocks.push({ uid: `b-bulk-${i}`, string, order: i, editTime: 1_700_000_000_000, createTime: 1_700_000_000_000, children: [] });
+    }
+    graph.pages.push({ uid: "p-bulk", title: "Bulk Notes", editTime: 1_700_000_000_000, createTime: 1_700_000_000_000, children: blocks });
+    return { graph, hubUid };
+  };
+
+  for (const harcs of [false, true]) {
+    const settings = modelSettings({});
+    const measured = {};
+    const plain = createFakeHost(createGraph(new Date(2026, 11, 15)), { harcs });
+    for (const uid of ["p-alpha", "p-beta", "12-15-2026"]) {
+      plain.roamApi.resetCounts();
+      plain.snapshot(uid, settings);
+      measured[uid] = { ...plain.roamApi.counts };
+    }
+    for (const [count, kind] of [[30, "prose"], [3000, "prose"], [30, "refs"], [3000, "refs"]]) {
+      const { graph, hubUid } = hubGraph(count, kind);
+      const host = createFakeHost(graph, { harcs });
+      host.roamApi.resetCounts();
+      host.snapshot(hubUid, settings);
+      measured[`hub ${count} ${kind}`] = { ...host.roamApi.counts };
+    }
+    for (const [name, [q, pull, pullMany]] of Object.entries(EXPECTED[harcs])) {
+      const got = measured[name];
+      const extraQuery = COUNT_QUERY_PAGES.has(name) ? 1 : 0;
+      assert.deepEqual(
+        [got.q, got.pull, got.pull_many],
+        [q + extraQuery, pull, pullMany],
+        `snapshot(${name}) harcs=${harcs}`,
+      );
+    }
+  }
+});

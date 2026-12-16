@@ -2,8 +2,10 @@
 // No roamAlphaAPI calls, no DOM.
 
 import { parseDayUid } from "./calendar.js";
+import { LINKS_SIDE_OPTIONS, parseHiddenHere, parseSideSizes } from "./busy.js";
 import { typeOf } from "./facts.js";
 import { BUILTIN_PRESETS } from "./facets.js";
+import { normalizeLayoutOptions } from "./layout.js";
 import { linkRefs, MODEL_DEFAULTS } from "./neighborhood.js";
 import { parseAttribute, scanRefs, splitNames, tailShape } from "./text.js";
 import { DEFAULT_TYPE_STYLES, parseTypeStyles } from "./types.js";
@@ -286,6 +288,25 @@ function normalizeSettings(rawSettings = {}, { relations = [], pages = [] } = {}
     ? src.typeAttribute.trim()
     : "Type";
 
+  // Hide here: keep only pairs where the page and the hidden neighbor are both exported pages.
+  const exportedUids = new Set(pages.map((p) => p.uid));
+  const hiddenCenters = {};
+  for (const [centerUid, list] of Object.entries(parseHiddenHere(src.hiddenHere).centers)) {
+    if (!exportedUids.has(centerUid)) continue;
+    const kept = list.filter((uid) => exportedUids.has(uid));
+    if (kept.length) hiddenCenters[centerUid] = kept;
+  }
+
+  // Display switches and layout numbers carry no page titles or typed text, so they are exported.
+  const layout = normalizeLayoutOptions({
+    density: src.layoutDensity,
+    northColumns: src.layoutNorthColumns,
+    southColumns: src.layoutSouthColumns,
+    nodeWidth: src.layoutNodeWidth,
+    wrapLabels: src.layoutWrap,
+    edges: src.layoutEdges,
+  });
+
   const out = {};
   for (const key of ROLE_KEYS) out[key] = pruneRole(key);
   return {
@@ -295,6 +316,19 @@ function normalizeSettings(rawSettings = {}, { relations = [], pages = [] } = {}
     typeAttribute,
     typeStyles: { version: 1, types: styleTypes },
     links: model.links !== false && src.links !== false,
+    mentions: model.mentions !== false && src.mentions !== false,
+    emptyPages: model.emptyPages !== false && src.emptyPages !== false,
+    blocks: model.blocks !== false && src.blocks !== false,
+    linksSide: LINKS_SIDE_OPTIONS.includes(model.linksSide ?? src.linksSide) ? (model.linksSide ?? src.linksSide) : "children",
+    sideSizes: parseSideSizes(src.sideSizes),
+    hiddenHere: { version: 1, centers: hiddenCenters },
+    trailStrip: src.trailStrip !== false,
+    layoutDensity: layout.density,
+    layoutNorthColumns: layout.northColumns,
+    layoutSouthColumns: layout.southColumns,
+    layoutNodeWidth: layout.nodeWidth,
+    layoutWrap: layout.wrapLabels,
+    layoutEdges: layout.edges,
     siblings: model.siblings !== false && src.siblings !== false,
     badges: model.badges !== false && src.badges !== false,
     skipEmptyDays: model.skipEmptyDays !== false && src.skipEmptyDays !== false,

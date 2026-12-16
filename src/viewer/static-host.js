@@ -2,7 +2,7 @@
 // Every write method and Roam side effect is intentionally absent.
 
 import { formatDayUid, nearestWithContent, parseDayUid, shiftDayUid, yearAgoUid } from "../model/calendar.js";
-import { typedParentUids } from "../model/neighborhood.js";
+import { buildNeighborhood, typedParentUids } from "../model/neighborhood.js";
 import { daysOfPeriod, formatPeriod, monthsOfYear, parsePeriodTitle, periodsOfDay, weeksOfMonth } from "../model/periodic.js";
 import { scanRefs } from "../model/text.js";
 
@@ -17,6 +17,8 @@ const STATIC_CAPABILITIES = Object.freeze({
 });
 
 const MAX_NEAREST_DAYS = 372;
+const VISIBLE_RELATIONS_CAP = 320;
+const COUNT_SIDES = Object.freeze(["north", "south", "west", "east"]);
 
 function adjacentDayUids(uid) {
   if (!parseDayUid(uid)) return null;
@@ -462,6 +464,41 @@ export function createStaticHost(pack) {
     return rows;
   }
 
+  // Typed and plain links between the shown pages, read from the pack's relations.
+  function visibleRelations(uids) {
+    const shown = new Set();
+    for (const uid of Array.isArray(uids) ? uids : []) {
+      if (typeof uid !== "string" || !uid || !pagesByUid.has(uid)) continue;
+      shown.add(uid);
+      if (shown.size >= VISIBLE_RELATIONS_CAP) break;
+    }
+    if (shown.size < 2) return [];
+    const out = [];
+    const seen = new Set();
+    for (const rel of relations) {
+      if (!rel || rel.from === rel.to || !shown.has(rel.from) || !shown.has(rel.to)) continue;
+      const typed = rel.kind !== "link";
+      const attribute = typed ? String(rel.attribute ?? "") : "";
+      if (typed && !attribute) continue;
+      const key = `${rel.from}\0${rel.to}\0${typed ? attribute.toLowerCase() : ""}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push({ source: rel.from, target: rel.to, kind: typed ? "typed" : "link", attribute: typed ? attribute : null });
+    }
+    return out;
+  }
+
+  // Neighbor counts per side, built from the packed pages only.
+  function neighborCounts(uid, modelSettings) {
+    const counts = { north: 0, south: 0, west: 0, east: 0 };
+    if (typeof uid !== "string" || !pagesByUid.has(uid)) return counts;
+    const snap = snapshot(uid, modelSettings);
+    if (!snap || snap.missing) return counts;
+    const hood = buildNeighborhood(snap, modelSettings);
+    for (const side of COUNT_SIDES) counts[side] = (hood.allByZone?.[side] ?? []).length;
+    return counts;
+  }
+
   function entity(uid) {
     const page = pagesByUid.get(uid);
     if (page) return { uid: page.uid, kind: page.kind === "block" ? "block" : "page", title: page.title };
@@ -501,6 +538,8 @@ export function createStaticHost(pack) {
     dayStates,
     nearestDay,
     crossRows,
+    visibleRelations,
+    neighborCounts,
     entity,
     pageByTitle,
     dailyPage,

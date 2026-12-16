@@ -3,6 +3,9 @@ import { sideAt } from "../../model/layout.js";
 import { createTrail as createTrailModel, formatRelativeTime } from "../../model/trail.js";
 import { copyText } from "../clipboard.js";
 
+const STRIP_BUILD_CAP = 24;
+const STRIP_LIVE_TTL_MS = 30_000;
+
 function visitCountLabel(count) {
   return `${count} ${count === 1 ? "visit" : "visits"}`;
 }
@@ -38,9 +41,21 @@ export function createTrail(ctx) {
   let stripGhost = null;
   let stripDrag = null;
   let suppressClickUntil = 0;
+  const stripLive = new Map();
 
   function hasAddFeature() {
-    return typeof ctx?.features?.get?.("add")?.open === "function";
+    return ctx?.host?.can?.write !== false && typeof ctx?.features?.get?.("add")?.open === "function";
+  }
+
+  // The strip re-renders on every settings change, navigation, reload and resize, so its page
+  // lookups are cached for a short time and only the entries that can be drawn are looked up.
+  function stripEntity(uid) {
+    const now = Date.now();
+    const hit = stripLive.get(uid);
+    if (hit && now - hit.at < STRIP_LIVE_TTL_MS) return hit.live;
+    const live = ctx?.host?.entity?.(uid) ?? null;
+    stripLive.set(uid, { live, at: now });
+    return live;
   }
 
   function isStripEnabled() {
@@ -93,8 +108,8 @@ export function createTrail(ctx) {
       : null;
 
     const built = [];
-    for (const entry of unique) {
-      const live = ctx?.host?.entity?.(entry.uid) ?? null;
+    for (const entry of unique.slice(0, STRIP_BUILD_CAP)) {
+      const live = stripEntity(entry.uid);
       const missing = live == null;
       if (!missing && live.kind === "page" && live.title && live.title !== entry.title) {
         trail.retitle(entry.uid, live.title);
@@ -128,6 +143,7 @@ export function createTrail(ctx) {
 
     const availWidth = strip.clientWidth ? strip.clientWidth - 20 : 0;
     if (availWidth <= 0 || built.length <= 1) return;
+    const beyondCap = unique.length - built.length;
 
     const gap = 6;
     const widths = built.map((el) => {
@@ -135,7 +151,7 @@ export function createTrail(ctx) {
       return Math.ceil(rectW || el.offsetWidth || 0);
     });
     const totalAll = widths.reduce((sum, w, idx) => sum + w + (idx > 0 ? gap : 0), 0);
-    if (totalAll <= availWidth) return;
+    if (totalAll <= availWidth && beyondCap === 0) return;
 
     const moreReserve = 44;
     const budget = Math.max(80, availWidth - moreReserve - gap);
@@ -147,13 +163,13 @@ export function createTrail(ctx) {
       used = next;
       keep = i + 1;
     }
-    const overflow = built.length - keep;
+    const overflow = unique.length - keep;
     if (overflow > 0) {
       for (let i = keep; i < built.length; i += 1) {
         built[i].remove();
       }
       stripMore.textContent = `+${overflow}`;
-      stripMore.title = `Show all ${built.length} visited pages`;
+      stripMore.title = `Show all ${unique.length} visited pages`;
       stripMore.setAttribute("aria-label", `Show ${overflow} more pages in Footprints`);
       stripMore.hidden = false;
     }

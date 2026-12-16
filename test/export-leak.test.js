@@ -40,7 +40,7 @@ function fixture() {
         {
           attribute: "Friend",
           source: block("o-friend", "Friend:: [[ZQXEXCLUDED]]"),
-          values: [{ uid: "px", title: "ZQXEXCLUDED" }],
+          values: [{ uid: "pzqxexcluded", title: "ZQXEXCLUDED" }],
           labels: [],
         },
       ],
@@ -52,8 +52,8 @@ function fixture() {
       center: { uid: "pb", title: "Beta ZQXKEEPB", kind: "page" },
       out: [], in: [], outline: [block("o-b", "Beta body")], mentions: [],
     }],
-    ["px", {
-      center: { uid: "px", title: "ZQXEXCLUDED", kind: "page" },
+    ["pzqxexcluded", {
+      center: { uid: "pzqxexcluded", title: "ZQXEXCLUDED", kind: "page" },
       out: [], in: [], outline: [block("o-x", "Excluded body")], mentions: [],
     }],
   ]);
@@ -86,9 +86,39 @@ function fixture() {
       match: { all: [{ field: "title", op: "is", value: "ZQXUNVISITED" }, { field: "attr", op: "has", value: "ZQXLENSFILTER" }] },
     }],
     facetsPreset: "zqxpreset",
-    facetsPresets: [{ id: "zqxpreset", name: "ZQXPRESETNAME", source: "attribute", attribute: "ZQXPRESETATTR", categories: "auto" }],
+    facetsPresets: [{
+      id: "zqxpreset",
+      name: "ZQXPRESETNAME",
+      source: "attribute",
+      attribute: "ZQXPRESETATTR",
+      categories: "auto",
+      sizes: { ZQXSIZECATEGORY: 3 },
+      flow: { ordered: true, captions: ["ZQXFLOWCAPTION"] },
+    }],
     zqxUnknownKey: "ZQXUNKNOWNVALUE",
     zqxTitleKey: "ZQXUNVISITED",
+    pins: [{ uid: "pa", title: "ZQXPINSETTINGTITLE" }],
+    trail: [{ uid: "pa", title: "ZQXTRAILTITLE" }],
+    hiddenHere: {
+      version: 1,
+      centers: {
+        pa: ["pb", "pzqxexcluded", "zqx-ghost-uid"],
+        pzqxexcluded: ["pa"],
+        "zqx-ghost-center": ["pa", "pb"],
+      },
+    },
+    mentions: false,
+    emptyPages: false,
+    blocks: false,
+    linksSide: "friends",
+    sideSizes: { version: 1, sides: { north: 5, west: 9, zqxside: 4 } },
+    trailStrip: false,
+    layoutDensity: "roomy",
+    layoutNorthColumns: "5",
+    layoutSouthColumns: 6,
+    layoutNodeWidth: "9999",
+    layoutWrap: true,
+    layoutEdges: "straight",
   };
   return { snapshots, pageAttributes, settings };
 }
@@ -98,7 +128,7 @@ function exportHtml(mutate) {
   if (mutate) mutate({ snapshots, pageAttributes, settings });
   const graph = extractGraphFromSnapshots({ snapshots, pageAttributes, settings });
   const pack = buildPack({
-    pages: graph.pages.map((p) => ({ ...p, included: p.uid !== "px" })),
+    pages: graph.pages.map((p) => ({ ...p, included: p.uid !== "pzqxexcluded" })),
     relations: graph.relations,
     settings,
     options: {
@@ -107,7 +137,7 @@ function exportHtml(mutate) {
       includeText: true,
       includeDaily: true,
       allowedAttributes: ["ZQXTICKED"],
-      pins: [{ uid: "pa", title: "Alpha ZQXKEEPA" }, { uid: "px", title: "ZQXEXCLUDED" }],
+      pins: [{ uid: "pa", title: "Alpha ZQXKEEPA" }, { uid: "pzqxexcluded", title: "ZQXEXCLUDED" }],
       excludedPages: graph.excludedPages,
     },
   });
@@ -117,6 +147,14 @@ function exportHtml(mutate) {
 
 const ABSENT = {
   "excluded title": "ZQXEXCLUDED",
+  "excluded uid": "pzqxexcluded",
+  "hidden-here uid of a page that was never visited": "zqx-ghost-uid",
+  "hidden-here center that was never visited": "zqx-ghost-center",
+  "preset category size": "ZQXSIZECATEGORY",
+  "preset flow caption": "ZQXFLOWCAPTION",
+  "pins setting title": "ZQXPINSETTINGTITLE",
+  "trail title": "ZQXTRAILTITLE",
+  "unknown side in side sizes": "zqxside",
   "unvisited title named by a user lens": "ZQXUNVISITED",
   "lens name": "ZQXLENSNAME",
   "lens filter text": "ZQXLENSFILTER",
@@ -173,7 +211,7 @@ test("a hidden relation is not counted as a link to a page that is not included"
     snapshots.get("pa").out.push({
       attribute: "ZQXHIDDENATTR",
       source: block("o-h2", "ZQXHIDDENATTR:: [[ZQXEXCLUDED]]"),
-      values: [{ uid: "px", title: "ZQXEXCLUDED" }],
+      values: [{ uid: "pzqxexcluded", title: "ZQXEXCLUDED" }],
       labels: [],
     });
   });
@@ -199,4 +237,40 @@ test("an upload link in any exported string is replaced, including markdown imag
   const alpha = pack.pages.find((p) => p.uid === "pa");
   assert.equal(alpha.outline[0].string.includes("firebasestorage"), false);
   assert.equal((alpha.outline[0].string.match(/\(file not included\)/g) ?? []).length, 2);
+});
+
+test("display switches and layout numbers are exported, clamped, and hidden-here keeps only pairs between exported pages", () => {
+  const { pack, html } = exportHtml();
+  const exported = pack.settings;
+  assert.deepEqual(exported.hiddenHere, { version: 1, centers: { pa: ["pb"] } });
+  assert.equal(exported.mentions, false);
+  assert.equal(exported.emptyPages, false);
+  assert.equal(exported.blocks, false);
+  assert.equal(exported.linksSide, "friends");
+  assert.deepEqual(exported.sideSizes, { version: 1, sides: { north: 5, west: 9 } });
+  assert.equal(exported.trailStrip, false);
+  assert.equal(exported.layoutDensity, "roomy");
+  assert.equal(exported.layoutNorthColumns, 5);
+  assert.equal(exported.layoutSouthColumns, 6);
+  assert.equal(exported.layoutNodeWidth, 300, "node width is clamped to the layout range");
+  assert.equal(exported.layoutWrap, true);
+  assert.equal(exported.layoutEdges, "straight");
+  assert.ok(html.includes('"hiddenHere"'));
+});
+
+test("a hidden-here list that only names excluded or unknown pages exports an empty list", () => {
+  const { pack } = exportHtml(({ settings }) => {
+    settings.hiddenHere = { version: 1, centers: { pzqxexcluded: ["pa"], pa: ["pzqxexcluded", "zqx-ghost-uid"] } };
+  });
+  assert.deepEqual(pack.settings.hiddenHere, { version: 1, centers: {} });
+});
+
+test("a user-written setting that holds page titles or typed text has no way into the pack", () => {
+  const { pack } = exportHtml();
+  const keys = Object.keys(pack.settings);
+  for (const banned of ["pins", "trail", "zqxUnknownKey", "zqxTitleKey"]) {
+    assert.equal(keys.includes(banned), false, `${banned} is not an exported setting`);
+  }
+  assert.deepEqual(pack.settings.lenses, []);
+  assert.deepEqual(pack.settings.facetsPresets, []);
 });

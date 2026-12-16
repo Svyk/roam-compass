@@ -254,6 +254,7 @@ export function createLenses(ctx) {
   const hiddenHereHead = ctx.el("div", "compass-vl-section-head");
   const hiddenHereHeading = ctx.el("h3", "compass-vl-heading", "Hidden here (0)");
   const hiddenHereShowAllBtn = ctx.button("compass-hh-show-all", "Show all");
+  hiddenHereShowAllBtn.hidden = ctx?.host?.can?.write === false;
   hiddenHereHead.append(hiddenHereHeading, hiddenHereShowAllBtn);
   const hiddenHereList = ctx.el("div", "compass-hh-list");
   hiddenHereSec.append(hiddenHereHead, hiddenHereList);
@@ -523,6 +524,7 @@ export function createLenses(ctx) {
         await busy.unhideHere(entry.uid);
         syncPanel();
       }));
+      showBtn.hidden = ctx?.host?.can?.write === false;
       row.append(name, showBtn);
       hiddenHereList.append(row);
     }
@@ -1130,7 +1132,7 @@ export function createLenses(ctx) {
     importWrap.replaceChildren();
     pasteWrap.hidden = true;
     pasteWrap.replaceChildren();
-    lensFooter.hidden = false;
+    lensFooter.hidden = !canWrite;
     renderLensList();
   }
 

@@ -259,6 +259,185 @@ async function verifyOfflineReader(h, html) {
   }
 }
 
+
+const READER_WRITE_ITEM = /^(Peek|Hide here|Unlink|Rename|Set type|Add relation|Add another relation|Assign side|Pin|Unpin|Open in sidebar|Start writing|Link to (previous|next) day|Move to|Flip)/;
+
+function same(h, actual, expected, message) {
+  h.equal(JSON.stringify(actual), JSON.stringify(expected), message);
+}
+
+function readerMenuItems(doc) {
+  return [...doc.querySelectorAll(".compass-menu:not([hidden]) .compass-menu-item")].map((el) => el.textContent.trim());
+}
+
+async function readerContextMenu(h, doc, win, element) {
+  const rect = element.getBoundingClientRect();
+  element.dispatchEvent(new win.MouseEvent("contextmenu", {
+    bubbles: true,
+    cancelable: true,
+    clientX: rect.left + 8,
+    clientY: rect.top + 8,
+  }));
+  await h.wait(50);
+  const items = readerMenuItems(doc);
+  doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await h.wait(30);
+  return items;
+}
+
+// Everything the reader must not offer or show, asserted on the live DOM of the exported file.
+async function assertReaderCapabilities(h, frame, reader, saved, expected) {
+  const doc = frame.iframe.contentDocument;
+  const win = frame.iframe.contentWindow;
+  const ctx = reader.overlay.ctx;
+  const features = reader.overlay.features;
+  const host = reader.host;
+
+  // The static host has every capability off and answers the read-only ones from the pack.
+  h.equal(Object.isFrozen(host.can), true, "reader capability object is frozen");
+  h.equal(Object.values(host.can).every((value) => value === false), true, "every reader capability is false");
+  for (const name of [
+    "renamePage", "mountPage", "mountBlock", "canMount", "writeAttribute", "undoAttributeWrite",
+    "typeUsage", "attributeInfo", "applyPlan", "move", "createPage",
+  ]) {
+    h.equal(typeof host[name], "undefined", `reader host has no ${name}`);
+  }
+  h.equal(typeof host.neighborCounts, "function", "reader host answers neighbor counts from the pack");
+  h.equal(typeof host.visibleRelations, "function", "reader host answers visible relations from the pack");
+
+  // Exported display settings and the hidden-here list reach the reader.
+  const settings = ctx.state.settings;
+  h.equal(settings.layoutDensity, expected.density, "reader keeps the layout density");
+  h.equal(settings.layoutEdges, expected.edges, "reader keeps the edge style");
+  h.equal(settings.layoutNodeWidth, expected.nodeWidth, "reader keeps the node width");
+  h.equal(doc.querySelector(".compass-root")?.dataset?.density, expected.density, "reader root carries the density");
+  same(h, 
+    settings.hiddenHere?.centers,
+    { "p-alpha": ["p-beta"] },
+    "reader hidden-here list holds only the pair between exported pages",
+  );
+  same(h, reader.pack.settings.hiddenHere.centers, { "p-alpha": ["p-beta"] }, "pack carries the filtered hidden-here list");
+  h.equal(saved.html.includes("p-risk"), false, "hidden-here pair that names an excluded page is not in the file");
+  const hiddenHereNode = doc.querySelector('.compass-node[data-uid="p-beta"]');
+  h.equal(!hiddenHereNode || hiddenHereNode.classList.contains("compass-fade"), true, "reader hides the neighbor hidden here");
+  h.assert(Boolean(host.entity("p-beta")), "the hidden neighbor is still an exported page");
+
+  // Menus: no write action on a node, the center, an edge or the stage.
+  const nodes = [...doc.querySelectorAll(".compass-node")];
+  const northNode = nodes.find((el) => el.dataset.zone === "north");
+  const southNode = nodes.find((el) => el.dataset.zone === "south");
+  const centerNode = doc.querySelector(".compass-node-center");
+  for (const [label, element] of [["north node", northNode], ["south node", southNode], ["center", centerNode]]) {
+    h.assert(Boolean(element), `reader has a ${label} to open a menu on`);
+    const items = await readerContextMenu(h, doc, win, element);
+    h.assert(items.length > 0, `reader ${label} menu opens`);
+    same(h, items.filter((item) => READER_WRITE_ITEM.test(item)), [], `reader ${label} menu offers no write action`);
+  }
+  const edge = doc.querySelector(".compass-edge[data-uid]");
+  h.assert(Boolean(edge), "reader has an edge to open a menu on");
+  ctx.showEdgeMenu(edge.dataset.uid, 200, 200);
+  await h.wait(40);
+  same(h, readerMenuItems(doc).filter((item) => READER_WRITE_ITEM.test(item)), [], "reader edge menu offers no write action");
+  doc.dispatchEvent(new win.KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await h.wait(30);
+  const stage = doc.querySelector(".compass-stage");
+  const stageItems = await readerContextMenu(h, doc, win, stage);
+  same(h, stageItems.filter((item) => READER_WRITE_ITEM.test(item) || /^(New drawing|Send to|Create)/.test(item)), [], "reader stage menu offers no write action");
+
+  // Peek: hidden through host.can.mount, Space does not open it, no hover button is shown.
+  h.equal(features.get("peek"), null, "reader has no peek feature");
+  h.equal(doc.querySelectorAll(".compass-node-peek:not([hidden]), .compass-center-peek:not([hidden]), .compass-peek").length, 0, "reader shows no Peek control or card");
+  if (southNode) {
+    southNode.focus();
+    southNode.dispatchEvent(new win.KeyboardEvent("keydown", { key: " ", code: "Space", bubbles: true, cancelable: true }));
+    await h.wait(60);
+  }
+  h.equal(doc.querySelectorAll(".compass-peek").length, 0, "Space does not open a peek card in the reader");
+
+  // Relation words, Types tab and Set type are absent; lens and preset Paste are not offered.
+  const words = features.get("words");
+  words.open();
+  await h.wait(40);
+  h.equal(words.isOpen(), false, "reader has no Relation words panel or Types tab");
+  h.equal(typeof words.nodeMenu, "undefined", "reader words feature adds no node menu item such as Set type");
+  h.equal(doc.querySelectorAll(".compass-words-panel, .compass-assign-pop, .compass-settype-pop").length, 0, "reader draws no words, assign or type popover");
+  features.get("lenses").open();
+  await h.wait(60);
+  const visibleButtons = [...doc.querySelectorAll("button")].filter((el) => !el.hidden && !el.closest("[hidden]"));
+  same(h, 
+    visibleButtons.map((el) => el.textContent.trim()).filter((text) => /^(Paste|Copy prompt|Import|New lens|Add examples|Show all)$/.test(text)),
+    [],
+    "reader Look panel has no Paste, Copy prompt, Import, New lens, Add examples or Show all",
+  );
+  h.equal(doc.querySelectorAll(".compass-hh-show:not([hidden])").length, 0, "reader Look panel has no unhide control");
+  features.get("lenses").close();
+  await h.wait(30);
+
+  // Add popover and the trail drag that would open it.
+  h.equal(typeof features.get("add")?.open, "undefined", "reader has no add popover to open");
+  h.equal(doc.querySelectorAll(".compass-add-pop:not([hidden])").length, 0, "reader draws no add popover");
+  const stripItem = doc.querySelector(".compass-trail-strip-item");
+  if (stripItem) {
+    const from = stripItem.getBoundingClientRect();
+    stripItem.dispatchEvent(new win.PointerEvent("pointerdown", { bubbles: true, button: 0, pointerId: 1, clientX: from.left + 6, clientY: from.top + 6 }));
+    doc.dispatchEvent(new win.PointerEvent("pointermove", { bubbles: true, pointerId: 1, clientX: from.left + 60, clientY: from.top - 200 }));
+    doc.dispatchEvent(new win.PointerEvent("pointerup", { bubbles: true, pointerId: 1, clientX: from.left + 60, clientY: from.top - 200 }));
+    await h.wait(60);
+  }
+  h.equal(doc.querySelectorAll(".compass-add-pop:not([hidden])").length, 0, "trail drag does not open the add popover in the reader");
+  h.equal(doc.querySelectorAll('.compass-trail-strip-item[data-draggable="true"]').length, 0, "reader trail items are not draggable");
+
+  // Hub total and counts: nothing is drawn that the pack cannot back.
+  h.equal(doc.querySelectorAll(".compass-hub-total").length, 0, "reader draws no hub total line");
+  h.equal(JSON.stringify(reader.pack).includes("backlinkTotal"), false, "pack carries no backlink total");
+  const model = ctx.state.settings.model;
+  const countNode = nodes
+    .filter((el) => !el.classList.contains("compass-node-center") && el.dataset.kind !== "group" && el.isConnected)
+    .find((el) => Object.values(host.neighborCounts(el.dataset.uid, model)).some((n) => n > 0));
+  h.assert(Boolean(countNode), "reader has a node whose neighbors the pack can count");
+  const southUid = countNode.dataset.uid;
+  countNode.dispatchEvent(new win.PointerEvent("pointerover", { bubbles: true, clientX: 10, clientY: 10 }));
+  await h.wait(480);
+  const badges = [...countNode.querySelectorAll(".compass-node-counts .compass-nc")];
+  const hostCounts = host.neighborCounts(southUid, model);
+  h.assert(badges.length > 0, "hovering a node shows counts from the pack");
+  for (const badge of badges) {
+    h.equal(Number(badge.textContent), hostCounts[badge.dataset.side], `${badge.dataset.side} count comes from the pack`);
+  }
+  countNode.dispatchEvent(new win.PointerEvent("pointerout", { bubbles: true, relatedTarget: stage }));
+  reader.overlay.focusUid(southUid);
+  await h.wait(150);
+  for (const side of ["north", "south", "west", "east"]) {
+    const drawn = (ctx.state.hood.allByZone?.[side] ?? []).length;
+    h.equal(hostCounts[side], drawn, `count for ${side} equals the neighbors the pack draws when that page is centered`);
+  }
+  reader.overlay.focusUid("p-alpha");
+  await h.wait(150);
+
+  // Mind Map cross-links come from the pack's relations.
+  const typed = reader.pack.relations.find((rel) => rel.kind === "typed" && rel.from !== rel.to);
+  h.assert(Boolean(typed), "pack has a typed relation between exported pages");
+  const rels = host.visibleRelations([typed.from, typed.to]);
+  h.assert(
+    rels.some((row) => row.source === typed.from && row.target === typed.to && row.kind === "typed" && row.attribute === typed.attribute),
+    "visibleRelations answers a typed relation from the pack",
+  );
+  same(h, host.visibleRelations(["p-alpha"]), [], "visibleRelations needs two shown pages");
+  doc.querySelector('.compass-view-seg-btn[data-view="mindmap"]')?.click();
+  await h.wait(200);
+  h.equal(doc.querySelector(".compass-root")?.dataset?.view, "mindmap", "reader opens Mind Map");
+  h.assert(doc.querySelectorAll(".compass-mm-cross").length > 0, "reader Mind Map draws cross-links from the pack");
+  doc.querySelector('.compass-view-seg-btn[data-view="facets"]')?.click();
+  await h.wait(200);
+  h.equal(doc.querySelectorAll('.compass-facet-card[data-writable="true"], .compass-facet-resize, .compass-facets-gear, .compass-facets-toast').length, 0, "reader Facets offers no drag, resize, editor or undo");
+  h.equal(typeof features.get("facets").openPresetEditor, "undefined", "reader Facets has no preset editor");
+  doc.querySelector('.compass-view-seg-btn[data-view="compass"]')?.click();
+  await h.wait(200);
+
+  // Nothing threw and nothing logged an error while the reader booted and ran.
+  same(h, win.__compassReaderErrors ?? ["missing probe"], [], "reader logged no error");
+}
+
 export const SCENARIOS = {
   "interactive-export": async (h) => {
     // Verify stage menu includes the new Interactive map (HTML) item.
@@ -299,13 +478,23 @@ export const SCENARIOS = {
 
   "interactive-export-reader": async (h) => {
     const isDark = new URLSearchParams(window.location.search).get("theme") === "dark";
+    // A hidden-here pair that names the excluded page must not reach the file; the other pair must.
+    await h.setting("hiddenHere", JSON.stringify({
+      version: 1,
+      centers: { "p-alpha": ["p-beta", "p-risk"], "p-risk": ["p-alpha"] },
+    }));
+    await h.setting("layoutDensity", "compact");
+    await h.setting("layoutEdges", "straight");
+    await h.setting("layoutNodeWidth", "180");
+    await h.setting("crossLinks", true);
     const saved = await runExportWizard(h, {
       excludeUid: "p-risk",
       readerTheme: isDark ? "dark" : "light",
       includeText: true,
     });
 
-    const frame = mountReaderIframe(saved.html);
+    const probe = "<script>window.__compassReaderErrors=[];(function(){var e=console.error;console.error=function(){window.__compassReaderErrors.push([].map.call(arguments,String).join(' '));e.apply(console,arguments)};window.addEventListener('error',function(x){window.__compassReaderErrors.push('error: '+x.message)});window.addEventListener('unhandledrejection',function(x){window.__compassReaderErrors.push('rejection: '+x.reason)})})();</script>";
+    const frame = mountReaderIframe(saved.html.replace("</head>", `${probe}</head>`));
     const reader = await waitFor(() => {
       const api = frame.iframe.contentWindow?.CompassReader;
       const doc = frame.iframe.contentDocument;
@@ -320,6 +509,11 @@ export const SCENARIOS = {
       `reader matches ${isDark ? "dark" : "light"} theme`,
     );
     h.assert(doc.querySelectorAll(".compass-node").length >= 5, "reader renders center and neighbors");
+    reader.overlay.focusUid("p-task-1");
+    await h.wait(120);
+    reader.overlay.focusUid("p-alpha");
+    await h.wait(150);
+    await assertReaderCapabilities(h, frame, reader, saved, { density: "compact", edges: "straight", nodeWidth: 180 });
     // Leave the full-window reader frame mounted so the screenshot captures the reader itself.
   },
 };

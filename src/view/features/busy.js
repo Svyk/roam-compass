@@ -43,6 +43,7 @@ export function createBusy(ctx) {
     };
   }
 
+  const canWrite = ctx.host?.can?.write !== false;
   let sideSizes = parseSideSizes(ctx.state.settings?.sideSizes);
   let hiddenHere = parseHiddenHere(ctx.state.settings?.hiddenHere);
   let savingCount = 0;
@@ -63,6 +64,7 @@ export function createBusy(ctx) {
   let hoverCountTimer = null;
   let hoverCountUid = null;
   let selectedCountUid = null;
+  let focusCountTimer = null;
 
   function modelCountKey(settings) {
     const m = settings?.model;
@@ -140,6 +142,7 @@ export function createBusy(ctx) {
   }
 
   async function persistHiddenHere(next) {
+    if (!canWrite) return;
     hiddenHere = parseHiddenHere(next);
     savingCount += 1;
     try {
@@ -745,6 +748,10 @@ export function createBusy(ctx) {
     renderCountsOnElement(element, counts);
   }
 
+  function cancelFocusCount() {
+    focusCountTimer = ctx.cancel(focusCountTimer);
+  }
+
   function cancelHoverCount() {
     hoverCountTimer = ctx.cancel(hoverCountTimer);
     if (hoverCountUid && hoverCountUid !== selectedCountUid) {
@@ -783,6 +790,7 @@ export function createBusy(ctx) {
 
   ctx.lifecycle.event(ctx.dom.stage, "focusin", (event) => {
     const nodeEl = event.target?.closest?.(".compass-node[data-uid]");
+    cancelFocusCount();
     if (!nodeEl || nodeEl.classList.contains("compass-node-center") || nodeEl.dataset.kind === "group") {
       if (selectedCountUid && selectedCountUid !== hoverCountUid) clearCountsForUid(selectedCountUid);
       selectedCountUid = null;
@@ -794,11 +802,22 @@ export function createBusy(ctx) {
       clearCountsForUid(selectedCountUid);
     }
     selectedCountUid = uid;
-    showCountsFor(uid, nodeEl);
+    // A key press that moves the selection must not read on every step: cached counts show at once, a new read waits.
+    if (countCache.has(uid)) {
+      showCountsFor(uid, nodeEl);
+      return;
+    }
+    focusCountTimer = ctx.later(() => {
+      focusCountTimer = null;
+      if (selectedCountUid !== uid) return;
+      const currentEl = ctx.state.nodeEls.get(uid) ?? nodeEl;
+      if (currentEl?.isConnected) showCountsFor(uid, currentEl);
+    }, COUNT_DELAY_MS);
   });
 
   ctx.lifecycle.event(ctx.dom.stage, "focusout", (event) => {
     if (!selectedCountUid) return;
+    cancelFocusCount();
     const nextNode = event.relatedTarget?.closest?.(".compass-node[data-uid]");
     if (nextNode && nextNode.dataset.uid === selectedCountUid) return;
     if (selectedCountUid !== hoverCountUid) clearCountsForUid(selectedCountUid);
@@ -852,6 +871,7 @@ export function createBusy(ctx) {
   function onNavigate({ changed } = {}) {
     if (!changed) return;
     cancelHoverCount();
+    cancelFocusCount();
     if (selectedCountUid) {
       clearCountsForUid(selectedCountUid);
       selectedCountUid = null;
@@ -861,6 +881,7 @@ export function createBusy(ctx) {
 
   function onClose() {
     cancelHoverCount();
+    cancelFocusCount();
     selectedCountUid = null;
     resizeDrag = null;
     ctx.dom.root.classList.remove("compass-resizing");
@@ -1044,12 +1065,12 @@ export function createBusy(ctx) {
   }
 
   function nodeMenu(uid, node) {
-    if (!node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
+    if (!canWrite || !node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
     return [{ title: "Hide here", run: () => hideHere(uid) }];
   }
 
   function edgeMenu(uid, node) {
-    if (!node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
+    if (!canWrite || !node || !uid || uid === currentCenterUid() || node.kind === "group") return [];
     return [{ title: "Hide here", run: () => hideHere(uid) }];
   }
 

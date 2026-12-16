@@ -466,6 +466,7 @@ export function createCalendar(ctx) {
   }
 
   function nodeMenu(uid, node) {
+    if (ctx?.host?.can?.write === false) return [];
     const add = ctx?.features?.get?.("add");
     if (typeof add?.open !== "function") return [];
     if (!parseDayUid(uid)) return [];

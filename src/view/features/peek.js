@@ -19,6 +19,7 @@ function escapeSelector(value) {
 
 export function createPeek(ctx) {
   if (!ctx) return { name: "peek" };
+  if (ctx.host?.can?.mount === false) return null;
   if (ctx.host?.canMount?.() !== true) return null;
   if (!ctx.dom?.root || typeof ctx.el !== "function") return { name: "peek" };
 

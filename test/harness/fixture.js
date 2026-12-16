@@ -1138,15 +1138,6 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       return back ? back.length : 0;
     }
 
-    if (text.includes("(count ?b)") && text.includes(":block/refs") && Array.isArray(args[0])) {
-      const rows = [];
-      for (const uid of args[0]) {
-        const back = index.backlinksByTargetUid.get(uid);
-        if (back && back.length > 0) rows.push([uid, back.length]);
-      }
-      return rows;
-    }
-
     if (text.includes("?suid ?duid") && Array.isArray(args[0])) {
       const rows = [];
       for (const suid of args[0]) {
