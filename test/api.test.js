@@ -386,3 +386,15 @@ test("createMore populates floating menu in MORE_COMMAND_IDS order, skips absent
     else globalThis.document = prevDoc;
   }
 });
+
+test("installRoamCompass exposes the build beside the version", () => {
+  const baked = {};
+  const remove = installRoamCompass(baked, { version: "DEV", build: "9.8.7" });
+  assert.equal(baked.RoamCompass.version, "DEV");
+  assert.equal(baked.RoamCompass.build, "9.8.7");
+  remove();
+  const unbuilt = {};
+  const removeUnbuilt = installRoamCompass(unbuilt, { version: "DEV" });
+  assert.equal(unbuilt.RoamCompass.build, "development", "a source import without the build has the fallback value");
+  removeUnbuilt();
+});

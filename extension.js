@@ -36751,6 +36751,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
 
 // src/extension.js
 var VERSION_FLAG = "__ROAM_COMPASS_VERSION";
+var BUILD = true ? "1.2.0" : "development";
 var activeLifecycle = null;
 function versionHost() {
   return globalThis.window ?? globalThis;
@@ -36758,7 +36759,7 @@ function versionHost() {
 function stampVersion(version) {
   versionHost()[VERSION_FLAG] = version;
 }
-function installRoamCompass(win, { overlay, host, extensionAPI, version = "development" } = {}) {
+function installRoamCompass(win, { overlay, host, extensionAPI, version = "development", build = BUILD } = {}) {
   const currentSettings = () => {
     if (extensionAPI?.settings?.get) return readCompassSettings(extensionAPI);
     if (overlay?.ctx?.state?.settings) return overlay.ctx.state.settings;
@@ -36767,6 +36768,7 @@ function installRoamCompass(win, { overlay, host, extensionAPI, version = "devel
   const api = Object.freeze({
     apiVersion: 2,
     version: typeof version === "string" && version ? version : "development",
+    build: typeof build === "string" && build ? build : "development",
     isAvailable() {
       return true;
     },
@@ -36965,7 +36967,7 @@ async function onload({ extensionAPI, extension }) {
       onChange: () => overlay.repullIfOpen()
     }));
     await overlay.installCommands();
-    console.info(`[compass] Loaded v${version}`);
+    console.info(`[compass] Loaded v${!extension?.version || extension.version === "DEV" ? BUILD : version}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) {
       activeLifecycle = null;
@@ -36991,6 +36993,7 @@ async function onunload() {
 }
 var extension_default = { onload, onunload };
 export {
+  BUILD,
   extension_default as default,
   installRoamCompass,
   onload,

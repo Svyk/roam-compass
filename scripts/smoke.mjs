@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { build as esbuild } from "esbuild";
-import { createViewerAssetsPlugin, renderArtifacts } from "../build.mjs";
+import { buildDefines, createViewerAssetsPlugin, renderArtifacts } from "../build.mjs";
 import { SCENARIOS } from "../test/harness/scenarios.js";
 
 const thisFile = fileURLToPath(import.meta.url);
@@ -97,6 +97,7 @@ async function buildHarness() {
     legalComments: "none",
     logLevel: "silent",
     plugins,
+    define: await buildDefines(rootDir),
   });
   await Promise.all([
     writeFile(resolve(harnessDir, "harness.css"), css, "utf8"),

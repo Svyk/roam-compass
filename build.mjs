@@ -71,6 +71,16 @@ async function canonicalPath(path) {
   }
 }
 
+export async function buildDefines(rootDirectory = defaultRoot) {
+  const pkgPath = resolve(rootDirectory, "package.json");
+  let build = "development";
+  if (await fileExists(pkgPath)) {
+    const pkg = JSON.parse(await readFile(pkgPath, "utf8"));
+    if (typeof pkg.version === "string" && pkg.version) build = pkg.version;
+  }
+  return { __COMPASS_BUILD__: JSON.stringify(build) };
+}
+
 async function viewerStubPlugin(rootDirectory) {
   const root = await canonicalPath(rootDirectory);
   const stubMap = new Map(
@@ -115,6 +125,7 @@ export async function bundleViewer({
   banner = "",
 } = {}) {
   const stubs = await viewerStubPlugin(rootDirectory);
+  const define = await buildDefines(rootDirectory);
   const result = await esbuild({
     absWorkingDir: resolve(rootDirectory),
     entryPoints: [entryPoint],
@@ -131,6 +142,7 @@ export async function bundleViewer({
     treeShaking: true,
     logLevel: "silent",
     plugins: [rejectRemoteImports, stubs],
+    define,
     banner: banner ? { js: banner } : undefined,
   });
   const output = result.outputFiles.find((file) => file.path.endsWith("viewer.js"));
@@ -207,6 +219,7 @@ export async function bundleEntry({
   if (resolvedViewer && await fileExists(resolve(rootDirectory, "src/view/viewer-assets.js"))) {
     plugins.push(createViewerAssetsPlugin(rootDirectory, resolvedViewer));
   }
+  const define = await buildDefines(rootDirectory);
   const result = await esbuild({
     absWorkingDir: resolve(rootDirectory),
     entryPoints: [entryPoint],
@@ -223,6 +236,7 @@ export async function bundleEntry({
     treeShaking: true,
     logLevel: "silent",
     plugins,
+    define,
     banner: banner ? { js: banner } : undefined,
   });
   const output = result.outputFiles.find((file) => file.path.endsWith("extension.js"));

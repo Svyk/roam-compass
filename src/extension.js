@@ -23,6 +23,9 @@ import {
 
 const VERSION_FLAG = "__ROAM_COMPASS_VERSION";
 
+// Roam passes "DEV" as the extension version for a URL install, so the build bakes in the package version.
+export const BUILD = typeof __COMPASS_BUILD__ === "string" ? __COMPASS_BUILD__ : "development";
+
 let activeLifecycle = null;
 
 function versionHost() {
@@ -33,7 +36,7 @@ function stampVersion(version) {
   versionHost()[VERSION_FLAG] = version;
 }
 
-export function installRoamCompass(win, { overlay, host, extensionAPI, version = "development" } = {}) {
+export function installRoamCompass(win, { overlay, host, extensionAPI, version = "development", build = BUILD } = {}) {
   const currentSettings = () => {
     if (extensionAPI?.settings?.get) return readCompassSettings(extensionAPI);
     if (overlay?.ctx?.state?.settings) return overlay.ctx.state.settings;
@@ -43,6 +46,7 @@ export function installRoamCompass(win, { overlay, host, extensionAPI, version =
   const api = Object.freeze({
     apiVersion: 2,
     version: typeof version === "string" && version ? version : "development",
+    build: typeof build === "string" && build ? build : "development",
     isAvailable() {
       return true;
     },
@@ -244,7 +248,7 @@ export async function onload({ extensionAPI, extension }) {
       onChange: () => overlay.repullIfOpen(),
     }));
     await overlay.installCommands();
-    console.info(`[compass] Loaded v${version}`);
+    console.info(`[compass] Loaded v${!extension?.version || extension.version === "DEV" ? BUILD : version}`);
   } catch (error) {
     if (activeLifecycle === lifecycle) {
       activeLifecycle = null;
