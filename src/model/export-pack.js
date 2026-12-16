@@ -3,8 +3,9 @@
 
 import { parseDayUid } from "./calendar.js";
 import { typeOf } from "./facts.js";
+import { BUILTIN_PRESETS } from "./facets.js";
 import { linkRefs, MODEL_DEFAULTS } from "./neighborhood.js";
-import { parseAttribute, scanRefs, tailShape } from "./text.js";
+import { parseAttribute, scanRefs, splitNames, tailShape } from "./text.js";
 import { DEFAULT_TYPE_STYLES, parseTypeStyles } from "./types.js";
 import { isValidView } from "./views.js";
 import { DEFAULT_WORDS_JSON, parseExtras } from "./words.js";
@@ -15,12 +16,31 @@ export const MAX_PACK_BYTES = 20 * 1024 * 1024;
 export const NOT_INCLUDED = "(not included)";
 export const READER_CSP = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:";
 
+export const ROAM_UPLOAD_HOST = "firebasestorage.googleapis.com";
+export const FILE_NOT_INCLUDED = "(file not included)";
+
 const VALID_THEMES = new Set(["auto", "light", "dark"]);
 const BT_ATTR_RE = /^bt_attr/i;
+const SPECIAL_ATTR_RE = /^(?:bt_attr|aliases$|roam\/)/i;
+const ROLE_KEYS = ["parent", "child", "friend", "challenger", "previous", "next"];
 const utf8Encoder = new TextEncoder();
 
 function escapeRegExp(text) {
   return String(text).replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+const UPLOAD_HOST_PATTERN = ROAM_UPLOAD_HOST.replace(/\./g, "\\.");
+const UPLOAD_MARKDOWN_RE = new RegExp(
+  `!?\\[[^\\]]*\\]\\(\\s*https?:\\/\\/${UPLOAD_HOST_PATTERN}(?:[^()\\s]|\\([^()\\s]*\\))*(?:\\s+"[^"]*")?\\s*\\)`,
+  "gi",
+);
+const UPLOAD_BARE_RE = new RegExp(`https?:\\/\\/${UPLOAD_HOST_PATTERN}[^\\s<>"'\\])}]*`, "gi");
+
+// Roam upload links carry the graph name and an access token.
+export function scrubUploadLinks(input) {
+  return String(input ?? "")
+    .replace(UPLOAD_MARKDOWN_RE, FILE_NOT_INCLUDED)
+    .replace(UPLOAD_BARE_RE, FILE_NOT_INCLUDED);
 }
 
 export function utf8ByteLength(text) {
@@ -53,6 +73,31 @@ export function isAttributeAllowed(name, allowedSet) {
   return allowedSet.has(key);
 }
 
+// The user's full Hidden list plus the shipped default, lower-cased.
+export function userHiddenSet(settings = {}) {
+  const src = settings && typeof settings === "object" ? settings : {};
+  const model = src.model && typeof src.model === "object" ? src.model : src;
+  const raw = model.hidden ?? src.hidden;
+  const set = new Set(splitNames(MODEL_DEFAULTS.hidden).map((n) => n.toLowerCase()));
+  if (typeof raw === "string" || Array.isArray(raw)) {
+    for (const name of splitNames(raw)) set.add(name.toLowerCase());
+  }
+  return set;
+}
+
+// One rule for relations, labels, page attributes and outline blocks.
+function makeAttributeRule({ hiddenSet, allowedAttrs, typeAttrLower }) {
+  return (name, { text = false } = {}) => {
+    const key = String(name ?? "").trim().toLowerCase();
+    if (!key) return false;
+    if (key === typeAttrLower) return true;
+    if (hiddenSet.has(key)) return false;
+    if (SPECIAL_ATTR_RE.test(key) && !allowedAttrs.has(key)) return false;
+    if (text && !allowedAttrs.has(key)) return false;
+    return true;
+  };
+}
+
 function scrubGap(gap, sortedTitles, sortedUids) {
   let out = gap;
   if (!out) return out;
@@ -78,7 +123,7 @@ export function scrubText(input, {
   excludedTitles = new Set(),
   excludedUids = new Set(),
 } = {}) {
-  const text = String(input ?? "");
+  const text = scrubUploadLinks(input);
   if (!text) return "";
 
   const sortedTitles = [...excludedTitles]
@@ -125,26 +170,19 @@ function collectBlockUids(blocks, set) {
   }
 }
 
-function scrubOutline(blocks, context, allowedAttrs, typeAttrLower) {
+function scrubOutline(blocks, context, canExport) {
   const out = [];
   for (const block of blocks ?? []) {
     if (!block || typeof block !== "object" || typeof block.uid !== "string" || !block.uid) continue;
     const raw = typeof block.string === "string" ? block.string : "";
     const parsed = parseAttribute(raw);
     if (parsed) {
-      const attrLower = parsed.name.toLowerCase();
-      // Drop BT_attr* attribute blocks unless explicitly listed on the allow-list.
-      if (isBtAttribute(parsed.name) && !allowedAttrs.has(attrLower)) {
-        continue;
-      }
       const shape = tailShape(parsed.tail);
-      // For text-valued attributes not on the allow-list (and not the page's typeAttribute), omit the value block.
-      if (shape.kind === "text" && attrLower !== typeAttrLower && !allowedAttrs.has(attrLower)) {
-        continue;
-      }
+      // A non-exportable attribute block goes with its whole subtree.
+      if (!canExport(parsed.name, { text: shape.kind === "text" })) continue;
     }
     const scrubbed = scrubText(raw, context);
-    const children = scrubOutline(block.children, context, allowedAttrs, typeAttrLower);
+    const children = scrubOutline(block.children, context, canExport);
     const item = {
       uid: block.uid,
       string: scrubbed,
@@ -156,7 +194,7 @@ function scrubOutline(blocks, context, allowedAttrs, typeAttrLower) {
   return out;
 }
 
-function scrubAttrs(rawAttrs, allowedAttrs, context, includedUids) {
+function scrubAttrs(rawAttrs, canExport, context, includedUids) {
   const out = {};
   if (!rawAttrs || typeof rawAttrs !== "object") return out;
   for (const [rawKey, entry] of Object.entries(rawAttrs)) {
@@ -165,7 +203,7 @@ function scrubAttrs(rawAttrs, allowedAttrs, context, includedUids) {
       : String(rawKey ?? "").trim();
     if (!attrName) continue;
     const key = attrName.toLowerCase();
-    if (!isAttributeAllowed(attrName, allowedAttrs)) continue;
+    if (!canExport(attrName, { text: true })) continue;
     const rawValues = Array.isArray(entry?.values) ? entry.values : Array.isArray(entry) ? entry : [];
     const values = [];
     for (const val of rawValues) {
@@ -194,47 +232,68 @@ function scrubAttrs(rawAttrs, allowedAttrs, context, includedUids) {
   return out;
 }
 
-function normalizeSettings(rawSettings = {}, scrubContext = null) {
+const SHIPPED_WORDS = parseExtras(DEFAULT_WORDS_JSON).words;
+const BUILTIN_PRESET_IDS = new Set(BUILTIN_PRESETS.map((preset) => preset.id));
+
+function entryName(entry) {
+  return String(entry ?? "").split("|")[0].trim().toLowerCase();
+}
+
+// Allow-list: only keys named here can reach the file, and user-written lists
+// are pruned to what the exported pages use.
+function normalizeSettings(rawSettings = {}, { relations = [], pages = [] } = {}) {
   const src = rawSettings && typeof rawSettings === "object" ? rawSettings : {};
   const model = src.model && typeof src.model === "object" ? src.model : src;
-  const pickList = (key, fallback) => {
+
+  const usedNames = new Set();
+  for (const rel of relations) {
+    if (rel.kind !== "typed") continue;
+    usedNames.add(String(rel.attribute ?? "").trim().toLowerCase());
+    for (const label of rel.labels ?? []) usedNames.add(String(label.attribute ?? "").trim().toLowerCase());
+  }
+  usedNames.delete("");
+
+  const pruneRole = (key) => {
     const val = model[key] ?? src[key];
-    return typeof val === "string" ? val : fallback;
+    const shipped = new Set(splitNames(MODEL_DEFAULTS[key]).map(entryName));
+    const list = typeof val === "string" ? val.split(",") : splitNames(MODEL_DEFAULTS[key]);
+    const kept = [];
+    for (const item of list) {
+      const clean = String(item).trim();
+      const name = entryName(clean);
+      if (!name || !(shipped.has(name) || usedNames.has(name))) continue;
+      if (!kept.some((k) => entryName(k) === name)) kept.push(clean);
+    }
+    return kept.join(", ");
   };
-  const words = parseExtras(model.words ?? src.words ?? DEFAULT_WORDS_JSON);
-  const typeStyles = parseTypeStyles(src.typeStyles ?? DEFAULT_TYPE_STYLES);
-  const typeAttribute = typeof src.typeAttribute === "string" && src.typeAttribute.trim()
+
+  const userWords = parseExtras(model.words ?? src.words ?? DEFAULT_WORDS_JSON).words;
+  const words = {};
+  for (const [key, entry] of Object.entries(userWords)) {
+    if (usedNames.has(key)) words[key] = entry;
+    else if (SHIPPED_WORDS[key]) words[key] = SHIPPED_WORDS[key];
+  }
+
+  const pageTypes = new Set(pages.map((p) => String(p.type ?? "").trim().toLowerCase()).filter(Boolean));
+  const userStyles = parseTypeStyles(src.typeStyles ?? DEFAULT_TYPE_STYLES).types;
+  const shippedStyles = parseTypeStyles(DEFAULT_TYPE_STYLES).types;
+  const styleTypes = {};
+  for (const [key, entry] of Object.entries(userStyles)) {
+    if (pageTypes.has(key)) styleTypes[key] = entry;
+    else if (shippedStyles[key]) styleTypes[key] = shippedStyles[key];
+  }
+  const typeAttribute = pageTypes.size > 0 && typeof src.typeAttribute === "string" && src.typeAttribute.trim()
     ? src.typeAttribute.trim()
     : "Type";
 
-  const cleanList = (arr) => (Array.isArray(arr) ? arr : []);
-  const sanitizeJsonItems = (items) => {
-    if (!scrubContext) return items;
-    const out = [];
-    for (const item of items) {
-      if (!item || typeof item !== "object") continue;
-      try {
-        const text = JSON.stringify(item);
-        const scrubbed = scrubText(text, scrubContext);
-        out.push(JSON.parse(scrubbed));
-      } catch {
-        // Drop malformed item rather than leaking.
-      }
-    }
-    return out;
-  };
-
+  const out = {};
+  for (const key of ROLE_KEYS) out[key] = pruneRole(key);
   return {
-    parent: pickList("parent", MODEL_DEFAULTS.parent),
-    child: pickList("child", MODEL_DEFAULTS.child),
-    friend: pickList("friend", MODEL_DEFAULTS.friend),
-    challenger: pickList("challenger", MODEL_DEFAULTS.challenger),
-    previous: pickList("previous", MODEL_DEFAULTS.previous),
-    next: pickList("next", MODEL_DEFAULTS.next),
-    hidden: pickList("hidden", MODEL_DEFAULTS.hidden),
-    words,
+    ...out,
+    hidden: MODEL_DEFAULTS.hidden,
+    words: { version: 1, words },
     typeAttribute,
-    typeStyles,
+    typeStyles: { version: 1, types: styleTypes },
     links: model.links !== false && src.links !== false,
     siblings: model.siblings !== false && src.siblings !== false,
     badges: model.badges !== false && src.badges !== false,
@@ -266,9 +325,10 @@ function normalizeSettings(rawSettings = {}, scrubContext = null) {
       ? Math.max(1, Math.min(5, Math.trunc(Number(src.mindmapGenerations))))
       : 2,
     filterReflow: Boolean(src.filterReflow),
-    facetsPreset: typeof src.facetsPreset === "string" && src.facetsPreset.trim() ? src.facetsPreset.trim() : "roles",
-    facetsPresets: sanitizeJsonItems(cleanList(src.facetsPresets)),
-    lenses: sanitizeJsonItems(cleanList(src.lenses)),
+    // Shipped presets only; the reader has its own built-in lenses and presets.
+    facetsPreset: BUILTIN_PRESET_IDS.has(src.facetsPreset) ? src.facetsPreset : "roles",
+    facetsPresets: [],
+    lenses: [],
   };
 }
 
@@ -281,6 +341,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     ? settings.typeAttribute.trim()
     : "Type";
   const typeAttrLower = typeAttribute.toLowerCase();
+  const canExport = makeAttributeRule({ hiddenSet: userHiddenSet(settings), allowedAttrs, typeAttrLower });
 
   // Partition pages into included vs excluded.
   const includedRaw = [];
@@ -386,6 +447,10 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
 
     const fromIn = includedUids.has(from);
     const toIn = includedUids.has(to);
+    const isTyped = rel.kind !== "link" && rel.kind !== "mention";
+    const relAttribute = typeof rel.attribute === "string" ? rel.attribute.trim() : "";
+    // A relation whose attribute may not leave the graph is dropped, and is not counted as a link.
+    const barred = isTyped && relAttribute !== "" && !canExport(relAttribute);
 
     if (!fromIn && !toIn) continue;
     if (fromIn && !toIn) {
@@ -393,7 +458,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
         excludedTitles.add(rel.toTitle);
       }
       excludedUids.add(to);
-      markDropped(from, to);
+      if (!barred) markDropped(from, to);
       continue;
     }
     if (!fromIn && toIn) {
@@ -401,22 +466,19 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
         excludedTitles.add(rel.fromTitle);
       }
       excludedUids.add(from);
-      markDropped(to, from);
+      if (!barred) markDropped(to, from);
       continue;
     }
 
-    const kind = rel.kind === "link" || rel.kind === "mention" ? "link" : "typed";
+    const kind = isTyped ? "typed" : "link";
     if (kind === "typed") {
-      const attribute = typeof rel.attribute === "string" ? rel.attribute.trim() : "";
-      if (!attribute) continue;
-      if (isBtAttribute(attribute) && !allowedAttrs.has(attribute.toLowerCase())) {
-        continue;
-      }
+      const attribute = relAttribute;
+      if (!attribute || barred) continue;
       const cleanLabels = [];
       for (const lbl of Array.isArray(rel.labels) ? rel.labels : []) {
         if (!lbl || typeof lbl !== "object") continue;
         const attr = typeof lbl.attribute === "string" ? lbl.attribute.trim() : "";
-        if (!attr) continue;
+        if (!attr || !canExport(attr)) continue;
         const text = scrubLabel(lbl.text ?? "", scrubContext).trim();
         if (text) cleanLabels.push({ attribute: attr, text });
       }
@@ -459,7 +521,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
       }
     }
 
-    const attrs = scrubAttrs(rawAttrs, allowedAttrs, scrubContext, includedUids);
+    const attrs = scrubAttrs(rawAttrs, canExport, scrubContext, includedUids);
     const outPage = {
       uid: page.uid,
       title: typeof page.title === "string" && page.title ? page.title : page.uid,
@@ -467,7 +529,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     };
     if (type) outPage.type = type;
 
-    if (allowedAttrs.has("name")) {
+    if (canExport("name", { text: true })) {
       const rawAlias = typeof page.alias === "string" ? page.alias.trim() : "";
       if (rawAlias) {
         const cleanedAlias = scrubText(rawAlias, scrubContext).trim();
@@ -486,7 +548,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
     if (Object.keys(attrs).length > 0) outPage.attrs = attrs;
 
     if (includeText && rawOutline && rawOutline.length > 0) {
-      const scrubbedOutline = scrubOutline(rawOutline, scrubContext, allowedAttrs, typeAttrLower);
+      const scrubbedOutline = scrubOutline(rawOutline, scrubContext, canExport);
       if (scrubbedOutline.length > 0) outPage.outline = scrubbedOutline;
     }
 
@@ -519,7 +581,7 @@ export function buildPack({ pages = [], relations = [], settings = {}, options =
   const startView = isValidView(opts.startView) ? opts.startView : "compass";
   const theme = VALID_THEMES.has(opts.theme) ? opts.theme : "auto";
 
-  const normalizedSettings = normalizeSettings(settings, scrubContext);
+  const normalizedSettings = normalizeSettings(settings, { relations: keptRelations, pages: exportedPages });
 
   const pack = {
     version: PACK_VERSION,
@@ -563,6 +625,11 @@ export function extractGraphFromSnapshots({
     ? settings.typeAttribute.trim()
     : "Type";
   const typeAttrLower = typeAttribute.toLowerCase();
+  const hiddenSet = userHiddenSet(settings);
+  const isHiddenAttr = (name) => {
+    const key = String(name ?? "").trim().toLowerCase();
+    return key !== typeAttrLower && hiddenSet.has(key);
+  };
 
   const pages = [];
   const relations = [];
@@ -589,6 +656,9 @@ export function extractGraphFromSnapshots({
   const walkBlocks = (blocks, visit) => {
     for (const block of blocks ?? []) {
       if (!block?.uid) continue;
+      // A Hidden attribute block and everything under it yields no links.
+      const hiddenName = parseAttribute(block.string)?.name;
+      if (hiddenName && isHiddenAttr(hiddenName)) continue;
       visit(block);
       walkBlocks(block.children, visit);
     }
@@ -602,6 +672,7 @@ export function extractGraphFromSnapshots({
     if (rawPageAttrs && typeof rawPageAttrs === "object") {
       for (const [k, entry] of Object.entries(rawPageAttrs)) {
         const name = entry?.name || k;
+        if (isHiddenAttr(name)) continue;
         noteAttr(name);
         attrs[name.toLowerCase()] = {
           name,
@@ -615,7 +686,8 @@ export function extractGraphFromSnapshots({
     const typedValueBlocks = new Set();
     for (const harc of snap.out ?? []) {
       if (!harc?.attribute) continue;
-      noteAttr(harc.attribute);
+      const harcHidden = isHiddenAttr(harc.attribute);
+      if (!harcHidden) noteAttr(harc.attribute);
       if (harc.source?.uid) typedSources.add(harc.source.uid);
       if (harc.source && tailShape(parseAttribute(harc.source.string)?.tail).kind === "bare") {
         for (const child of harc.source.children ?? []) {
@@ -637,7 +709,7 @@ export function extractGraphFromSnapshots({
             });
             noteExcluded(val);
           }
-        } else if (val?.text != null) {
+        } else if (val?.text != null && !harcHidden) {
           const lower = harc.attribute.toLowerCase();
           if (!attrs[lower]) attrs[lower] = { name: harc.attribute, values: [] };
           const text = String(val.text);
@@ -701,6 +773,11 @@ export function extractGraphFromSnapshots({
     for (const mention of snap.mentions ?? []) {
       if (!mention?.uid || inboundSources.has(mention.uid)) continue;
       if (!mention.page?.uid || mention.page.uid === uid) continue;
+      const mentionAttr = parseAttribute(mention.string)?.name;
+      if (mentionAttr && isHiddenAttr(mentionAttr)) {
+        noteExcluded(mention.page);
+        continue;
+      }
       relations.push({
         kind: "link",
         from: mention.page.uid,
