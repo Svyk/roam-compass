@@ -790,7 +790,7 @@ export function createAdd(ctx) {
       titleCache = null;
 
       if (!result?.ok) {
-        showOutcome(outcomeStatus({ ok: false, reason: result?.reason, word }));
+        showOutcome(outcomeStatus({ ok: false, reason: result?.reason, word, holderLeft: result?.holderLeft === true }));
         if (result?.reason === "changed" || result?.reason === "unverified") {
           ctx.load();
         }

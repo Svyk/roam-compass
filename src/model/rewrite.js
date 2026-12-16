@@ -51,8 +51,8 @@ export function planMove({ source, fromAttribute, toAttribute, value, newUid }) 
     const offset = parsed.prefix.length;
     const shifted = { ...token, start: token.start + offset, end: token.end + offset };
     return safe([
-      { op: "update", uid: source.uid, string: removeToken(source.string, shifted) },
       { op: "create", parentUid: after.parentUid, order: after.order, uid: newUid, string: `${name}:: ${refMarkup(value)}` },
+      { op: "update", uid: source.uid, string: removeToken(source.string, shifted) },
     ]);
   }
 
@@ -76,7 +76,7 @@ export function planMove({ source, fromAttribute, toAttribute, value, newUid }) 
   }
   const token = scanRefs(holder.string, { nested: false }).find((item) => tokenMatches(item, value));
   return safe([
-    { op: "update", uid: holder.uid, string: removeToken(holder.string, token) },
     { op: "create", parentUid: after.parentUid, order: after.order, uid: newUid, string: `${name}:: ${refMarkup(value)}` },
+    { op: "update", uid: holder.uid, string: removeToken(holder.string, token) },
   ]);
 }

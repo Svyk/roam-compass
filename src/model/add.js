@@ -313,7 +313,7 @@ export function appendWordToList(rawSetting, newWord) {
   return [...existing, clean].join(", ");
 }
 
-export function outcomeStatus({ ok, reason, word, hiddenByFilter = false } = {}) {
+export function outcomeStatus({ ok, reason, word, hiddenByFilter = false, holderLeft = false } = {}) {
   if (ok) {
     if (hiddenByFilter) {
       return { text: "Added. Hidden by the current filter.", showClear: true };
@@ -341,6 +341,9 @@ export function outcomeStatus({ ok, reason, word, hiddenByFilter = false } = {})
   }
   if (reason === "forbidden") {
     return { text: "Refused a write that touched derived attribute data.", showClear: false };
+  }
+  if (holderLeft) {
+    return { text: "Could not save the relation. A block was left in today's note; check it in Roam.", showClear: false };
   }
   return { text: "Could not save the relation.", showClear: false };
 }

@@ -468,6 +468,29 @@ export const SCENARIOS = {
     h.click(".compass-facets-confirm-save");
     await h.wait(350);
     h.assert(Boolean(h.q(".compass-facets-toast:not([hidden])")), "Undo toast visible for screenshot");
+
+    // 5. A category that stands for several values refuses the drop: nothing is written, no confirm opens
+    await h.setting("compass-facets-presets", [
+      {
+        id: "status-multi",
+        name: "Status groups",
+        source: "attribute",
+        attribute: "Status",
+        layout: "horizontal",
+        categories: [
+          { id: "open", label: "Open", values: ["Todo", "Doing"], color: "blue" },
+          { id: "closed", label: "Closed", values: ["Done"], color: "green" },
+        ],
+      },
+    ]);
+    await h.features("views").set("facets", "status-multi");
+    await h.wait(250);
+    const before = h.q('.compass-facet-card[data-uid="p-task-3"]');
+    dragCardToRegion(before, findRegionByName(h, "Open"));
+    await h.wait(80);
+    h.equal(h.status(), "Drop on a single category to set a value.", "multi-value category refuses the drop with a short line");
+    h.assert(!h.q(".compass-facets-confirm-backdrop:not([hidden])"), "no confirm opens on a multi-value category");
+    h.equal(h.harness.host.blockInfo("b-t3-status")?.string, "Status:: Done", "nothing was written");
   },
 
   "facets-resize-filter": async (h) => {

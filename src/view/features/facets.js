@@ -501,6 +501,10 @@ export function createFacets(ctx) {
     const node = lastNodeByUid.get(uid);
     if (!node) return;
     const targetCat = classified.categories.find((c) => c.id === targetRegionId);
+    if (Array.isArray(targetCat?.values) && targetCat.values.length > 1) {
+      ctx?.setStatus?.("Drop on a single category to set a value.");
+      return;
+    }
     const newValue = Array.isArray(targetCat?.values) && targetCat.values.length > 0 ? targetCat.values[0] : "";
     if (!newValue) return;
 
