@@ -1,3 +1,12 @@
+const TINY_PNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+function tinyBlob() {
+  const binary = atob(TINY_PNG);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) bytes[i] = binary.charCodeAt(i);
+  return new Blob([bytes], { type: "image/png" });
+}
+
 function installDiagram(spec = {}) {
   const calls = [];
   const listeners = { change: new Set(), mount: new Set(), unmount: new Set() };
@@ -38,6 +47,12 @@ function installDiagram(spec = {}) {
       listeners[type]?.delete(fn);
     },
   };
+  if (spec.thumbnails) {
+    api.thumbnail = (uid, opts) => {
+      calls.push(["thumbnail", uid, opts?.maxWidth]);
+      return Promise.resolve(tinyBlob());
+    };
+  }
   if (caps.includes("listBoards")) {
     api.listBoards = () => {
       calls.push(["listBoards"]);
@@ -101,18 +116,25 @@ export const SCENARIOS = {
   async "boards-live"(h) {
     const boards = [{ uid: "board-plan", title: "Planning" }];
     const diagram = installDiagram({
+      thumbnails: true,
       boardsWith: () => boards.map((board) => ({ ...board })),
     });
+    const thumbCalls = () => diagram.calls.filter((call) => call[0] === "thumbnail").length;
     await h.open("p-alpha");
     h.assert(drawnCards(h).length > 0, "the map is drawn first");
     h.equal(boardNodes(h).length, 0, "no board node before the lookup delay");
     h.equal(diagram.calls.filter((call) => call[0] === "boardsWith").length, 0, "no board lookup before the delay");
-    await h.wait(500);
+    for (let waited = 0; boardNodes(h).length === 0 && waited < 1500; waited += 10) await h.wait(10);
     h.equal(diagram.calls.filter((call) => call[0] === "boardsWith").length, 1, "one board lookup after the delay");
     h.assert(
       boardNodes(h).some((el) => (el.getAttribute("aria-label") || "").includes("Planning")),
       "the first board is drawn",
     );
+    h.equal(thumbCalls(), 0, "no thumbnail call when the board node first appears");
+    h.assert(boardNodes(h).every((el) => !el.querySelector(".compass-node-thumb")), "no image yet");
+    await h.wait(450);
+    h.equal(thumbCalls(), 1, "one thumbnail call after the delay");
+    h.assert(boardNodes(h).every((el) => el.querySelector(".compass-node-thumb")), "the board image is shown after the delay");
     boards.push({ uid: "board-arch", title: "Archive" });
     diagram.emit("change", { boardUid: "board-arch" });
     await h.wait(1200);

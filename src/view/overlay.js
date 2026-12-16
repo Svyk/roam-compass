@@ -293,6 +293,9 @@ const TYPING_SELECTOR = 'input, textarea, select, [contenteditable="true"]';
 const RELOAD_DELAY_MS = 300;
 const BOARD_LOOKUP_MS = 400;
 const BOARD_CACHE_CAP = 200;
+const BOARD_THUMB_MS = 250;
+const BOARD_THUMB_CAP = 60;
+const BOARD_HOVER_CAP = 20;
 const RELOAD_TYPING_DELAY_MS = 800;
 
 function isTypingTarget(target) {
@@ -483,6 +486,11 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
   let boardTimer = null;
   let boardTimerUid = null;
   let shownBoards = [];
+  const boardThumbWanted = new Set();
+  const boardThumbMissed = new Set();
+  let boardThumbTimer = null;
+  const boardHoverUrls = new Map();
+  let boardHoverEpoch = 0;
   let geometry = null;
   let settings = null;
   let nodeByUid = new Map();
@@ -1007,6 +1015,19 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
 
   function boardsStale() {
     for (const entry of boardCache.values()) entry.stale = true;
+    boardThumbMissed.clear();
+    for (const held of thumbUrls.values()) {
+      if (held.string === "board") held.stale = true;
+    }
+    dropBoardHovers();
+  }
+
+  function dropBoardHovers() {
+    boardHoverEpoch += 1;
+    for (const url of boardHoverUrls.values()) {
+      try { globalThis.URL.revokeObjectURL(url); } catch { /* already gone */ }
+    }
+    boardHoverUrls.clear();
   }
 
   function rebuild() {
@@ -1240,6 +1261,8 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     cancelBoardLookup();
     boardCache.clear();
     shownBoards = [];
+    dropBoardThumbs();
+    dropBoardHovers();
     titleCache = null;
     recentCache = null;
     pointer = null;
@@ -1551,16 +1574,44 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     }
   }
 
+  function leaveThumb(uid) {
+    const held = thumbUrls.get(uid);
+    if (held && held.string === "board") held.left = true;
+    else dropThumb(uid);
+  }
+
+  function dropBoardThumbs() {
+    boardThumbTimer = cancel(boardThumbTimer);
+    boardThumbWanted.clear();
+    boardThumbMissed.clear();
+    for (const [uid, held] of [...thumbUrls]) {
+      if (held.string === "board") dropThumb(uid);
+    }
+  }
+
+  function capBoardThumbs() {
+    let count = 0;
+    for (const held of thumbUrls.values()) if (held.string === "board") count += 1;
+    if (count <= BOARD_THUMB_CAP) return;
+    for (const [uid, held] of [...thumbUrls]) {
+      if (count <= BOARD_THUMB_CAP) return;
+      if (held.string !== "board" || nodeEls.has(uid)) continue;
+      dropThumb(uid);
+      count -= 1;
+    }
+  }
+
   function dropAllThumbs() {
     for (const uid of [...thumbUrls.keys()]) dropThumb(uid);
   }
 
-  function showThumb(element, uid, string, url) {
+  function showThumb(element, uid, string, url, entry = null) {
     const img = el("img", "compass-node-thumb");
     img.alt = "";
     img.draggable = false;
     img.src = url;
-    thumbUrls.set(uid, { url, string });
+    if (string === "board") thumbUrls.delete(uid);
+    thumbUrls.set(uid, entry ?? { url, string });
     element.prepend(img);
   }
 
@@ -1927,20 +1978,81 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     }
     const held = thumbUrls.get(node.uid);
     if (held && held.string === "board") {
-      showThumb(element, node.uid, "board", held.url);
+      const refresh = held.stale && held.left;
+      held.left = false;
+      showThumb(element, node.uid, "board", held.url, held);
+      if (refresh) wantBoardThumb(node.uid);
       return;
     }
     dropThumb(node.uid);
-    const accept = (blob) => {
-      if (!blob || lifecycle.disposed || !element.isConnected || nodeEls.get(node.uid) !== element) return false;
-      if (element.querySelector(".compass-node-thumb")) return true;
-      const url = typeof blob === "string" ? blob : globalThis.URL.createObjectURL(blob);
-      showThumb(element, node.uid, "board", url);
-      return true;
-    };
-    let pending = null;
-    try { pending = api.thumbnail(node.uid, { maxWidth: THUMB_WIDTH }); } catch { pending = null; }
-    Promise.resolve(pending).then((blob) => { accept(blob); }).catch((error) => console.error("[compass] board thumb", error));
+    if (!boardThumbMissed.has(node.uid)) wantBoardThumb(node.uid);
+  }
+
+  function wantBoardThumb(uid) {
+    boardThumbWanted.add(uid);
+    if (boardThumbTimer != null) return;
+    boardThumbTimer = later(askBoardThumbs, BOARD_THUMB_MS);
+  }
+
+  function boardThumbArrived(uid, blob) {
+    if (lifecycle.disposed || root.hidden) return;
+    if (!blob) {
+      boardThumbMissed.add(uid);
+      return;
+    }
+    const element = nodeEls.get(uid);
+    const url = typeof blob === "string" ? blob : globalThis.URL.createObjectURL(blob);
+    if (!element || !element.isConnected) {
+      if (typeof blob !== "string") {
+        try { globalThis.URL.revokeObjectURL(url); } catch { /* already gone */ }
+      }
+      return;
+    }
+    const img = element.querySelector(".compass-node-thumb");
+    const old = thumbUrls.get(uid);
+    if (img && old && old.string === "board") {
+      img.src = url;
+      thumbUrls.set(uid, { url, string: "board", left: false, stale: false });
+      try { globalThis.URL.revokeObjectURL(old.url); } catch { /* already gone */ }
+    } else if (!img) {
+      showThumb(element, uid, "board", url);
+    } else {
+      try { globalThis.URL.revokeObjectURL(url); } catch { /* already gone */ }
+      return;
+    }
+    capBoardThumbs();
+  }
+
+  function askBoardThumbs() {
+    boardThumbTimer = null;
+    const uids = [...boardThumbWanted];
+    boardThumbWanted.clear();
+    if (root.hidden || settings?.boards === false) return;
+    const api = diagramApi();
+    if (!api || typeof api.thumbnail !== "function") return;
+    for (const uid of uids) {
+      const element = nodeEls.get(uid);
+      if (!element || !element.isConnected || boardThumbMissed.has(uid)) continue;
+      const held = thumbUrls.get(uid);
+      if (held) held.stale = false;
+      let pending = null;
+      try { pending = api.thumbnail(uid, { maxWidth: THUMB_WIDTH }); } catch { pending = null; }
+      Promise.resolve(pending)
+        .then((blob) => { boardThumbArrived(uid, blob); })
+        .catch((error) => {
+          boardThumbMissed.add(uid);
+          console.error("[compass] board thumb", error);
+        });
+    }
+  }
+
+  function showHoverImage(url, clientX, clientY) {
+    const img = el("img", "compass-hover-img");
+    img.alt = "";
+    img.src = url;
+    hover.replaceChildren(img);
+    placeHover(clientX, clientY);
+    hover.hidden = false;
   }
 
   function showHover(uid, clientX, clientY) {
@@ -1960,6 +2072,12 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     hoverUid = uid;
     hover.hidden = true;
     hover.replaceChildren();
+    const kept = boardNode ? boardHoverUrls.get(uid) : null;
+    if (kept) {
+      showHoverImage(kept, clientX, clientY);
+      return;
+    }
+    const epoch = boardHoverEpoch;
     let pending;
     try {
       pending = api.thumbnail(uid, { maxWidth: HOVER_WIDTH });
@@ -1975,14 +2093,20 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       }
       if (hoverUrl) {
         try { globalThis.URL.revokeObjectURL(hoverUrl); } catch { /* already gone */ }
+        hoverUrl = null;
       }
-      hoverUrl = globalThis.URL.createObjectURL(blob);
-      const img = el("img", "compass-hover-img");
-      img.alt = "";
-      img.src = hoverUrl;
-      hover.replaceChildren(img);
-      placeHover(clientX, clientY);
-      hover.hidden = false;
+      const url = typeof blob === "string" ? blob : globalThis.URL.createObjectURL(blob);
+      if (boardNode && epoch === boardHoverEpoch) {
+        boardHoverUrls.set(uid, url);
+        while (boardHoverUrls.size > BOARD_HOVER_CAP) {
+          const oldest = boardHoverUrls.keys().next().value;
+          try { globalThis.URL.revokeObjectURL(boardHoverUrls.get(oldest)); } catch { /* already gone */ }
+          boardHoverUrls.delete(oldest);
+        }
+      } else {
+        hoverUrl = url;
+      }
+      showHoverImage(url, clientX, clientY);
     }).catch((error) => console.error("[compass] hover", error));
   }
 
@@ -2061,7 +2185,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       root.dataset.view = custom.view;
       for (const [uid, element] of nodeEls) {
         element.remove();
-        dropThumb(uid);
+        leaveThumb(uid);
       }
       nodeEls.clear();
       for (const element of chipEls.values()) element.remove();
@@ -2092,7 +2216,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
       if (keep.has(uid) || element.closest?.(".compass-stack")) continue;
       element.remove();
       nodeEls.delete(uid);
-      dropThumb(uid);
+      leaveThumb(uid);
     }
 
     const factMap = facts(hood.nodes);
@@ -3763,6 +3887,7 @@ function mountReal({ extensionAPI, lifecycle, host, standalone = false }) {
     observedSidebar = null;
     if (plexusOff) plexusOff();
     dropAllThumbs();
+    dropBoardHovers();
     revokePartUrls();
     clearHover();
     for (const id of timers) globalThis.clearTimeout(id);

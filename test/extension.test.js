@@ -921,7 +921,7 @@ test("new settings read rules parse JSON arrays, clamp integers, trim strings, a
   assert.equal(high.wanderSeconds, 15);
 });
 
-async function withBoardLookups(rowsFor, run) {
+async function withBoardLookups(rowsFor, run, options = {}) {
   const api = fakeExtensionApi();
   installRoam(api.calls);
   const previous = {
@@ -959,6 +959,7 @@ async function withBoardLookups(rowsFor, run) {
       if (type === "change") listeners.delete(fn);
     },
   };
+  if (options.thumbnail) globalThis.PlexusDiagram.thumbnail = options.thumbnail;
   const wait = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
   const nodes = () => [...doc.querySelectorAll(".compass-node")];
   const boardUids = () => nodes().filter((node) => String(node.dataset.uid).startsWith("board-")).map((node) => node.dataset.uid);
@@ -1069,4 +1070,185 @@ test("close empties the board cache; reopening draws first and looks up later", 
     assert.equal(counts.boardsWith, 2);
     assert.deepEqual(boardUids(), ["board-1"]);
   });
+});
+
+function boardThumbs(result = () => new Blob(["x"])) {
+  const calls = [];
+  let sameTask = true;
+  return {
+    calls,
+    small: () => calls.filter((call) => call.width === 160).map((call) => call.uid),
+    large: () => calls.filter((call) => call.width === 480).map((call) => call.uid),
+    thumbnail(uid, opts) {
+      if (calls.length === 0 || !sameTask) {
+        sameTask = true;
+        setTimeout(() => { sameTask = false; }, 0);
+      }
+      calls.push({ uid, width: opts.maxWidth, sameTask });
+      return Promise.resolve(result(uid, calls.length));
+    },
+  };
+}
+
+async function withRevokes(run) {
+  const revoked = [];
+  const created = [];
+  const realRevoke = URL.revokeObjectURL;
+  const realCreate = URL.createObjectURL;
+  URL.revokeObjectURL = (url) => { revoked.push(url); return realRevoke.call(URL, url); };
+  URL.createObjectURL = (blob) => { const url = realCreate.call(URL, blob); created.push(url); return url; };
+  try {
+    await run({ revoked, created });
+  } finally {
+    URL.revokeObjectURL = realRevoke;
+    URL.createObjectURL = realCreate;
+  }
+}
+
+const rowsByPage = (uid) => (uid === "page-2" ? [{ uid: "board-2", title: "Two" }] : [{ uid: "board-1", title: "One" }, { uid: "board-3", title: "Three" }]);
+const thumbOf = (doc, uid) => [...doc.querySelectorAll(".compass-node")].find((node) => node.dataset.uid === uid)?.querySelector(".compass-node-thumb");
+
+test("board thumbnails are asked 250 ms after the board nodes are drawn, in one task", async () => {
+  const stub = boardThumbs();
+  await withBoardLookups(rowsByPage, async ({ compass, doc, wait, boardUids }) => {
+    compass.open("page-1");
+    await wait(450);
+    assert.deepEqual(boardUids().sort(), ["board-1", "board-3"]);
+    assert.equal(stub.calls.length, 0, "no call inside the draw");
+    await wait(150);
+    assert.equal(stub.calls.length, 0);
+    await wait(250);
+    assert.deepEqual(stub.small().sort(), ["board-1", "board-3"]);
+    assert.ok(stub.calls.every((call) => call.sameTask), "all calls in one task");
+    assert.ok(thumbOf(doc, "board-1"));
+    assert.ok(thumbOf(doc, "board-3"));
+    compass.open("page-1");
+    compass.open("page-1");
+    assert.ok(thumbOf(doc, "board-1"), "the image is drawn again at once");
+    await wait(400);
+    assert.equal(stub.calls.length, 2, "a second render adds no call");
+    assert.ok(thumbOf(doc, "board-1"));
+  }, { thumbnail: stub.thumbnail });
+});
+
+test("coming back to a page shows the kept board image in the draw with no call", async () => {
+  const stub = boardThumbs();
+  await withBoardLookups(rowsByPage, async ({ compass, doc, wait }) => {
+    compass.open("page-1");
+    await wait(750);
+    compass.focus("page-2");
+    await wait(750);
+    assert.equal(stub.calls.length, 3);
+    compass.focus("page-1");
+    assert.ok(thumbOf(doc, "board-1"), "image present right after the draw");
+    assert.ok(thumbOf(doc, "board-3"));
+    await wait(700);
+    assert.equal(stub.calls.length, 3);
+  }, { thumbnail: stub.thumbnail });
+});
+
+test("a board with no image is asked once, and again after a diagram change and a return", async () => {
+  const stub = boardThumbs(() => null);
+  await withBoardLookups(rowsByPage, async ({ compass, wait, emitChange }) => {
+    compass.open("page-1");
+    await wait(750);
+    assert.equal(stub.calls.length, 2);
+    compass.open("page-1");
+    await wait(400);
+    compass.open("page-1");
+    await wait(400);
+    assert.equal(stub.calls.length, 2, "a miss is remembered");
+    emitChange();
+    compass.focus("page-2");
+    await wait(1000);
+    compass.focus("page-1");
+    await wait(1000);
+    assert.equal(stub.small().filter((uid) => uid === "board-1").length, 2);
+  }, { thumbnail: stub.thumbnail });
+});
+
+test("after a diagram change a kept image is refreshed only when its node returns", async () => {
+  let version = 0;
+  const stub = boardThumbs(() => { version += 1; return new Blob([`v${version}`]); });
+  await withBoardLookups(rowsByPage, async ({ compass, doc, wait, emitChange }) => {
+    compass.open("page-1");
+    await wait(750);
+    assert.equal(stub.calls.length, 2);
+    const first = thumbOf(doc, "board-1").src;
+    emitChange();
+    await wait(1200);
+    assert.equal(stub.calls.length, 2, "staying on the page adds no call");
+    assert.equal(thumbOf(doc, "board-1").src, first);
+    compass.focus("page-2");
+    await wait(750);
+    const before = stub.calls.length;
+    compass.focus("page-1");
+    assert.equal(thumbOf(doc, "board-1").src, first, "the old image is shown at once");
+    await wait(700);
+    assert.equal(stub.calls.length, before + 2);
+    assert.notEqual(thumbOf(doc, "board-1").src, first, "swapped to the new image");
+  }, { thumbnail: stub.thumbnail });
+});
+
+test("a board left before the thumbnail delay is never asked", async () => {
+  const stub = boardThumbs();
+  await withBoardLookups(rowsByPage, async ({ compass, wait }) => {
+    compass.open("page-1");
+    await wait(450);
+    compass.focus("page-2");
+    await wait(300);
+    assert.deepEqual(stub.small(), []);
+    await wait(500);
+    assert.deepEqual(stub.small(), ["board-2"]);
+  }, { thumbnail: stub.thumbnail });
+});
+
+test("close revokes the board images and a reopen asks again after the draw", async () => {
+  const stub = boardThumbs();
+  await withRevokes(async ({ revoked, created }) => {
+    await withBoardLookups(rowsByPage, async ({ compass, doc, wait }) => {
+      compass.open("page-1");
+      await wait(750);
+      assert.equal(stub.calls.length, 2);
+      const urls = created.slice();
+      assert.equal(urls.length, 2);
+      for (let press = 0; press < 8 && compass.isOpen(); press += 1) {
+        doc.dispatchEvent({ type: "keydown", key: "Escape", target: doc.body, metaKey: false, ctrlKey: false, altKey: false, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+      }
+      assert.equal(compass.isOpen(), false);
+      for (const url of urls) assert.ok(revoked.includes(url), "image URL revoked on close");
+      compass.open("page-1");
+      await wait(450);
+      assert.ok(!thumbOf(doc, "board-1"), "no image in the reopened draw");
+      assert.equal(stub.calls.length, 2);
+      await wait(300);
+      assert.equal(stub.calls.length, 4);
+      assert.ok(thumbOf(doc, "board-1"));
+    }, { thumbnail: stub.thumbnail });
+  });
+});
+
+test("the hover preview of a board is kept until the diagram changes", async () => {
+  const stub = boardThumbs();
+  await withBoardLookups(rowsByPage, async ({ compass, doc, wait, nodes, emitChange }) => {
+    compass.open("page-1");
+    await wait(750);
+    const over = (node, ctrlKey) => node.dispatchEvent({ type: "pointerover", ctrlKey, metaKey: false, altKey: false, clientX: 12, clientY: 16, shiftKey: false, preventDefault() {}, stopPropagation() {} });
+    const board = () => nodes().find((node) => node.dataset.uid === "board-1");
+    const other = () => nodes().find((node) => node.dataset.uid === "board-3");
+    over(board(), true);
+    await wait(30);
+    assert.deepEqual(stub.large(), ["board-1"]);
+    assert.ok(doc.querySelector(".compass-hover-img"));
+    over(other(), false);
+    over(board(), true);
+    await wait(30);
+    assert.deepEqual(stub.large(), ["board-1"], "the second hover reuses the preview");
+    assert.ok(doc.querySelector(".compass-hover-img"));
+    emitChange();
+    over(other(), false);
+    over(board(), true);
+    await wait(30);
+    assert.deepEqual(stub.large(), ["board-1", "board-1"], "asks again after a change");
+  }, { thumbnail: stub.thumbnail });
 });
