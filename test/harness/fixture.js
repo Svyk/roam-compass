@@ -1110,60 +1110,9 @@ export function createFakeRoamApi(graph = createGraph(), { harcs = false } = {})
       return rows;
     }
 
-    if (text.includes('includes? ?s "Name::"') && Array.isArray(args[0])) {
-      const rows = [];
-      for (const uid of args[0]) {
-        const page = index.pagesByUid.get(uid);
-        if (!page) continue;
-        for (const child of [...(page.children ?? [])].sort(byOrder)) {
-          if (typeof child.string === "string" && child.string.includes("Name::")) {
-            rows.push([uid, child.string]);
-          }
-        }
-      }
-      return rows;
-    }
-
-    if (text.includes("(count ?c)") && Array.isArray(args[0])) {
-      const rows = [];
-      for (const uid of args[0]) {
-        const node = index.pagesByUid.get(uid) ?? index.blocksByUid.get(uid)?.block;
-        if (node && (node.children?.length ?? 0) > 0) rows.push([uid, node.children.length]);
-      }
-      return rows;
-    }
-
     if (text.includes("(count ?b) .") && text.includes(":block/refs") && typeof args[0] === "string") {
       const back = index.backlinksByTargetUid.get(args[0]);
       return back ? back.length : 0;
-    }
-
-    if (text.includes("?suid ?duid") && Array.isArray(args[0])) {
-      const rows = [];
-      for (const suid of args[0]) {
-        const node = index.pagesByUid.get(suid) ?? index.blocksByUid.get(suid)?.block;
-        if (!node) continue;
-        for (const child of node.children ?? []) {
-          for (const ref of index.refsByBlockUid.get(child.uid) ?? []) {
-            const duid = ref._type === "page" ? ref.page.uid : ref.block.uid;
-            rows.push([suid, duid]);
-          }
-        }
-      }
-      return rows;
-    }
-
-    if (text.includes("?uid ?want ?time") && Array.isArray(args[0])) {
-      const wants = new Set(args[0]);
-      const rows = [];
-      for (const hit of index.blocksByUid.values()) {
-        if (!(hit.block.string ?? "").includes("excalidraw")) continue;
-        for (const ref of index.refsByBlockUid.get(hit.block.uid) ?? []) {
-          const rUid = ref._type === "page" ? ref.page.uid : ref.block.uid;
-          if (wants.has(rUid)) rows.push([hit.block.uid, rUid, hit.block.editTime ?? 0]);
-        }
-      }
-      return rows;
     }
 
     if (text.includes(":node/title ?title") && text.includes(":block/children ?b") && typeof args[0] === "string") {
